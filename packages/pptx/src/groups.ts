@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { addLayoutMetadata } from './layouts.ts';
 import { addThemeMetadata } from './theme.ts';
 import { randomUUID } from 'node:crypto';
 import { footerElements, resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
@@ -119,7 +120,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
+  const needsMetadata = (slide: Slide) => Boolean(slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
   if (!deck.theme && !deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -133,6 +134,7 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLa
       ? node.replace('<a:r>', `<a:fld id="{${randomUUID().toUpperCase()}}" type="slidenum">`).replace('</a:r>', '</a:fld>') : node);
     zip.file(filename, xml);
   }
+  await addLayoutMetadata(zip, deck);
   await addThemeMetadata(zip, deck);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

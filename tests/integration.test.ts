@@ -267,3 +267,23 @@ test('整稿主题超过 200 个对象仍可原子撤销/重做，保留后续�
   await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setStyle', slideId, objectId, style: { color: '#FF0000' } }]));
   await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'stale_theme_undo' }, 409);
 });
+
+test('MCP 可同批建立版式并填写新占位符，布局连续撤销保留后续既有正文', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id;
+  const snapshot = await tool('presentation_inspect', { deckId: deck.id }), page = snapshot.slides[0];
+  const bodyId = `layout_body_${deck.id}`, rightId = `layout_right_${deck.id}`;
+  const content = { type: 'content' as const, slots: { title: titleId, body: bodyId } };
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '建立可编辑版式', idempotencyKey: 'create_layout_body', readSet: page.layoutDependencies,
+    ops: [{ type: 'applyLayout', slideId, layout: content }, { type: 'setRichText', slideId, objectId: bodyId, paragraphs: [{ runs: [{ text: 'Agent 新建正文' }] }] }] });
+  assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements.length, 1);
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_layout_body' });
+  assert.equal(applied.deck.slides[0].layout.slots.body, bodyId); assert.equal(applied.deck.slides[0].elements[1].text, 'Agent 新建正文');
+  const object = await tool('object_get', { deckId: deck.id, slideId, objectId: bodyId });
+  assert.equal(object.placeholderRole, 'body'); assert.ok(object.layoutBindingDependencies.some((d: any) => d.field === 'layout'));
+  const columns = await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'applyLayout', slideId, layout: { type: 'columns', slots: { title: titleId, body: bodyId, body2: rightId } } }]));
+  const typed = (await request(`/api/decks/${deck.id}/operations`, batch(columns.deck, [{ type: 'setText', slideId, objectId: titleId, text: '布局后手工保留的标题' }]))).deck;
+  const undoColumns = await request(`/api/decks/${deck.id}/undo/${columns.operation.id}`, { idempotencyKey: 'undo_layout_columns' });
+  assert.deepEqual(undoColumns.deck.slides[0].layout, content); assert.equal(undoColumns.deck.slides[0].elements[0].text, typed.slides[0].elements[0].text);
+  const undoContent = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_layout_content' });
+  assert.equal(undoContent.deck.slides[0].layout, undefined); assert.equal(undoContent.deck.slides[0].elements.length, 1); assert.equal(undoContent.deck.slides[0].elements[0].text, '布局后手工保留的标题');
+});

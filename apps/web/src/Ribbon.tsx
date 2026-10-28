@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { attachedLine, imageOptions } from '@mappt/document';
@@ -23,10 +23,10 @@ export type RibbonAction =
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
-  | 'restoreThemeStyle' | 'themeBackground' | 'editTheme' | 'editFooter'
+  | 'restoreThemeStyle' | 'themeBackground' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
-export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
+export type SlideLayout = import('@mappt/document').LayoutName;
 export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; snap: boolean; thumbnails: boolean; inspector: boolean };
 export type PagePalette = { name: string; background: string; heading: string; text: string; accent: string };
 export const pagePalettes: PagePalette[] = [
@@ -121,7 +121,7 @@ export function Ribbon(p: Props) {
       <Button icon={FilePlus2} large disabled={p.readOnly} onClick={action('addSlide')}>新建页面</Button>
       <button className="ribbon-split-arrow" aria-label="选择新建页面版式" aria-haspopup="menu" aria-expanded={menu?.id === 'layouts'} disabled={p.readOnly} onClick={event => toggleMenu('layouts', event)}><ChevronDown size={12} /></button>
     </div>
-    <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2 || p.slide.elements.some(e => e.locked)} onClick={action('deleteSlide')}>删除当前页</Button></div>
+    <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2 || p.slide.elements.some(e => e.locked)} onClick={action('deleteSlide')}>删除当前页</Button></div><div className="ribbon-stack"><Button icon={LayoutTemplate} disabled={p.readOnly} onClick={action('editLayout')}>更改版式</Button><Button icon={RefreshCw} disabled={p.readOnly || !p.slide.layout} onClick={action('resetLayout')}>重置版式</Button></div>
   </>;
   const textControls = <div className="ribbon-font-controls">
     <div className="ribbon-font-row"><select aria-label="功能区字体" disabled={textDisabled} value={style?.fontFamily ?? 'Noto Sans CJK SC'} onChange={event => p.onStyle({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>{style?.fontFamily && !['Arial', 'Noto Sans CJK SC'].includes(style.fontFamily) && <option value={style.fontFamily}>{style.fontFamily}</option>}</select>

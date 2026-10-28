@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 import { measureText, textFont } from './text.ts';
 
@@ -26,6 +26,7 @@ type CanvasProps = {
   selectedIds?: string[];
   agentTargetIds?: string[];
   readOnly?: boolean;
+  showPlaceholders?: boolean;
   showGrid?: boolean;
   showGuides?: boolean;
   snap?: boolean;
@@ -39,7 +40,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[]; desired?: Map<string, Geometry>; transform?: { id: string; matrix: Konva.Transform } };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
   const slide = resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide);
@@ -215,6 +216,8 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       {showGrid && Array.from({ length: 17 }, (_, index) => <Line key={`grid-y-${index}`} points={[0, (index + 1) * 40, 1280, (index + 1) * 40]} stroke="#C8D3E8" strokeWidth={0.5 / scale} opacity={0.6} listening={false} />)}
       {slide.elements.map(element => {
         const g = element.geometry, s = element.style;
+        const role = placeholderRole(slide, element.id);
+        const prompt = role && !element.text && (!readOnly || showPlaceholders) ? `双击添加${placeholderLabels[role]}` : '';
         const props = {
           id: element.id, x: g.x + g.width / 2, y: g.y + g.height / 2,
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
@@ -228,7 +231,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           onDragEnd: finishGesture,
         };
         const ref = (node: Konva.Node | null) => { if (node) nodes.current.set(element.id, node); else nodes.current.delete(element.id); };
-        if (element.type === 'text' && element.paragraphs) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
+        if (element.type === 'text' && element.paragraphs && !prompt) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
           sceneFunc={context => {
             context.save(); context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();
             for (const fragment of layoutText(element, measureText).fragments) {
@@ -241,8 +244,8 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
             }
             context.restore();
           }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
-        if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={element.text}
-          fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
+        if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={prompt || element.text}
+          fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={prompt ? '#8893A6' : s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
         if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} options={imageOptions(element)} {...props} ref={ref} />;
         if (element.type === 'line') return <Shape key={element.id} ref={ref} {...props} stroke={s.stroke} strokeWidth={s.strokeWidth} fill={s.stroke}
           sceneFunc={(context, shape) => {

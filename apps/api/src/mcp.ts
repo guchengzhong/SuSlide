@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, pool, getAsset, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { renderSlidePng } from './preview.ts';
 
@@ -37,18 +37,18 @@ export function createMcpServer() {
   register('presentation_create', '新建空白演示文稿。已有文稿的内容修改必须使用提案。', {
     title: z.string().min(1).max(150),
   }, async ({ title }) => text(await createDeck(title, actor)), false);
-  register('presentation_inspect', '读取精简页面/对象快照。返回稳定 ID 和字段版本；可按页、关键词筛选。整稿主题用 setTheme 和 themeDependency；不要设置仅供历史恢复的 applyToContent=false。主题更新采用主题样式且未锁定的对象；手工 setStyle 会解除对应字段的主题绑定。新建内容可以声明 style.theme 的 color/fill/stroke/fontFamily 角色，并使用返回的 theme 对应实际值。整稿页码页脚用 setFooter 和 footerDependency 修改；页码按实际页序计算，首页隐藏后第二页仍编号 2。写入按返回的版本构造 readSet。', {
+  register('presentation_inspect', '读取精简页面/对象快照。返回稳定 ID 和字段版本；可按页、关键词筛选。整稿主题用 setTheme 和 themeDependency；不要设置仅供历史恢复的 applyToContent=false。主题更新采用主题样式且未锁定的对象；手工 setStyle 会解除对应字段的主题绑定。新建内容可以声明 style.theme 的 color/fill/stroke/fontFamily 角色，并使用返回的 theme 对应实际值。整稿页码页脚用 setFooter 和 footerDependency 修改；页码按实际页序计算，首页隐藏后第二页仍编号 2。页面版式用 applyLayout，layout={type:blank/title/content/columns,slots:{title/subtitle/body/body2:对象ID}}，为对应 layoutSlots 中每个角色指定已有未锁定未组合文本框或新的唯一 ID；可同批 setText 填充新占位符。依赖 layoutDependencies，setLayout 仅改绑定，使用 layoutBindingDependencies，并补充新绑定对象的 state 依赖；取消绑定后可删除或组合对象。写入按返回的版本构造 readSet。', {
     deckId: idSchema, slideId: idSchema.optional(), search: z.string().max(200).optional(),
     offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(40),
   }, async ({ deckId, slideId, search, offset, limit }) => {
     const deck = await getDeck(deckId);
     const selected = deck.slides.filter(s => !slideId || s.id === slideId);
     const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
-      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, assetId: e.assetId, image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
+      slideId: slide.id, objectId: e.id, placeholderRole: placeholderRole(slide, e.id), name: e.name, type: e.type, assetId: e.assetId, image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
     })));
-    return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions, theme: themeOptions(deck), themeDependency: { targetId: deckId, field: 'all', version: deck.revision }, footer: footerOptions(deck), footerDependency: { targetId: deckId, field: 'footer', version: deck.fieldVersions.footer ?? 1 },
+    return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, layoutSlots, fieldVersions: deck.fieldVersions, theme: themeOptions(deck), themeDependency: { targetId: deckId, field: 'all', version: deck.revision }, footer: footerOptions(deck), footerDependency: { targetId: deckId, field: 'footer', version: deck.fieldVersions.footer ?? 1 },
       slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
-        groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
+        layout: s.layout ?? null, layoutBindingDependencies: dependenciesFor(deck, [{ type: 'setLayout', slideId: s.id, layout: s.layout ?? null }]), layoutDependencies: [{ targetId: s.id, field: 'all', version: s.version }, { targetId: deckId, field: 'theme', version: deck.fieldVersions.theme ?? 1 }], groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
   register('object_get', '读取对象或组合。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 endArrow，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。图片用 setImage 和 imageDependency，crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
@@ -67,7 +67,7 @@ export function createMcpServer() {
     if (!element) throw new DocumentError(410, 'TARGET_DELETED', '目标页面或对象不存在');
     const asset = element.type === 'image' ? await getAsset(element.assetId!) : undefined;
     const size = asset ? imageSize(asset.data) : undefined;
-    return text({ deckId, slideId, revision: deck.revision, object: { ...element, geometry: resolveGeometry(slide!, element) },
+    return text({ deckId, slideId, revision: deck.revision, placeholderRole: placeholderRole(slide!, objectId), layout: slide!.layout ?? null, layoutBindingDependencies: dependenciesFor(deck, [{ type: 'setLayout', slideId, layout: slide!.layout ?? null }]), layoutDependency: { targetId: slideId, field: 'layout', version: slide!.fieldVersions.layout ?? 1 }, object: { ...element, geometry: resolveGeometry(slide!, element) },
       ...(element.connector ? { connectorDependencies: dependenciesFor(deck, [{ type: 'setConnector', slideId, objectId, connector: element.connector }]) } : {}),
       ...(asset ? { asset: { id: asset.id, name: asset.name, mime: asset.mime, width: size!.width, height: size!.height }, imageDependency: { targetId: objectId, field: 'image', version: element.fieldVersions.image ?? 1 } } : {}),
       groupId: slide?.groups?.find(g => g.objectIds.includes(objectId))?.id,

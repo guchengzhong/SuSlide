@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { slideLayoutSchema, layoutOperations, layoutLabels, placeholderRole, type SlideLayout } from './layouts.ts';
+export { slideLayoutSchema, layoutNameSchema, placeholderRoleSchema, layoutOperations, layoutLabels, placeholderLabels, layoutSlots, placeholderRole, detachPlaceholders, copySlideLayout, type SlideLayout, type LayoutName, type PlaceholderRole } from './layouts.ts';
 import { themeSchema, themeBindingsSchema, themeBindings, themeOperations, themedStyle, type Theme } from './theme.ts';
 export { themeSchema, themeBindingsSchema, themeBindings, defaultThemeBindings, themedStyle, themeOperations, themeOptions, themes, defaultTheme, type Theme, type ThemeBindings } from './theme.ts';
 import { footerSchema, footerOptions, type Footer } from './footer.ts';
@@ -73,10 +75,11 @@ export type Slide = {
   name: string;
   background: string;
   themeBackground?: boolean;
+  layout?: SlideLayout;
   elements: Element[];
   groups?: ElementGroup[];
   version: number;
-  fieldVersions: { name: number; background: number; elements: number; groups?: number };
+  fieldVersions: { name: number; background: number; elements: number; groups?: number; layout?: number };
 };
 export type Deck = {
   id: string;
@@ -92,7 +95,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'footer', 'theme', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -112,7 +115,7 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
-  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), themeBackground: z.boolean().optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
   z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
@@ -120,6 +123,8 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ungroupElements'), slideId: idSchema, groupId: idSchema }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
   z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color, followTheme: z.boolean().nullable().optional() }),
+  z.object({ type: z.literal('applyLayout'), slideId: idSchema, layout: slideLayoutSchema }),
+  z.object({ type: z.literal('setLayout'), slideId: idSchema, layout: slideLayoutSchema.nullable() }),
   z.object({ type: z.literal('setTheme'), theme: themeSchema.nullable(), applyToContent: z.boolean().optional() }),
   z.object({ type: z.literal('setFooter'), footer: footerSchema }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
@@ -197,6 +202,7 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
     if (slide.id === targetId) {
       if (field === 'all') return slide.version;
       if (field === 'name' || field === 'background' || field === 'elements') return slide.fieldVersions[field];
+      if (field === 'layout') return slide.fieldVersions.layout ?? 1;
       if (field === 'groups') return slide.fieldVersions.groups ?? 1;
     }
     const group = slide.groups?.find(g => g.id === targetId);
@@ -219,13 +225,20 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     if (created.has(targetId)) return;
     dependencies.set(`${targetId}:${field}`, { targetId, field, version: fieldVersion(deck, targetId, field) });
   };
-  const inBatch = new Set(ops.flatMap(item => item.type === 'addElement' ? [item.element.id] : item.type === 'addSlide' ? [item.slideId, ...(item.elements ?? []).map(e => e.id)] : []));
+  const inBatch = new Set(ops.flatMap(item => item.type === 'addElement' ? [item.element.id] : item.type === 'addSlide' ? [item.slideId, ...(item.elements ?? []).map(e => e.id)] : item.type === 'applyLayout' ? Object.values(item.layout.slots).filter((id): id is string => Boolean(id && !deck.slides.some(s => s.elements.some(e => e.id === id)))) : []));
   for (const op of ops) {
     const connectors: (Connector | undefined)[] = op.type === 'setConnector' ? [op.connector, deck.slides.find(s => s.id === op.slideId)?.elements.find(e => e.id === op.objectId)?.connector]
       : op.type === 'addElement' ? [op.element.connector] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.connector) : [];
     for (const c of connectors) if (c) for (const endpoint of [c.start, c.end]) if ('objectId' in endpoint && !inBatch.has(endpoint.objectId)) add(endpoint.objectId, 'geometry');
     if ('slideId' in op && 'objectId' in op && deck.slides.find(s => s.id === op.slideId)?.groups?.some(g => g.objectIds.includes(op.objectId))) add(op.slideId, 'groups');
     switch (op.type) {
+      case 'applyLayout': add(op.slideId, 'all'); add(deck.id, 'theme'); Object.values(op.layout.slots).forEach(id => { if (id && inBatch.has(id)) created.add(id); }); break;
+      case 'setLayout': {
+        add(op.slideId, 'layout'); add(op.slideId, 'groups');
+        const previous = deck.slides.find(s => s.id === op.slideId)?.layout;
+        for (const objectId of [...Object.values(previous?.slots ?? {}), ...Object.values(op.layout?.slots ?? {})]) if (objectId && !inBatch.has(objectId)) add(objectId, 'state');
+        break;
+      }
       case 'setText': add(op.objectId, 'text'); break;
       case 'setRichText': add(op.objectId, 'text'); break;
       case 'setConnector': add(op.objectId, 'connector'); break;
@@ -303,6 +316,10 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   const pending = [...batch.ops];
   while (pending.length) {
     const op = pending.shift()!;
+    if (op.type === 'applyLayout') {
+      pending.unshift(...layoutOperations(deck, slideOf(deck, op.slideId), op.layout));
+      continue;
+    }
     if (op.type === 'setTheme' && op.applyToContent !== false) {
       pending.unshift({ ...op, applyToContent: false }, ...(op.theme ? themeOperations(deck, op.theme) : []));
       continue;
@@ -327,7 +344,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (deck.slides.length >= 100) throw new DocumentError(422, 'SLIDE_LIMIT', '原型最多支持 100 页');
       const version = assertAvailableId(deck, op.slideId, Boolean(options.restore));
       const slide: Slide = { id: op.slideId, name: op.name, background: op.themeBackground && deck.theme && !options.restore ? deck.theme.colors.background : op.background ?? deck.theme?.colors.background ?? '#FFFFFF',
-        ...(op.themeBackground !== undefined ? { themeBackground: op.themeBackground } : op.background === undefined && deck.theme ? { themeBackground: true } : {}), elements: [], version, fieldVersions: { name: version, background: version, elements: version } };
+        ...(op.themeBackground !== undefined ? { themeBackground: op.themeBackground } : op.background === undefined && deck.theme ? { themeBackground: true } : {}), ...(op.layout ? { layout: structuredClone(op.layout) } : {}), elements: [], version, fieldVersions: { name: version, background: version, elements: version, layout: version } };
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
@@ -346,7 +363,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (!options.restore) slide.elements.forEach(editable);
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
-      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, themeBackground: slide.themeBackground, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
+      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, themeBackground: slide.themeBackground, layout: slide.layout, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
       deck.deletedIds[slide.id] = slide.version + 1;
       slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; });
       slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
@@ -361,7 +378,16 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       details.push({ type: op.type, label: '调整页面顺序' });
     } else {
       const slide = slideOf(deck, op.slideId);
-      if (op.type === 'groupElements') {
+      if (op.type === 'setLayout') {
+        const ids = new Set([...Object.values(slide.layout?.slots ?? {}), ...Object.values(op.layout?.slots ?? {})]);
+        for (const id of ids) { const element = slide.elements.find(e => e.id === id); if (element) editable(element); }
+        inverse.unshift({ type: 'setLayout', slideId: slide.id, layout: slide.layout ? structuredClone(slide.layout) : null });
+        const before = slide.layout ? layoutLabels[slide.layout.type] : '自由排版';
+        if (op.layout) slide.layout = structuredClone(op.layout); else delete slide.layout;
+        slide.fieldVersions.layout = (slide.fieldVersions.layout ?? 1) + 1;
+        details.push({ type: op.type, slideId: slide.id, objectIds: Object.values(op.layout?.slots ?? {}).filter((id): id is string => Boolean(id)), label: '调整页面版式与占位符', before, after: op.layout ? layoutLabels[op.layout.type] : '自由排版' });
+      } else if (op.type === 'groupElements') {
+        if (op.objectIds.some(id => placeholderRole(slide, id))) throw new DocumentError(422, 'PLACEHOLDER_GROUP', '占位符不能组合，请先转为普通文本框');
         if (new Set(op.objectIds).size !== op.objectIds.length || op.objectIds.some(id => !slide.elements.some(e => e.id === id))) throw new DocumentError(422, 'INVALID_GROUP', '组合必须引用当前页中不同的对象');
         if (slide.groups?.some(g => g.objectIds.some(id => op.objectIds.includes(id)))) throw new DocumentError(422, 'OVERLAPPING_GROUPS', '对象已有组合，请先解组');
         const version = assertAvailableId(deck, op.groupId, Boolean(options.restore));
@@ -492,6 +518,10 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   }
   deck.slides.forEach(slide => {
     checkGroups(slide);
+    if (slide.layout) for (const id of Object.values(slide.layout.slots)) {
+      const element = slide.elements.find(e => e.id === id);
+      if (!element || element.type !== 'text' || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合的文本框；删除前先移除占位符绑定', { objectId: id });
+    }
     for (const element of slide.elements) if (element.connector) {
       for (const endpoint of [element.connector.start, element.connector.end]) if ('objectId' in endpoint) {
         const target = slide.elements.find(e => e.id === endpoint.objectId);

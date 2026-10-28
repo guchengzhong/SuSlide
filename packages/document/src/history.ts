@@ -12,7 +12,7 @@ function elementValue(element: Element) {
 const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
 const groupsValue = (slide: Slide) => (slide.groups ?? []).map(groupValue).sort((a, b) => a.id.localeCompare(b.id));
 function slideValue(slide: Slide) {
-  return { id: slide.id, name: slide.name, background: slide.background, ...(slide.themeBackground !== undefined ? { themeBackground: slide.themeBackground } : {}), elements: slide.elements.map(elementValue), groups: groupsValue(slide) };
+  return { id: slide.id, name: slide.name, background: slide.background, ...(slide.themeBackground !== undefined ? { themeBackground: slide.themeBackground } : {}), ...(slide.layout ? { layout: slide.layout } : {}), elements: slide.elements.map(elementValue), groups: groupsValue(slide) };
 }
 
 /** Content fingerprints exclude monotonically increasing revision counters. */
@@ -31,6 +31,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
       if (field === 'background') return slide.themeBackground === undefined ? slide.background : { background: slide.background, themeBackground: slide.themeBackground };
       if (field === 'name') return slide.name;
       if (field === 'elements') return slide.elements.map(e => e.id);
+      if (field === 'layout') return slide.layout ?? null;
       if (field === 'groups') return groupsValue(slide);
     }
     const group = slide.groups?.find(g => g.id === targetId);
@@ -52,6 +53,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   const { targetId, field } = dependency;
   const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId) || s.groups?.some(g => g.id === targetId));
   if (field === 'all' && targetId === deck.id) return true;
+  if (op.type === 'applyLayout') return Boolean(slide && slide.id === op.slideId) && ['all', 'layout', 'geometry', 'style', 'elements'].includes(field);
   if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'background', 'all'].includes(field));
   if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
   if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
@@ -65,6 +67,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   }
   if (!('slideId' in op)) return false;
   if (field === 'elements') return op.slideId === targetId && ['addElement', 'deleteElement', 'reorderElements', 'groupElements'].includes(op.type);
+  if (field === 'layout') return op.slideId === targetId && op.type === 'setLayout';
   if (field === 'groups') return op.slideId === targetId && ['groupElements', 'ungroupElements'].includes(op.type);
   if (field === 'name') return op.slideId === targetId && op.type === 'renameSlide';
   if (field === 'background') return op.slideId === targetId && op.type === 'setBackground';
