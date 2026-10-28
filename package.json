@@ -16,7 +16,7 @@
     "test": "node --import tsx --test packages/document/src/*.test.ts packages/pptx/src/*.test.ts",
     "db:start": "bash scripts/database.sh",
     "setup": "node scripts/setup.mjs",
-    "test:integration": "node --env-file=.env --import tsx --test tests/integration.test.ts",
+    "test:integration": "node --env-file=.env --import tsx --test tests/*.test.ts",
     "start:local": "node scripts/start.mjs",
     "stop:local": "node scripts/stop.mjs"
   },

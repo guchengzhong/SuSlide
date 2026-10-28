@@ -1,31 +1,38 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { dependenciesFor, type Batch, type Deck, type Operation } from '@mappt/document';
 import type { EventRecord, Proposal } from '../../api/src/store.ts';
-import { api, ApiError, editorToken } from './api.ts';
+import { api, ApiError, type Session } from './api.ts';
+import type { DeckAccess, MemberRole } from '../../api/src/auth.ts';
 
 export const uid = (prefix: string) => `${prefix}_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
 type Pending = { deckId: string; batch: Batch; status: 'sending' | 'failed' | 'conflict'; error?: string };
-type DeckSummary = { id: string; title: string; revision: number; slide_count: number };
-const pendingKey = 'mappt.pending.v1';
-function readPending(): Pending[] {
+type DeckSummary = { id: string; title: string; revision: number; slide_count: number; workspace_id: string; workspace_name?: string; role?: MemberRole };
+function readPending(pendingKey: string, legacy: boolean): Pending[] {
   try {
+    if (legacy && !localStorage.getItem(pendingKey) && localStorage.getItem('mappt.pending.v1')) { localStorage.setItem(pendingKey, localStorage.getItem('mappt.pending.v1')!); localStorage.removeItem('mappt.pending.v1'); }
     const value = JSON.parse(localStorage.getItem(pendingKey) ?? '[]');
     return Array.isArray(value) ? value.map(item => ({ ...item, status: 'failed' })) : [];
   } catch { return []; }
 }
-export function useWorkspace() {
+export function useWorkspace(session: Session) {
+  const userId = session.user.id, defaultWorkspaceId = session.user.defaultWorkspaceId, pendingKey = `mappt.pending.v1.${userId}`, deckKey = `mappt.deck.${userId}`, workspaceKey = `mappt.workspace.${userId}`;
   const [deck, setDeck] = useState<Deck | null>(null);
   const [deckList, setDeckList] = useState<DeckSummary[]>([]);
+  const [workspaceId, setWorkspaceId] = useState(() => { const saved = localStorage.getItem(workspaceKey); return session.workspaces.some(w=>w.id===saved) ? saved! : defaultWorkspaceId; });
+  const workspaceIdRef = useRef(workspaceId); workspaceIdRef.current = workspaceId;
+  const [access, setAccess] = useState<DeckAccess | null>(null), [presence, setPresence] = useState<{ id: string; name: string; role: MemberRole }[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
-  const [pending, setPending] = useState<Pending[]>(readPending);
+  const [pending, setPending] = useState<Pending[]>(() => readPending(pendingKey, userId === 'local-editor'));
   const pendingRef = useRef(pending);
   const deckRef = useRef<Deck | null>(null);
   const activeId = useRef<string | null>(null);
   const inFlight = useRef(new Set<string>());
+  const socketRef = useRef<WebSocket | null>(null), loadDeckRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const rememberWorkspace = useCallback((id: string) => { workspaceIdRef.current = id; setWorkspaceId(id); localStorage.setItem(workspaceKey, id); }, [workspaceKey]);
   const notify = useCallback((text: string) => setMessage(text), []);
   useEffect(() => {
     if (!message) return;
@@ -43,62 +50,73 @@ export function useWorkspace() {
     const result = await api(`/api/decks/${id}/proposals`);
     if (activeId.current === id) setProposals(result.proposals);
   }, []);
+  const catalog = useCallback(async () => { const result = await api<{ decks: DeckSummary[] }>('/api/decks'); setDeckList(result.decks); return result.decks; }, []);
+  const recoverAccess = useCallback(async () => {
+    const list = await catalog(), id = activeId.current;
+    if (id && list.some(d => d.id === id)) return;
+    activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);
+    const next = list.find(d => d.workspace_id === workspaceIdRef.current) ?? list.find(d => d.workspace_id === defaultWorkspaceId);
+    if (next) await loadDeckRef.current(next.id); else { rememberWorkspace(defaultWorkspaceId); setLoading(false); }
+  }, [catalog, defaultWorkspaceId, rememberWorkspace]);
   const refresh = useCallback(async () => {
     const id = activeId.current;
     if (!id) return;
-    const [value, proposalResult, eventResult] = await Promise.all([
-      api<Deck>(`/api/decks/${id}`), api(`/api/decks/${id}/proposals`), api(`/api/decks/${id}/events`),
-    ]);
-    if (activeId.current !== id) return;
-    installDeck(value); setProposals(proposalResult.proposals); setEvents(eventResult.events);
-  }, [installDeck]);
+    try {
+      const [value, proposalResult, eventResult, permissions, online] = await Promise.all([
+        api<Deck>(`/api/decks/${id}`), api(`/api/decks/${id}/proposals`), api(`/api/decks/${id}/events`), api<DeckAccess>(`/api/decks/${id}/access`), api(`/api/decks/${id}/presence`),
+      ]);
+      if (activeId.current !== id) return;
+      installDeck(value); setAccess(permissions); setPresence(online.members); setProposals(proposalResult.proposals); setEvents(eventResult.events);
+    } catch (e) { if (e instanceof ApiError && [403,404].includes(e.status)) { await recoverAccess(); return; } throw e; }
+  }, [installDeck, recoverAccess]);
   const loadDeck = useCallback(async (id: string) => {
     activeId.current = id;
     deckRef.current = null;
     setLoading(true); setProposals([]); setEvents([]);
     try {
-      const value = await api<Deck>(`/api/decks/${id}`);
+      const [value, permissions] = await Promise.all([api<Deck>(`/api/decks/${id}`), api<DeckAccess>(`/api/decks/${id}/access`)]);
       if (activeId.current !== id) return;
-      installDeck(value);
-      localStorage.setItem('mappt.deck', id);
+      installDeck(value); setAccess(permissions); rememberWorkspace(permissions.workspaceId);
+      localStorage.setItem(deckKey, id);
+      if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ kind: 'presence', deckId: id }));
       await refresh();
     } catch (error) { notify(error instanceof Error ? error.message : '文稿加载失败'); }
     finally { if (activeId.current === id) setLoading(false); }
-  }, [installDeck, refresh, notify]);
+  }, [installDeck, refresh, notify, deckKey, rememberWorkspace]);
+  loadDeckRef.current = loadDeck;
   useEffect(() => {
-    void api('/api/decks').then(result => {
-      setDeckList(result.decks);
-      const saved = localStorage.getItem('mappt.deck');
-      const id = result.decks.find((item: DeckSummary) => item.id === saved)?.id
-        ?? result.decks.find((item: DeckSummary) => item.id === 'deck_welcome')?.id ?? result.decks[0]?.id;
+    void catalog().then(list => {
+      if (userId === 'local-editor' && !localStorage.getItem(deckKey) && localStorage.getItem('mappt.deck')) { localStorage.setItem(deckKey, localStorage.getItem('mappt.deck')!); localStorage.removeItem('mappt.deck'); }
+      const selected = list.filter(d => d.workspace_id === workspaceIdRef.current), saved = localStorage.getItem(deckKey);
+      const id = selected.find(item => item.id === saved)?.id ?? selected.find(item => item.id === 'deck_welcome')?.id ?? selected[0]?.id;
       if (id) void loadDeck(id); else setLoading(false);
     }).catch(error => { notify(error.message); setLoading(false); });
-  }, [loadDeck, notify]);
+  }, [loadDeck, notify, catalog, deckKey, userId]);
   const savePending = useCallback((items: Pending[]) => {
     pendingRef.current = items; setPending(items);
     try { localStorage.setItem(pendingKey, JSON.stringify(items)); }
     catch { notify('浏览器存储空间不足，请保持页面开启并重试保存'); }
-  }, [notify]);
+  }, [notify, pendingKey]);
   const sendPending = useCallback(async (item: Pending) => {
     const key = item.batch.idempotencyKey;
     if (inFlight.current.has(key)) return null;
     inFlight.current.add(key);
     savePending(pendingRef.current.map(p => p.batch.idempotencyKey === key ? { ...p, status: 'sending' } : p));
     try {
-      const result = await api(`/api/decks/${item.deckId}/operations`, { method: 'POST', body: JSON.stringify(item.batch) });
+      const result = await api(`/api/decks/${item.deckId}/operations`, { method: 'POST', headers: { 'X-Mappt-User': userId }, body: JSON.stringify(item.batch) });
       installDeck(result.deck);
       savePending(pendingRef.current.filter(p => p.batch.idempotencyKey !== key));
       if (item.status === 'failed') notify('连接已恢复，待提交修改已保存');
       return result.operation.id as string;
     } catch (error) {
-      const conflict = error instanceof ApiError && [409, 410, 422].includes(error.status);
+      const conflict = error instanceof ApiError && [403, 409, 410, 422].includes(error.status);
       const errorText = error instanceof Error ? error.message : '网络连接中断';
       savePending(pendingRef.current.map(p => p.batch.idempotencyKey === key ? { ...p, status: conflict ? 'conflict' : 'failed', error: errorText } : p));
       notify(conflict ? `修改未应用：${errorText}。本地候选已保留。` : '保存失败，修改已保留在本机，可重新提交');
       await refresh().catch(() => {});
       return null;
     } finally { inFlight.current.delete(key); }
-  }, [installDeck, savePending, notify, refresh]);
+  }, [installDeck, savePending, notify, refresh, userId]);
   const submit = useCallback(async (ops: Operation[], base?: Deck) => {
     const snapshot = base ?? deckRef.current;
     if (!snapshot || snapshot.id !== activeId.current) return null;
@@ -123,31 +141,35 @@ export function useWorkspace() {
     let timer: ReturnType<typeof setTimeout> | undefined;
     function connect() {
       socket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/events/ws`);
-      socket.onopen = () => socket!.send(JSON.stringify({ token: editorToken }));
+      socketRef.current = socket;
+      socket.onopen = () => socket!.send(JSON.stringify({ kind: 'authenticate' }));
       socket.onmessage = event => {
         const value = JSON.parse(event.data);
         if (value.kind === 'connected') {
           setConnected(true);
+          if (activeId.current) socket!.send(JSON.stringify({ kind: 'presence', deckId: activeId.current }));
           void refreshRef.current().catch(() => {});
           void retryRef.current();
           return;
         }
+        if (value.kind === 'presence.changed') { if (value.deckId === activeId.current) setPresence(value.data.members); return; }
+        if (value.kind === 'access.revoked' || value.kind === 'access.changed') { void recoverAccess().then(() => refreshRef.current()).catch(() => {}); window.dispatchEvent(new Event('mappt.access.changed')); return; }
         if (value.deckId !== activeId.current) {
-          if (value.kind === 'deck.created') void api('/api/decks').then(result => setDeckList(result.decks));
+          if (value.kind === 'deck.created') void catalog().catch(() => {});
           return;
         }
         setEvents(list => [value, ...list.filter(item => item.id !== value.id)].sort((a, b) => Number(BigInt(b.id) - BigInt(a.id))).slice(0, 150));
         if (value.data.deck) installDeck(value.data.deck);
         if (value.kind.startsWith('proposal.')) void refreshProposals(value.deckId).catch(() => {});
       };
-      socket.onclose = () => { setConnected(false); if (!stopped) timer = setTimeout(connect, 1500); };
+      socket.onclose = event => { setConnected(false); if (event.code === 1008) window.dispatchEvent(new Event('mappt.auth.expired')); if (!stopped) timer = setTimeout(connect, 1500); };
       socket.onerror = () => socket?.close();
     }
     connect();
     const online = () => { void retryRef.current(); void refreshRef.current().catch(() => {}); };
     window.addEventListener('online', online);
     return () => { stopped = true; clearTimeout(timer); socket?.close(); window.removeEventListener('online', online); };
-  }, [installDeck, refreshProposals]);
+  }, [installDeck, refreshProposals, catalog, recoverAccess]);
   const decide = useCallback(async (proposal: Proposal, action: 'apply' | 'reject') => {
     try {
       const result = await api(`/api/proposals/${proposal.id}/${action}`, { method: 'POST', body: JSON.stringify({ idempotencyKey: `decision_${proposal.id}_${action}` }) });
@@ -165,16 +187,21 @@ export function useWorkspace() {
     } catch (error) { notify(error instanceof Error ? error.message : '无法撤销'); await refresh(); return null; }
   }, [installDeck, notify, refresh]);
   const openCreatedDeck = useCallback(async (value: Deck) => {
-    setDeckList(list => [{ id: value.id, title: value.title, revision: value.revision, slide_count: value.slides.length }, ...list.filter(d => d.id !== value.id)]);
+    await catalog();
     await loadDeck(value.id);
-  }, [loadDeck]);
+  }, [loadDeck, catalog]);
   const create = useCallback(async () => {
     try {
-      const value = await api<Deck>('/api/decks', { method: 'POST', body: JSON.stringify({ title: '未命名演示' }) });
+      const value = await api<Deck>('/api/decks', { method: 'POST', headers: { 'X-Mappt-User': userId }, body: JSON.stringify({ title: '未命名演示', workspaceId: workspaceIdRef.current }) });
       await openCreatedDeck(value);
     } catch (error) { notify(error instanceof Error ? error.message : '新建失败'); }
-  }, [openCreatedDeck, notify]);
-  return { deck, deckRef, deckList, proposals, events, connected, loading, message, notify,
+  }, [openCreatedDeck, notify, userId]);
+  const selectWorkspace = useCallback(async (id: string) => {
+    rememberWorkspace(id); activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);
+    if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ kind: 'presence', deckId: null }));
+    const list = await catalog(), first = list.find(d => d.workspace_id === id); if (first) await loadDeck(first.id); else setLoading(false);
+  }, [rememberWorkspace, catalog, loadDeck]);
+  return { deck, deckRef, deckList, workspaceId, selectWorkspace, access, presence, proposals, events, connected, loading, message, notify,
     pending, submit, retry, decide, undoOperation, create, openCreatedDeck, loadDeck, refresh,
     discardPending: (key: string) => savePending(pendingRef.current.filter(item => item.batch.idempotencyKey !== key)) };
 }

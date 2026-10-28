@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Browser empty picture frames, native image editing, layouts, MCP image upload and review."""
 from pathlib import Path
 import base64
@@ -31,10 +32,10 @@ def until(predicate,label):
     while time.time()<end:
         if predicate():expect(p.locator('.save-state')).to_contain_text('已保存');passed(label);return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root/'.local/picture-placeholders-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1")'),flush=True);raise AssertionError(label)
+    p.screenshot(path=str(root/'.local/picture-placeholders-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'),flush=True);raise AssertionError(label)
 with sync_playwright() as pw:
     paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context=browser.new_context(viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
+    context=editor_context(browser,viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
     def new_layout(name):
         p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='更多版式',exact=True).click();p.get_by_role('menuitem',name=name,exact=True).click()
     p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='更多版式',exact=True).click()
@@ -87,7 +88,7 @@ try{const asset=await tool('image_upload',{deckId,name:'agent-picture.png',mime:
     p.get_by_role('button',name='Agent 工作区',exact=True).click();p.get_by_label('跟随 Agent',exact=True).click();agent_asset=mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible();assert picture()['assetId']==original_asset;passed('真实 MCP 可上传图片并生成可见草稿，正式稿尚未改变')
     p.get_by_role('button',name='应用修改',exact=True).click();until(lambda:picture()['assetId']==agent_asset,'人工批准 Agent 图片占位符修改')
     p.get_by_label('跟随 Agent',exact=True).click();mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible()
-    second=browser.new_context(viewport={'width':1440,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.get_by_role('button',name='选择第 2 页',exact=True).click();p2.locator('.layer-row').filter(has_text='图片').first.click();p2.locator('.image-panel').get_by_role('button',name='清空图框',exact=True).click()
+    second=editor_context(browser,viewport={'width':1440,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.get_by_role('button',name='选择第 2 页',exact=True).click();p2.locator('.layer-row').filter(has_text='图片').first.click();p2.locator('.image-panel').get_by_role('button',name='清空图框',exact=True).click()
     until(lambda:picture().get('emptyImage'),'另一会话清空了图片内容');p.get_by_role('button',name='应用修改',exact=True).click();expect(p.get_by_text('内容冲突',exact=True)).to_be_visible();assert picture().get('emptyImage');passed('旧 Agent 填图不会覆盖人工清空')
     p.get_by_role('button',name='属性',exact=True).click();p.locator('.layer-row').filter(has_text='图片').first.click()
     with p.expect_download() as download:p.get_by_role('button',name='导出 PPTX',exact=True).click()

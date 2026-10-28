@@ -15,10 +15,10 @@ export async function copyCodexInstruction(deck: Deck, notify: (text: string) =>
   try { await navigator.clipboard.writeText(prompt); notify('已复制 Codex 指令，粘贴到连接 Mappt 的 Codex 会话即可'); }
   catch { notify('剪贴板不可用，请在 Codex 中要求读取当前文稿并提交局部修改提案'); }
 }
-type Props = { deck: Deck; proposals: Proposal[]; events: EventRecord[]; follow: boolean; previewId: string | null;
+type Props = { deck: Deck; canReview: boolean; proposals: Proposal[]; events: EventRecord[]; follow: boolean; previewId: string | null;
   processing: string | null; onFollow: (value: boolean) => void; onPreview: (proposal: Proposal, target?: OperationDetail) => void;
   onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
-export function AgentPanel({ deck, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
+export function AgentPanel({ deck, canReview, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
   const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
   return <div className={`agent-panel ${proposals.length ? 'has-proposals' : ''}`}>
@@ -41,8 +41,8 @@ export function AgentPanel({ deck, proposals, events, follow, previewId, process
         {proposal.warnings.length > 0 && <p className="proposal-warning">{proposal.warnings.length} 项版式提醒，请检查预览。</p>}
         <button className="preview-proposal" onClick={() => onPreview(proposal)}><Eye size={13} /> 查看草稿预览</button>
         {proposal.status === 'pending' && <div className="proposal-actions">
-          <button className="apply-button" disabled={processing === proposal.id} onClick={() => onDecide(proposal, 'apply')}><Check size={14} /> 应用修改</button>
-          <button className="reject-button" disabled={processing === proposal.id} onClick={() => onDecide(proposal, 'reject')}><X size={14} /> 拒绝</button>
+          <button className="apply-button" disabled={!canReview || processing === proposal.id} onClick={() => onDecide(proposal, 'apply')}><Check size={14} /> 应用修改</button>
+          <button className="reject-button" disabled={!canReview || processing === proposal.id} onClick={() => onDecide(proposal, 'reject')}><X size={14} /> 拒绝</button>
         </div>}
       </article>)}
     </div>

@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Real browser drawing, endpoint gestures, relationship copying, MCP review and native PPTX."""
 from pathlib import Path
 import json
@@ -30,8 +31,8 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1600, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1600, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []; p.on('pageerror', lambda error: errors.append(str(error)))
     p.goto('http://localhost:5173', wait_until='networkidle')
     def field(name, value):
@@ -140,7 +141,7 @@ try{const r=await tool('object_get',{deckId,slideId,objectId});if(!r.connectorDe
     p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: not obj('连接箭头')['connector']['endArrow'], 'MCP 连线提案实时预览，经前端批准保存')
     # A target moved after reading invalidates the proposal, even when connector's own version is unchanged.
     p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
-    second = browser.new_context(viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='三角形').first.click(); p2.get_by_label('对象x', exact=True).fill('650'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('三角形')['geometry']['x'] == 650, '另一会话移动连接目标')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('三角形')['geometry']['x'] == 650

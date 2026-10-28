@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Real table cells, paste, structure, formatting, dimensions, safe undo, MCP and native export."""
 from pathlib import Path
 import json
@@ -26,10 +27,10 @@ def until(predicate,label):
     while time.time()<end:
         if predicate():expect(p.locator('.save-state')).to_contain_text('已保存');passed(label);return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root/'.local/tables-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1")'),flush=True);raise AssertionError(label)
+    p.screenshot(path=str(root/'.local/tables-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'),flush=True);raise AssertionError(label)
 with sync_playwright() as pw:
     paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context=browser.new_context(viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
+    context=editor_context(browser,viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
     p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='表格',exact=True).click();d=p.get_by_role('dialog',name='插入表格',exact=True);revision=current()['revision'];d.get_by_label('第 1 行第 1 列',exact=True).fill('取消的内容');d.get_by_role('button',name='取消',exact=True).click();assert current()['revision']==revision and not page()['elements'];passed('插入表格可预览和取消，不改正式稿')
     p.get_by_role('button',name='表格',exact=True).click();d=p.get_by_role('dialog',name='插入表格',exact=True);d.get_by_role('button',name='粘贴数据',exact=True).click();d.get_by_label('粘贴表格数据',exact=True).fill('项目\t数量\t备注\n教学案例\t001\t"含有\n换行"\n图文介绍\t20\t原生可编辑');d.get_by_role('button',name='更新表格数据',exact=True).click();expect(d.get_by_label('表格行数',exact=True)).to_have_value('3');expect(d.get_by_label('表格列数',exact=True)).to_have_value('3');d.get_by_role('button',name='插入表格',exact=True).click();until(lambda:any(e['type']=='table' for e in page()['elements']),'从 Excel TSV 创建原生表格')
     assert cell(1,1)['text']=='001' and cell(1,2)['text']=='含有\n换行';passed('粘贴保留前导零、单元格内换行和全部数据');table_id=table()['id'];original_ids=[[c['id'] for c in r['cells']] for r in table()['table']['rows']]
@@ -79,7 +80,7 @@ try{const r=await tool('table_cells_get',{deckId,slideId,objectId,rowOffset:1,ro
     p.get_by_role('button',name='Agent 工作区',exact=True).click();p.get_by_label('跟随 Agent',exact=True).click();mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible();assert cell(1,1)['text']=='008';p.screenshot(path=str(root/'.local/table-agent.png'),full_page=True);passed('MCP 修改指定格子进入可见草稿，正式数据未改变')
     p.get_by_role('button',name='应用修改',exact=True).click();until(lambda:cell(1,1)['text']=='Agent 42','前端批准后只应用指定单元格')
     p.get_by_label('跟随 Agent',exact=True).click();mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible()
-    second=browser.new_context(viewport={'width':1600,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.locator('.layer-row').filter(has_text='表格').first.click();p2.get_by_role('button',name='编辑表格数据与样式',exact=True).click();d2=p2.get_by_role('dialog',name='编辑表格',exact=True);d2.get_by_label('第 2 行第 2 列',exact=True).fill('人工最新值');d2.get_by_role('button',name='应用表格修改',exact=True).click();until(lambda:cell(1,1)['text']=='人工最新值','另一会话更新同一格子')
+    second=editor_context(browser,viewport={'width':1600,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.locator('.layer-row').filter(has_text='表格').first.click();p2.get_by_role('button',name='编辑表格数据与样式',exact=True).click();d2=p2.get_by_role('dialog',name='编辑表格',exact=True);d2.get_by_label('第 2 行第 2 列',exact=True).fill('人工最新值');d2.get_by_role('button',name='应用表格修改',exact=True).click();until(lambda:cell(1,1)['text']=='人工最新值','另一会话更新同一格子')
     p.get_by_role('button',name='应用修改',exact=True).click();expect(p.get_by_text('内容冲突',exact=True)).to_be_visible();assert cell(1,1)['text']=='人工最新值';passed('过期 Agent 单元格不覆盖人工新值')
     p.get_by_role('button',name='属性',exact=True).click()
     with p.expect_download() as download:p.get_by_role('button',name='导出 PPTX',exact=True).click()

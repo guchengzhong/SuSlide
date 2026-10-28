@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Real image pixels, visual crop gestures, replacement, MCP review and native PPTX."""
 from pathlib import Path
 import base64
@@ -50,8 +51,8 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []
     p.on('pageerror', lambda error: errors.append(str(error)))
     p.goto('http://localhost:5173', wait_until='networkidle')
@@ -152,7 +153,7 @@ const preview=await client.callTool({name:'slide_preview',arguments:{deckId,slid
     p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: picture()['image']['fit'] == 'contain', 'MCP 图片提案实时预览并经前端批准')
     assert picture()['geometry'] == before['geometry'] and picture()['style'] == before['style']
     p.get_by_label('跟随 Agent', exact=True).click(); mcp('crop'); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
-    second = browser.new_context(viewport={'width': 1280, 'height': 800}); second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    second = editor_context(browser,viewport={'width': 1280, 'height': 800}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.get_by_role('button', name='image-bands.png', exact=True).click(); p2.get_by_role('button', name='填充', exact=True).click()
     until(lambda: picture()['image']['fit'] == 'cover', '另一会话更新同一图片设置')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible()

@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Real data layout, chart/table binding, undo/reset/copy and MCP review."""
 from pathlib import Path
 import json
@@ -25,7 +26,7 @@ def until(predicate,label):
         p.wait_for_timeout(100)
     p.screenshot(path=str(root/'.local/data-layouts-failure.png'),full_page=True);raise AssertionError(label)
 with sync_playwright() as pw:
-    paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch();context=browser.new_context(viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
+    paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch();context=editor_context(browser,viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
     p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='更多版式',exact=True).click();p.get_by_role('menuitem',name='数据汇报',exact=True).click();until(lambda:len(current()['slides'])==2,'新建数据页与真实可编辑示例图表');target_id=current()['slides'][1]['id'];assert page()['layout']['type']=='data' and obj('chart')['geometry']=={'x':400,'y':215,'width':785,'height':420,'rotation':0};chart_id=obj('chart')['id'];series_id=obj('chart')['chart']['series'][0]['id']
     p.get_by_role('button',name='撤销',exact=True).click();until(lambda:len(current()['slides'])==1,'新建数据页全部内容一次撤销');p.get_by_role('button',name='重做',exact=True).click();until(lambda:len(current()['slides'])==2,'重做恢复数据页与稳定系列 ID');assert obj('chart')['id']==chart_id and obj('chart')['chart']['series'][0]['id']==series_id
     p.locator('.layer-row').filter(has_text='标题').first.click();p.get_by_label('文字内容',exact=True).fill('季度业务汇报');p.get_by_label('文字内容',exact=True).press('Tab');until(lambda:any(e['text']=='季度业务汇报' for e in page()['elements']),'标题与真实图表可分别编辑');p.locator('.layer-row').filter(has_text='柱状图').first.click();expect(p.get_by_text('数据占位符',exact=True).first).to_be_visible()

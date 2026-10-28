@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Actual layout preview/binding, placeholder editing, protection, MCP review and native export."""
 from pathlib import Path
 import base64
@@ -29,11 +30,11 @@ def until(predicate, label):
     while time.time() < end:
         if predicate(): expect(p.locator('.save-state')).to_contain_text('已保存'); passed(label); return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root / '.local/layouts-failure.png'), full_page=True); print('Pending layout edits:', p.evaluate('localStorage.getItem("mappt.pending.v1")'), flush=True); raise AssertionError(label)
+    p.screenshot(path=str(root / '.local/layouts-failure.png'), full_page=True); print('Pending layout edits:', p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'), flush=True); raise AssertionError(label)
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []; p.on('pageerror', lambda e: errors.append(str(e))); p.goto('http://localhost:5173', wait_until='networkidle')
     def open_layout():
         p.get_by_role('tab', name='开始', exact=True).click(); p.get_by_role('button', name='更改版式', exact=True).first.click(); return p.get_by_role('dialog', name='更改页面版式', exact=True)
@@ -105,7 +106,7 @@ try{const r=await tool('presentation_inspect',{deckId}),s=r.slides[0];if(!s.layo
     p.get_by_role('button', name='Agent 工作区', exact=True).click(); p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert page()['layout']['type'] == 'columns'
     expect(p.get_by_role('button', name='更改版式', exact=True).first).to_be_disabled(); p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: page()['layout']['type'] == 'content', 'MCP 版式提案实时预览并经人工批准')
     p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
-    second = browser.new_context(viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='自定义色块').first.click(); p2.get_by_label('对象x', exact=True).fill('1000'); p2.get_by_label('对象x', exact=True).press('Tab')
+    second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='自定义色块').first.click(); p2.get_by_label('对象x', exact=True).fill('1000'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('custom_shape')['geometry']['x'] == 1000, '另一会话修改页面中的自定义内容')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('custom_shape')['geometry']['x'] == 1000; passed('页面变化后旧版式提案被拒绝')
     p.get_by_role('button', name='属性', exact=True).click()

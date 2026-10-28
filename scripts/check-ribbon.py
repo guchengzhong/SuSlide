@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Exercise real ribbon commands against isolated local test documents."""
 from pathlib import Path
 import json
@@ -42,8 +43,8 @@ def until(predicate, description):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     b = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = b.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(b,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page()
     errors = []
     p.on('pageerror', lambda e: errors.append(str(e)))

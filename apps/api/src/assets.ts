@@ -2,9 +2,10 @@ import { z } from 'zod';
 import { imageSize } from 'image-size';
 import { DocumentError } from '@mappt/document';
 import { saveAsset } from './store.ts';
+import type { Access } from './auth.ts';
 
 export const imageUploadSchema = z.object({ name: z.string().min(1).max(200), mime: z.enum(['image/png', 'image/jpeg']), data: z.string().max(7_000_000) });
-export async function uploadImageAsset(value: unknown) {
+export async function uploadImageAsset(value: unknown, access?: Access, deckId?: string, workspaceId?: string) {
   const input = imageUploadSchema.parse(value);
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(input.data)) throw new DocumentError(422, 'INVALID_IMAGE', '图片编码无效');
   const data = Buffer.from(input.data, 'base64');
@@ -16,5 +17,5 @@ export async function uploadImageAsset(value: unknown) {
     size = imageSize(data);
     if (!size.width || !size.height || size.width * size.height > 40_000_000) throw new Error('Image too large');
   } catch { throw new DocumentError(422, 'INVALID_IMAGE', '图片损坏或尺寸超过 4000 万像素'); }
-  return { ...await saveAsset(input.name, input.mime, data), width: size.width, height: size.height, byteLength: data.length };
+  return { ...await saveAsset(input.name, input.mime, data, access, deckId, workspaceId), width: size.width, height: size.height, byteLength: data.length };
 }

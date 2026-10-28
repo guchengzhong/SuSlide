@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Browser shared Logo settings, native image pixels, global inheritance and MCP approval/conflict."""
 from pathlib import Path
 import json
@@ -31,7 +32,7 @@ def until(predicate,label):
     p.screenshot(path=str(root/'.local/logo-failure.png'),full_page=True);raise AssertionError(label)
 with sync_playwright() as pw:
     paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context=browser.new_context(viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
+    context=editor_context(browser,viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
     def open_logo():
         p.get_by_role('tab',name='设计',exact=True).click();p.get_by_role('button',name='整稿 Logo',exact=True).click();return p.get_by_role('dialog',name='整稿 Logo',exact=True)
     revision=current()['revision'];d=open_logo();d.get_by_label('Logo 图片文件',exact=True).set_input_files(str(source));expect(d.get_by_text('logo-stripes.png',exact=True)).to_be_visible();d.get_by_role('button',name='取消',exact=True).click();assert current()['revision']==revision and not current().get('logo');passed('上传与预览可取消，不修改正式稿')
@@ -62,7 +63,7 @@ try{const r=await tool('presentation_inspect',{deckId});if(!r.logoDependency||!r
     p.get_by_role('button',name='Agent 工作区',exact=True).click();p.get_by_label('跟随 Agent',exact=True).click();new_asset=mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible();assert current()['logo']['assetId']==asset_id;pixel(1020,90,[138,198,233]);passed('MCP 上传的 Logo 在草稿中真实可见，批准前正式稿保持原样')
     p.get_by_role('button',name='应用修改',exact=True).click();until(lambda:current()['logo']['assetId']==new_asset,'人工批准 Logo 提案后统一更新所有页面')
     p.get_by_label('跟随 Agent',exact=True).click();mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible()
-    second=browser.new_context(viewport={'width':1440,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.get_by_role('tab',name='设计',exact=True).click();p2.get_by_role('button',name='整稿 Logo',exact=True).click();p2.get_by_role('dialog',name='整稿 Logo',exact=True).get_by_role('button',name='移除整稿 Logo',exact=True).click();until(lambda:not current().get('logo'),'另一会话移除 Logo')
+    second=editor_context(browser,viewport={'width':1440,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.get_by_role('tab',name='设计',exact=True).click();p2.get_by_role('button',name='整稿 Logo',exact=True).click();p2.get_by_role('dialog',name='整稿 Logo',exact=True).get_by_role('button',name='移除整稿 Logo',exact=True).click();until(lambda:not current().get('logo'),'另一会话移除 Logo')
     p.get_by_role('button',name='应用修改',exact=True).click();expect(p.get_by_text('内容冲突',exact=True)).to_be_visible();assert not current().get('logo');passed('旧 Agent Logo 提案不覆盖人工新设置')
     p2.get_by_role('button',name='撤销',exact=True).click();until(lambda:current().get('logo',{}).get('assetId')==new_asset,'人工可撤销移除 Logo')
     p.get_by_role('button',name='属性',exact=True).click();p.get_by_role('button',name='选择第 2 页',exact=True).click();pixel(1020,90,[138,198,233]);assert all(not s['elements'] for s in current()['slides'])

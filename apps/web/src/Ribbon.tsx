@@ -36,7 +36,7 @@ export const pagePalettes: PagePalette[] = [
   { name: '午夜蓝', background: '#19243B', heading: '#F5F7FC', text: '#B6C4DE', accent: '#8AA5FF' },
 ];
 type Props = {
-  deck: Deck; slide: Slide; element?: Element; selectedCount: number; readOnly: boolean; editingText: boolean;
+  canCreateDocument: boolean; deck: Deck; slide: Slide; element?: Element; selectedCount: number; readOnly: boolean; editingText: boolean;
   selectedLabel?: string; canUngroup: boolean; locked: boolean; hidden: boolean;
   alignmentTarget: 'slide' | 'selection'; onAlignmentTarget: (value: 'slide' | 'selection') => void;
   canPaste: boolean; processing: boolean;
@@ -225,7 +225,7 @@ export function Ribbon(p: Props) {
       </>}
     </div>
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
-      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
+      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck', !p.canCreateDocument)}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
       {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(Object.keys(layoutSlots) as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
       {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
     </div>}

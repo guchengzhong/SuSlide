@@ -3,13 +3,19 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
 import { compareDecks, tableGrid, tableLayout, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
-import { appendEvent, pool, getAsset, getDeck, getVersion, listVersions, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
+import { appendEvent, checkAssets, pool, getAsset as readAsset, getDeck as readDeck, getVersion as readVersion, listVersions as readVersions, listDecks as readDecks, createDeck as newPresentation, createProposal as newProposal, getProposal as readProposal, type Actor } from './store.ts';
+import { assertAgentOps, assertAgentReadSet, assertDeck, assertSlide, scopedDeck, type Access } from './auth.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';
 import { renderSlidePng } from './preview.ts';
 
-const actor: Actor = { id: 'codex', name: 'Codex', role: 'agent' };
 const text = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
-export function createMcpServer() {
+export function createMcpServer(access: Access) {
+  const actor = access.actor;
+  const getDeck = (id: string) => readDeck(id, access), getVersion = (deckId: string, id: string) => readVersion(deckId, id, access), getProposal = (id: string) => readProposal(id, access), getAsset = (id: string) => readAsset(id, access);
+  const listVersions = (id: string, limit: number, before?: number) => readVersions(id, limit, before, access), listDecks = () => readDecks(access);
+  const createDeck = (title: string, actor: Actor) => newPresentation(title, actor, access);
+  const createProposal = (id: string, title: string, batch: Parameters<typeof newProposal>[2], actor: Actor) => newProposal(id, title, batch, actor, access);
+  const versionMetadata = <T extends { id: string; deckId: string; revision: number; title: string; createdAt: string }>(value: T) => access.agent?.slideIds ? { id: value.id, deckId: value.deckId, revision: value.revision, title: value.title, createdAt: value.createdAt } : value;
   const server = new McpServer({ name: 'mappt', version: '0.1.0' }, {
     instructions: 'Mappt 是 PPT 编辑平台。先读取 presentation_inspect/object_get 中真实的对象 ID 和字段版本，再提交 proposal_create。修改只进入待审阅草稿，用户在网页中批准。每次写入都必须提供实际读取的 readSet 和唯一 idempotencyKey。用户可实时看到工具执行、草稿变化和应用状态。遇到 VERSION_CONFLICT 重新读取，不能覆盖用户新修改。先用 presentation_list 找文稿；页面序号只供展示，写入使用稳定 ID。',
   });
@@ -21,26 +27,28 @@ export function createMcpServer() {
       const deckId = String((args as Record<string, unknown>).deckId ?? 'workspace');
       const target = { tool: name, callId, slideId: (args as Record<string, unknown>).slideId,
         objectId: (args as Record<string, unknown>).objectId };
-      await appendEvent(pool, deckId, 'agent.tool.started', actor, target);
       try {
+        if (deckId !== 'workspace') await assertDeck(pool, deckId, access, 'read');
+        if (typeof target.slideId === 'string') assertSlide(access, target.slideId);
+        await appendEvent(pool, deckId, 'agent.tool.started', actor, target);
         const result = await execute(args);
         await appendEvent(pool, deckId, 'agent.tool.completed', actor, target);
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : '工具执行失败';
-        await appendEvent(pool, deckId, 'agent.tool.failed', actor, { ...target, message });
+        if (!(error instanceof DocumentError) || ![401,403].includes(error.status)) await appendEvent(pool, deckId, 'agent.tool.failed', actor, { ...target, message });
         return { isError: true, ...text({ code: error instanceof DocumentError ? error.code : 'INVALID_REQUEST', message,
           details: error instanceof DocumentError ? error.details : undefined }) };
       }
     });
   }
-  register('image_upload', '上传 PNG/JPEG 原图资源，返回资源 ID/尺寸；data 是纯 base64，最多 5 MB/4000 万像素。此工具不修改正式稿，需另行用 setImage 提案填入图框或替换图片。', { deckId: idSchema, ...imageUploadSchema.shape }, async ({ deckId, ...input }) => { await getDeck(deckId); return text(await uploadImageAsset(input)); }, false);
+  register('image_upload', '上传 PNG/JPEG 原图资源，返回资源 ID/尺寸；data 是纯 base64，最多 5 MB/4000 万像素。此工具不修改正式稿，需另行用 setImage 提案填入图框或替换图片。', { deckId: idSchema, ...imageUploadSchema.shape }, async ({ deckId, ...input }) => { await getDeck(deckId); return text(await uploadImageAsset(input, access, deckId)); }, false);
   register('presentation_list', '列出本地工作区中的演示文稿及版本。', {}, async () => text({ presentations: await listDecks() }));
-  register('presentation_versions', '分页读取已保存的正式版本、修改者、Agent 来源和恢复副本来源。历史记录只读；当前提案写入须重新读取当前对象版本，恢复副本由用户在网页操作。', { deckId: idSchema, limit: z.number().int().min(1).max(50).default(20), beforeRevision: z.number().int().positive().optional() }, async ({ deckId, limit, beforeRevision }) => text(await listVersions(deckId, limit, beforeRevision)));
+  register('presentation_versions', '分页读取已保存的正式版本；整稿授权包含修改者/来源，限定页面授权仅返回编号、时间等基本信息，避免其他页摘要泄露。历史记录只读，当前提案写入须重新读取当前对象版本，恢复副本由用户在网页操作。', { deckId: idSchema, limit: z.number().int().min(1).max(50).default(20), beforeRevision: z.number().int().positive().optional() }, async ({ deckId, limit, beforeRevision }) => { const result = await listVersions(deckId, limit, beforeRevision); return text({ ...result, versions: result.versions.map(versionMetadata) }); });
   register('version_inspect', '读取不可变历史快照的页面/对象摘要，可用 slide_preview 的 versionId 查看原页面。返回历史内容只供比较，不能用历史计数作为当前写入基线。', { deckId: idSchema, versionId: idSchema, slideId: idSchema.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20) }, async ({ deckId, versionId, slideId, offset, limit }) => {
     const { deck, ...version } = await getVersion(deckId, versionId), slides = deck.slides.filter(s => !slideId || s.id === slideId);
     const objects = slides.flatMap(s => s.elements.map(e => ({ slideId: s.id, objectId: e.id, name: e.name, type: e.type, textPreview: e.text.slice(0, 240), geometry: resolveGeometry(s, e), table: e.table ? { rows: e.table.rows.length, columns: e.table.columns.length } : undefined, chart: e.chart ? { kind: e.chart.options.kind, title: e.chart.options.title, series: e.chart.series.map(s => s.name) } : undefined })));
-    return text({ version, readOnly: true, slides: slides.map(s => ({ id: s.id, name: s.name, layout: s.layout ?? null, objectCount: s.elements.length })), objects: objects.slice(offset, offset + limit), totalObjects: objects.length, nextOffset: offset + limit < objects.length ? offset + limit : null });
+    return text({ version: versionMetadata(version), readOnly: true, slides: slides.map(s => ({ id: s.id, name: s.name, layout: s.layout ?? null, objectCount: s.elements.length })), objects: objects.slice(offset, offset + limit), totalObjects: objects.length, nextOffset: offset + limit < objects.length ? offset + limit : null });
   });
   register('version_compare', '比较历史版本与当前正式稿，或另一个历史版本。按内容比较，忽略版本计数；包含页面/对象增删、文字、几何、样式、图片、表格/图表等变化。可按页筛选并分页读取。', { deckId: idSchema, versionId: idSchema, againstVersionId: idSchema.optional(), slideId: idSchema.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20) }, async ({ deckId, versionId, againstVersionId, slideId, offset, limit }) => {
     const [source, target] = await Promise.all([getVersion(deckId, versionId), againstVersionId ? getVersion(deckId, againstVersionId).then(v => v.deck) : getDeck(deckId)]), comparison = compareDecks(source.deck, target), slides = comparison.slides.filter(s => !slideId || s.id === slideId);
@@ -105,7 +113,9 @@ export function createMcpServer() {
     if (proposalId && versionId) throw new DocumentError(422, 'INVALID_PREVIEW', '请指定草稿或历史版本之一');
     const proposal = proposalId ? await getProposal(proposalId) : null;
     if (proposal && proposal.deckId !== deckId) throw new DocumentError(403, 'WRONG_DECK', '提案不属于该文稿');
-    const deck = proposal?.draft ?? (versionId ? (await getVersion(deckId, versionId)).deck : await getDeck(deckId));
+    // Render against the original page order so page numbers and cover rules remain
+    // correct even when the Agent can inspect only one assigned page.
+    const deck = proposal?.draft ?? (versionId ? (await readVersion(deckId, versionId)).deck : await readDeck(deckId));
     const slide = deck.slides.find(s => s.id === slideId);
     if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '页面不存在');
     const png = await renderSlidePng(deck, slide);
@@ -117,7 +127,7 @@ export function createMcpServer() {
     readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
   }, async ({ deckId, title, idempotencyKey, readSet, ops }) => {
     const proposal = await createProposal(deckId, title, { idempotencyKey, readSet, ops }, actor);
-    return text({ proposalId: proposal.id, status: proposal.status, details: proposal.details, warnings: proposal.warnings,
+    return text({ proposalId: proposal.id, status: proposal.status, details: proposal.details, warnings: proposal.warnings.filter(w => !access.agent?.slideIds || access.agent.slideIds.includes(w.slideId)),
       message: '草稿已推送到网页，等待用户审阅。正式文稿保持原状态。' });
   }, false);
   register('proposal_status', '查询提案是否待审阅、已应用、被拒绝或冲突。不要自行假定用户已批准。', { proposalId: idSchema }, async ({ proposalId }) => {
@@ -127,8 +137,9 @@ export function createMcpServer() {
   register('proposal_validate', '对尚未执行的操作检查当前版本依赖、结构与越界情况，不写入文稿。', {
     deckId: idSchema, readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
   }, async ({ deckId, readSet, ops }) => {
-    const result = applyBatch(await getDeck(deckId), { idempotencyKey: 'validate', readSet, ops }, { actorRole: 'agent' });
-    return text({ valid: true, details: result.details, warnings: layoutWarnings(result.deck) });
+    const deck = await readDeck(deckId); await assertAgentOps(pool, deckId, access, ops, deck); assertAgentReadSet(deck, access, readSet); await checkAssets(pool, ops, access);
+    const result = applyBatch(deck, { idempotencyKey: 'validate', readSet, ops }, { actorRole: 'agent' });
+    return text({ valid: true, details: result.details, warnings: layoutWarnings(scopedDeck(result.deck, access)) });
   });
   return server;
 }

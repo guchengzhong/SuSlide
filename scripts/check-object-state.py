@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Exercise persistent object locking/visibility and native export in a real browser."""
 from pathlib import Path
 import json
@@ -43,8 +44,8 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []
     p.on('pageerror', lambda error: errors.append(str(error)))
     p.goto('http://localhost:5173', wait_until='networkidle')

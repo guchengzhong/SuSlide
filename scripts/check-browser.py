@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Browser acceptance checks against the running local prototype."""
 from pathlib import Path
 import base64
@@ -57,8 +58,8 @@ def title_element(value):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     page = context.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -95,12 +96,12 @@ with sync_playwright() as pw:
     field.fill('断线期间保留的修改')
     field.press('Tab')
     expect(page.locator('.save-state')).to_contain_text('待重新保存', timeout=10000)
-    assert json.loads(page.evaluate('localStorage.getItem("mappt.pending.v1")'))
+    assert json.loads(page.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'))
     context.set_offline(False)
     wait_for(lambda d: text_value(d) == '断线期间保留的修改', '断网候选保留与重连提交', seconds=20)
 
-    page2_context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    page2_context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    page2_context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    page2_context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     page2 = page2_context.new_page()
     page2.goto('http://127.0.0.1:5173', wait_until='networkidle')
     page2.get_by_role('button', name='标题', exact=True).click()

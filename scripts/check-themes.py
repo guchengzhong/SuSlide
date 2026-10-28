@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Real theme dialog, cross-slide updates, overrides, inheritance, MCP review and native package."""
 from pathlib import Path
 import json
@@ -31,7 +32,7 @@ def until(predicate, label):
             try: expect(p.locator('.save-state')).to_contain_text('已保存')
             except Exception:
                 p.screenshot(path=str(root / '.local/theme-failure.png'), full_page=True)
-                print('Pending theme test edits:', p.evaluate('localStorage.getItem("mappt.pending.v1")'), flush=True)
+                print('Pending theme test edits:', p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'), flush=True)
                 raise
             passed(label); return
         time.sleep(.1)
@@ -39,7 +40,7 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []; p.on('pageerror', lambda e: errors.append(str(e))); p.goto('http://localhost:5173', wait_until='networkidle')
     def open_theme():
         p.get_by_role('tab', name='设计', exact=True).click(); p.get_by_role('button', name='整稿主题', exact=True).click(); return p.get_by_role('dialog', name='整稿主题', exact=True)
@@ -81,7 +82,7 @@ try{const r=await tool('presentation_inspect',{deckId});if(r.themeDependency.fie
     p.get_by_role('button', name='Agent 工作区', exact=True).click(); p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert current()['theme']['name'] == '森林绿'
     p.get_by_role('tab', name='设计', exact=True).click(); expect(p.get_by_role('button', name='整稿主题', exact=True)).to_be_disabled(); p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: current()['theme']['name'] == '暖纸色', 'MCP 整稿主题实时预览并经人工批准')
     p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
-    second = browser.new_context(viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='主题色块').first.click(); p2.get_by_label('对象x', exact=True).fill('130'); p2.get_by_label('对象x', exact=True).press('Tab')
+    second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='主题色块').first.click(); p2.get_by_label('对象x', exact=True).fill('130'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('主题色块')['geometry']['x'] == 130, '另一会话在主题提案等待期间移动对象')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('主题色块')['geometry']['x'] == 130; passed('旧整稿主题提案不会覆盖更新后的文稿')
     p.get_by_role('button', name='属性', exact=True).click()

@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Verify selection and layout with real mouse/keyboard events on an isolated deck."""
 from pathlib import Path
 import json
@@ -55,8 +56,8 @@ def mouse_near(a, b): return abs(a - b) < 2  # Mouse events use screen pixels at
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page()
     errors = []
     p.on('pageerror', lambda error: errors.append(str(error)))
@@ -106,8 +107,8 @@ with sync_playwright() as pw:
     until(lambda: all(geometry(id)['y'] == 200 for id in ids[1:]), '撤销相对页面的整组对齐')
     p.get_by_label('对齐参照').select_option('selection')
 
-    second = browser.new_context(viewport={'width': 1280, 'height': 800})
-    second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    second = editor_context(browser,viewport={'width': 1280, 'height': 800})
+    second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle')
     p2.get_by_role('button', name='卡片 1', exact=True).click()
     before = positions(); revision = current()['revision']

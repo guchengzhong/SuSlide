@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Persistent grouping, real MCP review and native PPTX groups on an isolated deck."""
 from pathlib import Path
 import json
@@ -46,8 +47,8 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000})
-    context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000})
+    context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []
     p.on('pageerror', lambda error: errors.append(str(error)))
     p.goto('http://localhost:5173', wait_until='networkidle')
@@ -163,8 +164,8 @@ console.log(JSON.stringify(await tool('proposal_create',{deckId,title,idempotenc
     stale = mcp('move')
     expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
     before = positions()
-    second = browser.new_context(viewport={'width': 1280, 'height': 800})
-    second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    second = editor_context(browser,viewport={'width': 1280, 'height': 800})
+    second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle')
     p2.locator('.group-row').filter(has_text='Agent 组合').click(); p2.keyboard.press('Control+Shift+g')
     until(lambda: len(groups()) == 1, '另一会话可解组，保留当前正式稿位置')

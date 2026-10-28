@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, History, LoaderCircle, X } from 'lucide-react';
 import { compareDecks, versionFieldLabels, type Deck, type Slide } from '@mappt/document';
 import type { DocumentVersion, VersionSummary } from '../../api/src/store.ts';
-import { api, editorToken } from './api.ts';
+import { api } from './api.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 import { uid } from './useWorkspace.ts';
@@ -14,7 +14,7 @@ function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Sl
 }
 const statusLabels = { added: '新增', removed: '已删除', changed: '已修改', moved: '顺序变化', unchanged: '内容一致' };
 const kindLabels = { created: '新建', edit: '修改', undo: '撤销/重做', baseline: '已有文稿', fork: '恢复副本' };
-export function VersionDialog({ deck, initialSlideId, pendingCount, onClose, onForked }: { deck: Deck; initialSlideId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
+export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId, pendingCount, onClose, onForked }: { deck: Deck; expectedUserId: string; canRestore: boolean; initialSlideId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
   const [versions, setVersions] = useState<VersionSummary[]>([]), [cursor, setCursor] = useState<number | null>(null), [listLoading, setListLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null), [snapshot, setSnapshot] = useState<DocumentVersion | null>(null), [targetId, setTargetId] = useState('current'), [targetVersion, setTargetVersion] = useState<DocumentVersion | null>(null);
   const [pageId, setPageId] = useState(initialSlideId ?? ''), [objectId, setObjectId] = useState<string | null>(null), [title, setTitle] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState<'copy' | 'export' | null>(null);
@@ -48,16 +48,16 @@ export function VersionDialog({ deck, initialSlideId, pendingCount, onClose, onF
     finally { if (generation === listGeneration.current) setListLoading(false); }
   }
   async function restore() {
-    if (!snapshot || busyRef.current || !title.trim()) return; busyRef.current = true; setBusy('copy'); setError('');
+    if (!snapshot || !canRestore || busyRef.current || !title.trim()) return; busyRef.current = true; setBusy('copy'); setError('');
     const value = title.trim(); if (forkRequest.current?.versionId !== snapshot.id || forkRequest.current.title !== value) forkRequest.current = { versionId: snapshot.id, title: value, key: uid('version_copy') };
-    try { const result = await api<{ deck: Deck }>(`/api/decks/${deck.id}/versions/${snapshot.id}/fork`, { method: 'POST', body: JSON.stringify({ title: value, idempotencyKey: forkRequest.current.key }) }); await onForked(result.deck); }
+    try { const result = await api<{ deck: Deck }>(`/api/decks/${deck.id}/versions/${snapshot.id}/fork`, { method: 'POST', headers: { 'X-Mappt-User': expectedUserId }, body: JSON.stringify({ title: value, idempotencyKey: forkRequest.current.key }) }); await onForked(result.deck); }
     catch (e) { setError(e instanceof Error ? e.message : '恢复失败，可重试'); }
     finally { busyRef.current = false; setBusy(null); dialog.current?.focus(); }
   }
   async function download() {
     if (!snapshot || busyRef.current) return; busyRef.current = true; setBusy('export'); setError('');
     try {
-      const response = await fetch(`/api/decks/${deck.id}/export.pptx?versionId=${snapshot.id}`, { headers: { Authorization: `Bearer ${editorToken}` }, signal: AbortSignal.timeout(30000) });
+      const response = await fetch(`/api/decks/${deck.id}/export.pptx?versionId=${snapshot.id}`, { credentials: 'same-origin', signal: AbortSignal.timeout(30000) });
       if (!response.ok) throw new Error((await response.json()).message);
       const url = URL.createObjectURL(await response.blob()), link = document.createElement('a'); link.href = url; link.download = `${snapshot.title} · 版本 ${snapshot.revision}.pptx`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (e) { setError(e instanceof Error ? e.message : '导出失败'); }
@@ -77,6 +77,6 @@ export function VersionDialog({ deck, initialSlideId, pendingCount, onClose, onF
         <div className="version-changes" aria-label="页面变化"><div className="section-title">{page?.name ?? '页面变化'}{page && <small>{statusLabels[page.status]}</small>}</div>{page?.fields.length ? <p className="rich-text-help">{page.fields.map(f => versionFieldLabels[f]).join('、')}有变化</p> : null}{page?.objects.map(change => <button type="button" key={change.id} disabled={Boolean(busy)} aria-pressed={objectId === change.id} onClick={() => setObjectId(id => id === change.id ? null : change.id)}><span className={`version-change-tag ${change.status}`}>{statusLabels[change.status]}</span><strong>{change.name}</strong><span>{change.fields.map(f => versionFieldLabels[f]).join('、')}</span></button>)}{page && !page.objects.length && <p className="muted">这一页没有对象内容变化。</p>}</div></> : <div className="version-loading"><LoaderCircle size={20} className="spin" />读取版本内容中…</div>}
       </main></div>
     {error && <div className="image-crop-error" role="alert">{error}{(!snapshot || !versions.length) && <button type="button" className="text-action" disabled={listLoading} onClick={() => { setError(''); setReadRetry(n => n + 1); }}>重新读取版本</button>}</div>}
-    <form className="image-crop-footer version-restore" onSubmit={e => { e.preventDefault(); void restore(); }}><label>副本名称<input aria-label="恢复副本文稿名称" maxLength={150} required value={title} disabled={!snapshot || Boolean(busy)} onChange={e => setTitle(e.target.value)} /></label><span>按历史版本 {snapshot?.revision ?? '—'} 新建文稿，可继续编辑。</span><button type="submit" className="primary-button" disabled={!snapshot || Boolean(busy) || !title.trim()}><Copy size={14} />{busy === 'copy' ? '正在恢复…' : '恢复为副本'}</button></form>
+    <form className="image-crop-footer version-restore" onSubmit={e => { e.preventDefault(); void restore(); }}><label>副本名称<input aria-label="恢复副本文稿名称" maxLength={150} required value={title} disabled={!snapshot || Boolean(busy)} onChange={e => setTitle(e.target.value)} /></label><span>按历史版本 {snapshot?.revision ?? '—'} 新建文稿，可继续编辑。</span><button type="submit" className="primary-button" disabled={!snapshot || !canRestore || Boolean(busy) || !title.trim()}><Copy size={14} />{busy === 'copy' ? '正在恢复…' : '恢复为副本'}</button></form>
   </div></div>;
 }

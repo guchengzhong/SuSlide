@@ -4,8 +4,8 @@ import { defaultLogoBox, logoSchema, type Deck, type Logo } from '@mappt/documen
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 import { api } from './api.ts';
-type Props = { deck: Deck; onClose: () => void; onApply: (logo: Logo | null) => Promise<boolean> };
-export function LogoDialog({ deck, onClose, onApply }: Props) {
+type Props = { deck: Deck; expectedUserId: string; onClose: () => void; onApply: (logo: Logo | null) => Promise<boolean> };
+export function LogoDialog({ deck, expectedUserId, onClose, onApply }: Props) {
   const [logo, setLogo] = useState<Logo>(() => deck.logo ? structuredClone(deck.logo) : { assetId: '', box: { ...defaultLogoBox }, opacity: 1, showOnFirstSlide: true });
   const [name, setName] = useState(deck.logo ? '当前 Logo' : '尚未选择 Logo'), [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const busyRef = useRef(false), file = useRef<HTMLInputElement>(null), dialog = useRef<HTMLFormElement>(null);
@@ -18,7 +18,7 @@ export function LogoDialog({ deck, onClose, onApply }: Props) {
     busyRef.current = true; setBusy(true);
     try {
       const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(value); });
-      const asset = await api('/api/assets', { method: 'POST', body: JSON.stringify({ name: value.name, mime: value.type, data }) });
+      const asset = await api('/api/assets', { method: 'POST', headers: { 'X-Mappt-User': expectedUserId }, body: JSON.stringify({ name: value.name, mime: value.type, data, deckId: deck.id }) });
       change({ assetId: asset.id }); setName(value.name);
     } catch (failure) { setError(failure instanceof Error ? failure.message : 'Logo 上传失败'); }
     finally { busyRef.current = false; setBusy(false); if (file.current) file.current.value = ''; }

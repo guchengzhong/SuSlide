@@ -1,4 +1,3 @@
-import { timingSafeEqual } from 'node:crypto';
 import Fastify, { type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
@@ -11,30 +10,35 @@ import { exportPptx } from '@mappt/pptx';
 import * as store from './store.ts';
 import { createMcpServer } from './mcp.ts';
 import { renderSlidePng } from './preview.ts';
+import * as auth from './auth.ts';
 
-const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization'] } });
+const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'] } });
 const editorToken = process.env.MAPPT_EDITOR_TOKEN;
 const agentToken = process.env.MAPPT_AGENT_TOKEN;
 if (!editorToken || !agentToken || !process.env.DATABASE_URL) throw new Error('Run npm run setup first, then use npm run dev:api');
-function matches(value: string, expected: string) {
-  return value.length === expected.length && timingSafeEqual(Buffer.from(value), Buffer.from(expected));
-}
-function actorFromToken(token: string): store.Actor {
-  if (matches(token, editorToken!)) return { id: 'local-editor', name: '本地用户', role: 'editor' };
-  if (matches(token, agentToken!)) return { id: 'codex', name: 'Codex', role: 'agent' };
-  throw new DocumentError(401, 'UNAUTHORIZED', '访问凭证无效');
-}
+const contexts = new WeakMap<FastifyRequest, auth.Access>();
+const accessOf = (request: FastifyRequest) => { const access = contexts.get(request); if (!access) throw new DocumentError(401, 'UNAUTHORIZED', '请先登录'); return access; };
 function actorOf(request: FastifyRequest, role?: store.Actor['role']) {
-  const header = request.headers.authorization ?? '';
-  const actor = actorFromToken(header.startsWith('Bearer ') ? header.slice(7) : '');
+  const actor = accessOf(request).actor;
   if (role && actor.role !== role) throw new DocumentError(403, 'FORBIDDEN', '该身份无权执行此操作');
   return actor;
 }
 const params = (request: FastifyRequest) => request.params as Record<string, string>;
-await app.register(cors, { origin: ['http://localhost:5173', 'http://127.0.0.1:5173'], methods: ['GET', 'POST', 'DELETE'] });
+const origins = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:3001', 'http://127.0.0.1:3001'];
+function sameOrigin(request: FastifyRequest) { if (!request.headers.origin || !origins.includes(request.headers.origin)) throw new DocumentError(403, 'ORIGIN_DENIED', '请求来源不受信任'); }
+await app.register(cors, { origin: origins, credentials: true, methods: ['GET', 'POST', 'DELETE'] });
 await app.register(websocket, { options: { maxPayload: 8192 } });
 app.addHook('preHandler', async request => {
-  if (request.url.startsWith('/api/') && !request.url.startsWith('/api/events/ws')) actorOf(request, 'editor');
+  if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws')) return;
+  const access = await auth.accessFromRequest(request.headers); contexts.set(request, access); actorOf(request, 'editor');
+  if (request.headers['x-mappt-user'] && request.headers['x-mappt-user'] !== access.user.id) throw new DocumentError(401, 'SESSION_CHANGED', '登录账号已变化，请重新打开文稿');
+  if (access.sessionHash && !['GET','HEAD'].includes(request.method)) sameOrigin(request);
+  const route = request.routeOptions.url ?? '';
+  if (route.startsWith('/api/decks/:id')) {
+    const capability = request.method === 'GET' ? 'read' : route.includes('/members') ? 'manage' : 'edit';
+    await auth.assertDeck(store.pool, params(request).id, access, capability);
+  }
+  if (route.startsWith('/api/proposals/')) { const p = await store.getProposal(params(request).id); await auth.assertDeck(store.pool, p.deckId, access, request.method === 'GET' ? 'read' : 'edit'); }
 });
 app.setErrorHandler((error, request, reply) => {
   if (error instanceof DocumentError) return reply.code(error.status).send({ code: error.code, message: error.message, details: error.details });
@@ -46,16 +50,47 @@ app.setErrorHandler((error, request, reply) => {
   return reply.code(500).send({ code: 'SERVER_ERROR', message: '服务暂时不可用，请稍后重试' });
 });
 app.get('/health', async () => { await store.pool.query('SELECT 1'); return { ok: true, service: 'mappt', version: '0.1.0' }; });
-app.get('/api/decks', async () => ({ decks: await store.listDecks() }));
+const attempts = new Map<string, { count: number; until: number }>();
+function accountAttempt(request: FastifyRequest) { const key = request.ip, old = attempts.get(key), now = Date.now(); const value = old && old.until > now ? old : { count: 0, until: now + 600000 }; if (++value.count > 60) throw new DocumentError(429, 'AUTH_RATE_LIMIT', '尝试次数较多，请稍后再试'); attempts.set(key, value); if (attempts.size > 1000) for (const [k, v] of attempts) if (v.until < now) attempts.delete(k); }
+const sessionCookie = (token: string, secure: boolean, remove = false) => `${auth.cookieName}=${token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${remove ? 0 : 1209600}${secure ? '; Secure' : ''}`;
+app.get('/api/auth/session', async request => { const access = await auth.sessionAccess(request.headers.cookie); return access ? auth.profile(access) : { user: null, workspaces: [] }; });
+app.post('/api/auth/register', async (request, reply) => {
+  sameOrigin(request); accountAttempt(request); const user = await auth.registerAccount(auth.accountSchema.parse(request.body)), previous = await auth.sessionAccess(request.headers.cookie); if (previous) await auth.logout(previous); const token = await auth.createSession(user);
+  return reply.header('Set-Cookie', sessionCookie(token, request.protocol === 'https')).send(await auth.profile({ user, actor: { id: user.id, name: user.name, role: 'editor' } }));
+});
+app.post('/api/auth/login', async (request, reply) => {
+  sameOrigin(request); accountAttempt(request); const input = z.object({ username: z.string().trim().toLowerCase().min(1).max(60), password: z.string().min(1).max(256) }).parse(request.body), user = await auth.login(input.username, input.password), previous = await auth.sessionAccess(request.headers.cookie); if (previous) await auth.logout(previous); const token = await auth.createSession(user);
+  return reply.header('Set-Cookie', sessionCookie(token, request.protocol === 'https')).send(await auth.profile({ user, actor: { id: user.id, name: user.name, role: 'editor' } }));
+});
+app.post('/api/auth/local-session', async (request, reply) => {
+  const access = await auth.accessFromRequest(request.headers); if (!access.admin) throw new DocumentError(403, 'FORBIDDEN', '需要本机维护凭证');
+  const previous = await auth.sessionAccess(request.headers.cookie); if (previous) await auth.logout(previous); const token = await auth.createSession(access.user); return reply.header('Set-Cookie', sessionCookie(token, request.protocol === 'https')).send(await auth.profile(access));
+});
+app.post('/api/auth/logout', async (request, reply) => { sameOrigin(request); const access = await auth.accessFromRequest(request.headers); await auth.logout(access); return reply.header('Set-Cookie', sessionCookie('', request.protocol === 'https', true)).send({ ok: true }); });
+app.get('/api/workspaces', async request => auth.profile(accessOf(request)));
+app.post('/api/workspaces', async request => auth.createWorkspace(accessOf(request), z.object({ name: z.string().trim().min(1).max(100) }).parse(request.body).name));
+app.get('/api/workspaces/:workspaceId/members', async request => ({ members: await auth.workspaceMembers(params(request).workspaceId, accessOf(request)) }));
+app.post('/api/workspaces/:workspaceId/members/:userId', async request => auth.setWorkspaceMember(params(request).workspaceId, params(request).userId, z.object({ role: auth.memberRoleSchema.nullable() }).parse(request.body).role, accessOf(request)));
+app.get('/api/workspaces/:workspaceId/invites', async request => ({ invites: await auth.listInvites(params(request).workspaceId, accessOf(request)) }));
+app.post('/api/workspaces/:workspaceId/invites', async request => auth.createInvite(params(request).workspaceId, z.object({ role: auth.memberRoleSchema }).parse(request.body).role, accessOf(request)));
+app.post('/api/workspaces/:workspaceId/invites/:inviteId/revoke', async request => auth.revokeInvite(params(request).workspaceId, params(request).inviteId, accessOf(request)));
+app.post('/api/invites/accept', async request => auth.acceptInvite(z.object({ token: z.string().min(30).max(100) }).parse(request.body).token, accessOf(request)));
+app.get('/api/decks', async request => ({ decks: await store.listDecks(accessOf(request)) }));
 app.post('/api/decks', async request => {
-  const { title } = z.object({ title: z.string().min(1).max(150) }).parse(request.body);
-  return store.createDeck(title, actorOf(request, 'editor'));
+  const { title, workspaceId } = z.object({ title: z.string().min(1).max(150), workspaceId: idSchema.optional() }).parse(request.body);
+  return store.createDeck(title, actorOf(request, 'editor'), accessOf(request), workspaceId);
 });
 app.get('/api/decks/:id', async request => store.getDeck(params(request).id));
-app.post('/api/decks/:id/operations', async request => store.commit(params(request).id, batchSchema.parse(request.body), actorOf(request, 'editor')));
+app.get('/api/decks/:id/access', async request => auth.deckAccess(store.pool, params(request).id, accessOf(request)));
+app.get('/api/decks/:id/members', async request => auth.deckMembers(params(request).id, accessOf(request)));
+app.post('/api/decks/:id/members/:userId', async request => auth.setDeckMember(params(request).id, params(request).userId, z.object({ role: auth.memberRoleSchema.nullable() }).parse(request.body).role, accessOf(request)));
+app.get('/api/decks/:id/agents', async request => ({ agents: await auth.listAgents(params(request).id, accessOf(request)) }));
+app.post('/api/decks/:id/agents', async request => { const input = z.object({ name: z.string().trim().min(1).max(80), slideIds: z.array(idSchema).min(1).max(100).nullable().default(null) }).parse(request.body); return auth.createAgent(params(request).id, input.name, input.slideIds, accessOf(request)); });
+app.post('/api/decks/:id/agents/:agentId/revoke', async request => auth.revokeAgent(params(request).id, params(request).agentId, accessOf(request)));
+app.post('/api/decks/:id/operations', async request => store.commit(params(request).id, batchSchema.parse(request.body), actorOf(request, 'editor'), accessOf(request)));
 app.post('/api/decks/:id/undo/:operationId', async request => {
   const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
-  return store.undo(params(request).id, params(request).operationId, idempotencyKey, actorOf(request, 'editor'));
+  return store.undo(params(request).id, params(request).operationId, idempotencyKey, actorOf(request, 'editor'), accessOf(request));
 });
 app.get('/api/decks/:id/history', async request => {
   const { rows } = await store.pool.query('SELECT record FROM operations WHERE deck_id=$1 ORDER BY created_at DESC LIMIT 60', [params(request).id]);
@@ -73,20 +108,20 @@ app.get('/api/decks/:id/versions/:versionId/compare', async request => {
 });
 app.post('/api/decks/:id/versions/:versionId/fork', async request => {
   const body = z.object({ title: z.string().trim().min(1).max(150), idempotencyKey: idSchema }).parse(request.body);
-  return store.restoreVersionCopy(params(request).id, params(request).versionId, body.title, body.idempotencyKey, actorOf(request, 'editor'));
+  return store.restoreVersionCopy(params(request).id, params(request).versionId, body.title, body.idempotencyKey, actorOf(request, 'editor'), accessOf(request));
 });
 app.get('/api/decks/:id/proposals', async request => ({ proposals: await store.listProposals(params(request).id) }));
 app.get('/api/decks/:id/events', async request => ({ events: await store.listEvents(params(request).id) }));
 app.post('/api/proposals/:id/:action', async (request, reply) => {
   const action = z.enum(['apply', 'reject']).parse(params(request).action);
   const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
-  const result = await store.decideProposal(params(request).id, action, idempotencyKey, actorOf(request, 'editor'));
+  const result = await store.decideProposal(params(request).id, action, idempotencyKey, actorOf(request, 'editor'), accessOf(request));
   if (result.proposal.status === 'conflict') return reply.code(409).send({ code: 'VERSION_CONFLICT', message: result.proposal.error, ...result });
   return result;
 });
-app.post('/api/assets', async request => uploadImageAsset(request.body));
+app.post('/api/assets', async request => { const scope = z.object({ deckId: idSchema.optional(), workspaceId: idSchema.optional() }).parse(request.body); return uploadImageAsset(request.body, accessOf(request), scope.deckId, scope.workspaceId); });
 app.get('/api/assets/:id', async (request, reply) => {
-  const asset = await store.getAsset(params(request).id);
+  const asset = await store.getAsset(params(request).id, accessOf(request));
   return reply.header('X-Content-Type-Options', 'nosniff').type(asset.mime).send(asset.data);
 });
 app.get('/api/decks/:id/export.pptx', async (request, reply) => {
@@ -116,35 +151,64 @@ app.get('/api/decks/:id/slides/:slideId/preview', async (request, reply) => {
 });
 app.get('/api/decks/:id/check', async request => ({ warnings: layoutWarnings(await store.getDeck(params(request).id)) }));
 
-const sockets = new Set<WebSocket>();
-app.get('/api/events/ws', { websocket: true }, socket => {
+const sockets = new Map<WebSocket, { access: auth.Access; knownDecks: Set<string>; deckId?: string }>();
+async function onlineMembers(deckId: string) {
+  const members = new Map<string, { id: string; name: string; role: auth.MemberRole }>();
+  for (const [socket, value] of sockets) if (value.deckId === deckId && socket.readyState === 1 && await auth.accessActive(value.access)) { try { const p = await auth.assertDeck(store.pool, deckId, value.access, 'read'); members.set(value.access.user.id, { id: value.access.user.id, name: value.access.user.name, role: p.role }); } catch (e) { if (!(e instanceof DocumentError)) throw e; } }
+  return [...members.values()];
+}
+async function broadcastPresence(deckId: string) {
+  const members = await onlineMembers(deckId);
+  for (const [socket, value] of sockets) if (value.deckId === deckId && socket.readyState === 1 && members.some(m => m.id === value.access.user.id)) { if (await auth.accessActive(value.access)) socket.send(JSON.stringify({ kind: 'presence.changed', deckId, data: { members } })); else socket.close(1008, 'Session expired'); }
+}
+app.get('/api/decks/:id/presence', async request => ({ members: await onlineMembers(params(request).id) }));
+app.get('/api/events/ws', { websocket: true }, (socket, request) => {
   let authenticated = false;
   const authTimeout = setTimeout(() => socket.close(1008, 'Authentication required'), 5000);
-  socket.on('message', data => {
+  socket.on('message', async data => {
     try {
       const message = JSON.parse(data.toString());
-      const actor = actorFromToken(message.token ?? '');
-      if (actor.role !== 'editor') throw new Error('Editor required');
+      const current = sockets.get(socket);
+      if (current) {
+        if (!await auth.accessActive(current.access)) throw new Error('Session expired');
+        if (message.kind !== 'presence') return;
+        const { deckId } = z.object({ deckId: idSchema.nullable() }).parse(message);
+        if (deckId) await auth.assertDeck(store.pool, deckId, current.access, 'read'); const old = current.deckId; current.deckId = deckId ?? undefined;
+        if (old) await broadcastPresence(old); if (deckId) await broadcastPresence(deckId); return;
+      }
+      if (request.headers.origin && !origins.includes(request.headers.origin)) throw new Error('Origin denied');
+      const access = typeof message.token === 'string' ? await auth.tokenAccess(message.token) : await auth.accessFromRequest(request.headers);
+      if (access.actor.role !== 'editor') throw new Error('User required');
+      const decks = await store.listDecks(access); if (socket.readyState !== 1) return;
       authenticated = true;
       clearTimeout(authTimeout);
-      sockets.add(socket);
-      socket.send(JSON.stringify({ kind: 'connected', actor }));
+      sockets.set(socket, { access, knownDecks: new Set(decks.map(d => d.id)) });
+      socket.send(JSON.stringify({ kind: 'connected', actor: access.actor }));
     } catch { socket.close(1008, 'Invalid authentication'); }
   });
-  socket.on('close', () => { clearTimeout(authTimeout); if (authenticated) sockets.delete(socket); });
+  socket.on('close', () => { clearTimeout(authTimeout); const old = sockets.get(socket)?.deckId; if (authenticated) sockets.delete(socket); if (old) void broadcastPresence(old).catch(() => {}); });
 });
-const stopEvents = store.startEventDelivery(event => {
+const stopEvents = store.startEventDelivery(async event => {
   const payload = JSON.stringify(event);
-  for (const socket of sockets) {
+  for (const [socket, value] of sockets) {
     if (socket.readyState === 1) {
+      if (!await auth.accessActive(value.access)) { socket.close(1008, 'Session expired'); continue; }
+      try { await auth.assertDeck(store.pool, event.deckId, value.access, 'read'); value.knownDecks.add(event.deckId); }
+      catch (e) {
+        if (!(e instanceof DocumentError) || ![403,404].includes(e.status)) throw e;
+        if (event.kind === 'access.changed' && value.knownDecks.delete(event.deckId)) { socket.send(JSON.stringify({ kind: 'access.revoked', deckId: event.deckId, data: {} })); if (value.deckId === event.deckId) value.deckId = undefined; }
+        continue;
+      }
       if (socket.bufferedAmount > 5 * 1024 * 1024) socket.close(1013, 'Reconnect to synchronize');
       else socket.send(payload);
     }
   }
+  if (event.kind === 'access.changed') await broadcastPresence(event.deckId);
 });
 app.post('/mcp', async (request, reply) => {
-  actorOf(request, 'agent');
-  const server = createMcpServer();
+  const access = await auth.accessFromRequest(request.headers); if (access.actor.role !== 'agent') throw new DocumentError(403, 'FORBIDDEN', '需要 Agent 凭证');
+  if (access.agent?.deckId) await auth.assertDeck(store.pool, access.agent.deckId, access, 'read');
+  const server = createMcpServer(access);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   await server.connect(transport);
   reply.hijack();
@@ -157,7 +221,8 @@ app.post('/mcp', async (request, reply) => {
 });
 app.route({ method: ['GET', 'DELETE'], url: '/mcp', handler: async (_request, reply) => reply.code(405).header('Allow', 'POST').send({ message: 'Use Streamable HTTP POST' }) });
 await store.initializeStore();
+await auth.initializeAuth();
 await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
-const shutdown = async () => { stopEvents(); sockets.forEach(socket => socket.close()); await app.close(); await store.pool.end(); };
+const shutdown = async () => { stopEvents(); for (const socket of sockets.keys()) socket.close(); await app.close(); await store.pool.end(); };
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });

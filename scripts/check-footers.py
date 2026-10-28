@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Whole-deck footer settings, real canvas pixels, ordering, persistence and MCP review."""
 from pathlib import Path
 import json
@@ -26,7 +27,7 @@ def until(predicate, label):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = browser.new_context(viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')')
+    context = editor_context(browser,viewport={'width': 1440, 'height': 1000}); context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page(); errors = []; p.on('pageerror', lambda error: errors.append(str(error))); p.goto('http://localhost:5173', wait_until='networkidle')
     def open_dialog():
         p.get_by_role('tab', name='插入', exact=True).click(); p.get_by_role('button', name='页码与页脚', exact=True).click(); return p.get_by_role('dialog', name='页码与页脚', exact=True)
@@ -66,7 +67,7 @@ try{const r=await tool('presentation_inspect',{deckId});const p=await tool('prop
     expect(p.get_by_role('button', name='页码与页脚', exact=True)).to_be_disabled(); passed('Agent 页脚草稿实时预览，批准前正式稿与配置受保护')
     p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: current()['footer']['text'] == 'Agent 修改后的页脚', '人工批准 MCP 页脚提案')
     p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
-    second = browser.new_context(viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle')
+    second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle')
     p2.get_by_role('tab', name='插入', exact=True).click(); p2.get_by_role('button', name='页码与页脚', exact=True).click(); d2 = p2.get_by_role('dialog', name='页码与页脚', exact=True); d2.get_by_label('页脚文字', exact=True).fill('人工新页脚'); d2.get_by_role('button', name='全部应用', exact=True).click()
     until(lambda: current()['footer']['text'] == '人工新页脚', '另一会话更新页脚配置')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert current()['footer']['text'] == '人工新页脚'; passed('旧 Agent 页脚提案不覆盖人工新设置')

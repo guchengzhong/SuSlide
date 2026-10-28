@@ -14,12 +14,22 @@ if (!fs.existsSync(envPath)) {
     `DATABASE_URL=postgresql://mappt:${password}@127.0.0.1:5433/mappt`,
     `MAPPT_EDITOR_TOKEN=${editor}`,
     `MAPPT_AGENT_TOKEN=${agent}`,
-    `VITE_EDITOR_TOKEN=${editor}`,
     'API_PORT=3001',
     '',
   ].join('\n'), { mode: 0o600 });
 }
+let localEnv = fs.readFileSync(envPath, 'utf8');
+if (!/^MAPPT_AUTH_VERSION=1$/m.test(localEnv)) {
+  // The old browser build contained the editor credential. Replace that credential
+  // when moving the browser to private session cookies, retaining the Codex key.
+  localEnv = localEnv.replace(/^VITE_EDITOR_TOKEN=.*\r?\n?/gm, '').replace(/^MAPPT_EDITOR_TOKEN=.*$/m, `MAPPT_EDITOR_TOKEN=${randomBytes(32).toString('hex')}`);
+  localEnv += `\nMAPPT_AUTH_VERSION=1\nMAPPT_OWNER_PASSWORD=${randomBytes(18).toString('base64url')}\n`;
+  fs.writeFileSync(envPath, localEnv, { mode: 0o600 });
+}
 process.loadEnvFile(envPath);
+fs.mkdirSync(path.join(root, '.local'), { recursive: true });
+const ownerLogin = path.join(root, '.local', 'owner-login.txt');
+if (!fs.existsSync(ownerLogin)) fs.writeFileSync(ownerLogin, `本地初始所有者账号\n用户名：local-owner\n密码：${process.env.MAPPT_OWNER_PASSWORD}\n登录地址：http://localhost:5173\n`, { mode: 0o600 });
 const configDir = path.join(root, '.codex');
 fs.mkdirSync(configDir, { recursive: true });
 const configPath = path.join(configDir, 'config.toml');
@@ -45,3 +55,4 @@ for (const codexDirectory of codexDirectories) {
 }
 fs.mkdirSync(path.join(root, '.local'), { recursive: true });
 console.log('本地环境、项目 MCP 配置和 mappt-local Codex CLI profile 已就绪，密钥未输出。');
+console.log('本地初始所有者登录信息保存在私有文件 .local/owner-login.txt。');

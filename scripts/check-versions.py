@@ -1,3 +1,4 @@
+from browser_session import editor_context
 """Immutable versions, comparison, provenance, historical export and idempotent restore in browser."""
 from pathlib import Path
 import base64
@@ -51,7 +52,7 @@ def until(predicate,label):
         p.wait_for_timeout(100)
     p.screenshot(path=str(root/'.local/versions-failure.png'),full_page=True);raise AssertionError(label)
 with sync_playwright() as pw:
-    paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch();context=browser.new_context(viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
+    paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch();context=editor_context(browser,viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
     p.locator('.layer-row').filter(has_text='当前标题').first.click();before=current();p.get_by_role('button',name='查看版本记录',exact=True).click();d=p.get_by_role('dialog',name='版本记录',exact=True);expect(d.get_by_role('status')).to_contain_text('两个版本的内容一致');passed('状态栏打开正式版本记录和当前快照')
     expect(d.get_by_role('button',name='查看版本 2',exact=True)).to_have_count(0);d.get_by_role('button',name='加载更早版本',exact=True).click();d.get_by_role('button',name='查看版本 2',exact=True).click();expect(d.locator('.version-preview-heading').first).to_contain_text('历史版本 2');passed('版本分页可读取更早快照')
     d.get_by_label('版本比较页面',exact=True).select_option(old_slide);expect(d.locator('.version-page-absent')).to_be_visible();expect(d.locator('.version-changes')).to_contain_text('已删除');passed('历史中已删除的页面与当前缺页并排比较')
@@ -84,7 +85,7 @@ try{const r=await tool('object_get',{deckId,slideId:'history_second',objectId:'h
     def lost_response(route):
         response=route.fetch();assert response.ok;captured.update(response.json());route.fulfill(status=503,content_type='application/json',body=json.dumps({'message':'模拟恢复响应丢失，请重试'}))
     p.route('**/api/decks/*/versions/*/fork',lost_response);d.get_by_role('button',name='恢复为副本',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('模拟恢复响应丢失');assert current()==source_before;passed('恢复响应丢失时保留版本/名称候选与原稿')
-    p.unroute('**/api/decks/*/versions/*/fork',lost_response);d.get_by_role('button',name='恢复为副本',exact=True).click();expect(d).not_to_be_visible();copy_id=captured['deck']['id'];until(lambda:p.evaluate('localStorage.getItem("mappt.deck")')==copy_id,'重试打开同一个恢复副本');expect(p.get_by_label('文稿名称',exact=True)).to_have_value(copy_title)
+    p.unroute('**/api/decks/*/versions/*/fork',lost_response);d.get_by_role('button',name='恢复为副本',exact=True).click();expect(d).not_to_be_visible();copy_id=captured['deck']['id'];until(lambda:p.evaluate('localStorage.getItem("mappt.deck.local-editor")')==copy_id,'重试打开同一个恢复副本');expect(p.get_by_label('文稿名称',exact=True)).to_have_value(copy_title)
     assert len([x for x in request('/api/decks')['decks'] if x['title']==copy_title])==1;assert current()==source_before;restored=copy_current();assert restored['revision']==1 and len(restored['slides'])==2 and next(e for e in restored['slides'][0]['elements'] if e['id']=='history_title')['text']=='历史原稿标题';passed('幂等恢复只创建一个副本，当前原稿和其他会话内容保留')
     p.get_by_role('button',name='Mappt 工作区',exact=True).click();expect(p.locator('.workspace-menu').get_by_role('button',name=copy_title,exact=True)).to_be_visible();p.get_by_role('button',name='Mappt 工作区',exact=True).click();passed('恢复副本立即进入工作区文稿列表')
     p.get_by_role('button',name='查看版本记录',exact=True).click();d=p.get_by_role('dialog',name='版本记录',exact=True);expect(d.get_by_role('button',name='查看版本 1',exact=True)).to_contain_text('恢复副本');expect(d.get_by_role('button',name='查看版本 1',exact=True)).to_contain_text('恢复自 版本浏览与恢复验收 · 版本 2');d.press('Escape');passed('副本从版本 1 开始，保存来源文稿和历史版本')

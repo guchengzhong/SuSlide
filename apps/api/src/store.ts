@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { assertAgentOps, assertAgentReadSet, assertAsset, assertDeck, assertWorkspace, canEdit, defaultWorkspaceId, proposalAgentAccess, scopedDeck, type Access } from './auth.ts';
 import {
   applyBatch, batchSchema, dependenciesFor, dependencyValue, fieldVersion, operationAffectsDependency, DocumentError, layoutWarnings,
   forkDeck, makeElement, newDeck,
@@ -48,11 +49,12 @@ async function readDeck(db: DB, id: string, lock = false): Promise<Deck> {
   if (!rows[0]) throw new DocumentError(404, 'DECK_NOT_FOUND', '找不到这份文稿');
   return rows[0].state;
 }
-async function checkAssets(db: DB, ops: Operation[]) {
+export async function checkAssets(db: DB, ops: Operation[], access?: Access) {
   const ids = ops.flatMap(op => op.type === 'setLogo' ? [op.logo?.assetId] : op.type === 'addElement' ? [op.element.assetId] : op.type === 'setImage' ? [op.image.assetId] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.assetId) : []).filter((id): id is string => Boolean(id));
   for (const id of new Set(ids)) {
     const { rowCount } = await db.query('SELECT id FROM assets WHERE id=$1', [id]);
     if (!rowCount) throw new DocumentError(422, 'ASSET_NOT_FOUND', '图片资源不存在', { assetId: id });
+    if (access) await assertAsset(db, id, access);
   }
 }
 export async function initializeStore() {
@@ -95,11 +97,15 @@ export async function initializeStore() {
       jsonb_build_object('actor',jsonb_build_object('id','system','name','系统','role','editor'),'kind','baseline','summary','接入版本记录时的文稿'),updated_at
     FROM decks WHERE true ON CONFLICT(deck_id,revision) DO NOTHING`);
 }
-export async function listDecks() {
-  const { rows } = await pool.query("SELECT id,state->>'title' AS title,(state->>'revision')::int AS revision,jsonb_array_length(state->'slides') AS slide_count,updated_at FROM decks ORDER BY updated_at DESC");
+export async function listDecks(access?: Access) {
+  const { rows } = access ? await pool.query(`SELECT d.id,d.state->>'title' AS title,(d.state->>'revision')::int AS revision,jsonb_array_length(d.state->'slides') AS slide_count,d.updated_at,d.workspace_id,w.name AS workspace_name,
+    CASE WHEN $2 OR w.owner_id=$1 OR d.owner_id=$1 AND m.role IN ('owner','editor') THEN 'owner' ELSE COALESCE(g.role,m.role) END AS role
+    FROM decks d JOIN workspaces w ON w.id=d.workspace_id LEFT JOIN workspace_members m ON m.workspace_id=w.id AND m.user_id=$1 LEFT JOIN deck_grants g ON g.deck_id=d.id AND g.user_id=$1
+    WHERE ($2 OR w.owner_id=$1 OR m.user_id IS NOT NULL) AND ($3::text IS NULL OR d.workspace_id=$3) AND ($4::text IS NULL OR d.id=$4) ORDER BY d.updated_at DESC`, [access.user.id, Boolean(access.admin), access.agent?.legacy ? defaultWorkspaceId : null, access.agent?.deckId ?? null]) : await pool.query("SELECT id,state->>'title' AS title,(state->>'revision')::int AS revision,jsonb_array_length(state->'slides') AS slide_count,updated_at FROM decks ORDER BY updated_at DESC");
+  if (access?.agent) { const allowed = []; for (const row of rows) { try { await assertDeck(pool, row.id, access, 'read'); allowed.push(row); } catch (e) { if (!(e instanceof DocumentError) || ![403,404].includes(e.status)) throw e; } } return allowed; }
   return rows;
 }
-export async function getDeck(id: string) { return readDeck(pool, id); }
+export async function getDeck(id: string, access?: Access) { if (access) await assertDeck(pool, id, access, 'read'); const deck = await readDeck(pool, id); return access ? scopedDeck(deck, access) : deck; }
 async function saveVersion(db: DB, deck: Deck, metadata: VersionMetadata) {
   await db.query('INSERT INTO deck_versions(id,deck_id,revision,state,record) VALUES($1,$2,$3,$4,$5)', [uid('version'), deck.id, deck.revision, deck, metadata]);
 }
@@ -109,8 +115,8 @@ function versionSummary(row: Record<string, any>): VersionSummary {
 }
 const versionColumns = `id,deck_id,revision,record,created_at,state->>'title' AS title,jsonb_array_length(state->'slides') AS slide_count,
   (SELECT COALESCE(sum(jsonb_array_length(s->'elements')),0)::integer FROM jsonb_array_elements(state->'slides') s) AS object_count`;
-export async function listVersions(deckId: string, limit = 30, beforeRevision?: number) {
-  await getDeck(deckId);
+export async function listVersions(deckId: string, limit = 30, beforeRevision?: number, access?: Access) {
+  await getDeck(deckId, access);
   const { rows } = await pool.query(`SELECT ${versionColumns} FROM deck_versions WHERE deck_id=$1 AND ($2::integer IS NULL OR revision<$2) ORDER BY revision DESC LIMIT $3`, [deckId, beforeRevision ?? null, limit + 1]);
   return { versions: rows.slice(0, limit).map(versionSummary), nextBeforeRevision: rows.length > limit ? rows[limit - 1].revision as number : null };
 }
@@ -119,19 +125,23 @@ async function readVersion(db: DB, deckId: string, versionId: string): Promise<D
   if (!rows[0]) throw new DocumentError(404, 'VERSION_NOT_FOUND', '找不到这份文稿的指定版本');
   return { ...versionSummary(rows[0]), deck: rows[0].state };
 }
-export async function getVersion(deckId: string, versionId: string) { await getDeck(deckId); return readVersion(pool, deckId, versionId); }
-export async function restoreVersionCopy(deckId: string, versionId: string, title: string, key: string, actor: Actor) {
+export async function getVersion(deckId: string, versionId: string, access?: Access) { await getDeck(deckId, access); const version = await readVersion(pool, deckId, versionId); return access ? { ...version, deck: scopedDeck(version.deck, access) } : version; }
+export async function restoreVersionCopy(deckId: string, versionId: string, title: string, key: string, actor: Actor, access?: Access) {
   return transaction(async db => {
     await readDeck(db, deckId, true);
+    const permissions = access ? await assertDeck(db, deckId, access, 'edit', true) : undefined;
     const requestHash = hash({ versionId, title }), { rows } = await db.query('SELECT request_hash,copy_deck_id FROM version_forks WHERE source_deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deckId, actor.id, key]);
     if (rows[0]) {
       if (rows[0].request_hash !== requestHash) throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '同一个恢复编号携带了不同内容');
+      if (access) await assertDeck(db, rows[0].copy_deck_id, access, 'read');
       return { deck: await readDeck(db, rows[0].copy_deck_id), duplicate: true };
     }
     const snapshot = await readVersion(db, deckId, versionId), source = { deckId, versionId, revision: snapshot.revision, title: snapshot.title };
-    await checkAssets(db, [...(snapshot.deck.logo ? [{ type: 'setLogo' as const, logo: snapshot.deck.logo }] : []), ...snapshot.deck.slides.map(s => ({ type: 'addSlide' as const, slideId: s.id, name: s.name, elements: s.elements }))]);
+    await checkAssets(db, [...(snapshot.deck.logo ? [{ type: 'setLogo' as const, logo: snapshot.deck.logo }] : []), ...snapshot.deck.slides.map(s => ({ type: 'addSlide' as const, slideId: s.id, name: s.name, elements: s.elements }))], access);
     const deck = forkDeck(snapshot.deck, uid('deck'), title);
-    await db.query('INSERT INTO decks(id,state) VALUES($1,$2)', [deck.id, deck]);
+    const workspaceId = permissions && canEdit(permissions.workspaceRole) ? permissions.workspaceId : access?.user.defaultWorkspaceId ?? defaultWorkspaceId;
+    if (access) await assertWorkspace(db, workspaceId, access, 'edit', true);
+    await db.query('INSERT INTO decks(id,state,workspace_id,owner_id) VALUES($1,$2,$3,$4)', [deck.id, deck, workspaceId, access?.user.id ?? 'local-editor']);
     await saveVersion(db, deck, { actor, kind: 'fork', summary: `从版本 ${snapshot.revision} 恢复`, source });
     await db.query('INSERT INTO version_forks(source_deck_id,actor_id,idempotency_key,request_hash,copy_deck_id) VALUES($1,$2,$3,$4,$5)', [deckId, actor.id, key, requestHash, deck.id]);
     await appendEvent(db, deck.id, 'deck.created', actor, { title, source });
@@ -139,23 +149,25 @@ export async function restoreVersionCopy(deckId: string, versionId: string, titl
     return { deck, duplicate: false };
   });
 }
-export async function createDeck(title: string, actor: Actor) {
+export async function createDeck(title: string, actor: Actor, access?: Access, workspaceId = access?.user.defaultWorkspaceId ?? defaultWorkspaceId) {
   const deck = newDeck(uid('deck'), title, uid('slide'));
   await transaction(async db => {
-    await db.query('INSERT INTO decks(id,state) VALUES($1,$2)', [deck.id, deck]);
+    if (access) await assertWorkspace(db, workspaceId, access, 'edit', true);
+    await db.query('INSERT INTO decks(id,state,workspace_id,owner_id) VALUES($1,$2,$3,$4)', [deck.id, deck, workspaceId, access?.user.id ?? 'local-editor']);
     await saveVersion(db, deck, { actor, kind: 'created', summary: '新建文稿' });
     await appendEvent(db, deck.id, 'deck.created', actor, { title });
   });
   return deck;
 }
-async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string, origin?: Proposal) {
+async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string, origin?: Proposal, access?: Access) {
+  if (access) await assertDeck(db, deck.id, access, 'edit', true);
   const requestHash = hash(batch);
   const { rows } = await db.query('SELECT request_hash,record FROM operations WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deck.id, actor.id, batch.idempotencyKey]);
   if (rows[0]) {
     if (rows[0].request_hash !== requestHash) throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '同一个请求编号携带了不同内容');
     return { deck, operation: rows[0].record, duplicate: true };
   }
-  await checkAssets(db, batch.ops);
+  await checkAssets(db, batch.ops, access);
   const result = applyBatch(deck, batch, { restore, actorRole: operationRole });
   const operation = { id: uid('operation'), actor, deckId: deck.id, revision: result.deck.revision,
     ops: batch.ops, inverse: result.inverse, undoReadSet: result.undoReadSet,
@@ -170,13 +182,14 @@ async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Acto
   await appendEvent(db, deck.id, 'operation.committed', actor, { operationId: operation.id, revision: result.deck.revision, details: result.details, deck: result.deck });
   return { deck: result.deck, operation, duplicate: false };
 }
-export async function commit(deckId: string, input: Batch, actor: Actor) {
+export async function commit(deckId: string, input: Batch, actor: Actor, access?: Access) {
   const batch = batchSchema.parse(input);
-  return transaction(async db => commitInTransaction(db, await readDeck(db, deckId, true), batch, actor));
+  return transaction(async db => commitInTransaction(db, await readDeck(db, deckId, true), batch, actor, false, actor.role, undefined, undefined, access));
 }
-export async function undo(deckId: string, operationId: string, key: string, actor: Actor) {
+export async function undo(deckId: string, operationId: string, key: string, actor: Actor, access?: Access) {
   return transaction(async db => {
     const deck = await readDeck(db, deckId, true);
+    if (access) await assertDeck(db, deckId, access, 'edit', true);
     const { rows } = await db.query('SELECT record FROM operations WHERE id=$1 AND deck_id=$2', [operationId, deckId]);
     if (!rows[0]) throw new DocumentError(404, 'OPERATION_NOT_FOUND', '修改记录不存在');
     const operation = rows[0].record;
@@ -209,20 +222,21 @@ export async function undo(deckId: string, operationId: string, key: string, act
       // Rebase only after both the content fingerprint and the canceled operation lineage agree.
       readSet = readSet.map(dependency => ({ ...dependency, version: fieldVersion(deck, dependency.targetId, dependency.field) }));
     }
-    return commitInTransaction(db, deck, { idempotencyKey: key, readSet, ops: operation.inverse }, actor, true, actor.role, operationId);
+    return commitInTransaction(db, deck, { idempotencyKey: key, readSet, ops: operation.inverse }, actor, true, actor.role, operationId, undefined, access);
   });
 }
-export async function createProposal(deckId: string, title: string, input: Batch, actor: Actor) {
+export async function createProposal(deckId: string, title: string, input: Batch, actor: Actor, access?: Access) {
   const batch = batchSchema.parse(input);
   return transaction(async db => {
     const deck = await readDeck(db, deckId, true);
+    if (access) { await assertAgentOps(db, deckId, access, batch.ops, deck); assertAgentReadSet(deck, access, batch.readSet); }
     const requestHash = hash({ ...batch, title });
     const { rows } = await db.query('SELECT request_hash,record FROM proposals WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deckId, actor.id, batch.idempotencyKey]);
     if (rows[0]) {
       if (rows[0].request_hash !== requestHash) throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '提案编号已用于不同内容');
       return rows[0].record as Proposal;
     }
-    await checkAssets(db, batch.ops);
+    await checkAssets(db, batch.ops, access);
     const result = applyBatch(deck, batch, { actorRole: actor.role });
     const now = new Date().toISOString();
     const proposal: Proposal = { id: uid('proposal'), deckId, title, actor, status: 'pending',
@@ -234,19 +248,21 @@ export async function createProposal(deckId: string, title: string, input: Batch
     return proposal;
   });
 }
-export async function getProposal(id: string): Promise<Proposal> {
+export async function getProposal(id: string, access?: Access): Promise<Proposal> {
   const { rows } = await pool.query('SELECT record FROM proposals WHERE id=$1', [id]);
   if (!rows[0]) throw new DocumentError(404, 'PROPOSAL_NOT_FOUND', '提案不存在');
+  if (access) { await assertDeck(pool, rows[0].record.deckId, access, 'read'); if (access.agent?.slideIds) for (const op of rows[0].record.ops as Operation[]) if (!('slideId' in op) || !access.agent.slideIds.includes(op.slideId)) throw new DocumentError(403, 'AGENT_SCOPE', '提案包含未授权页面'); }
   return rows[0].record;
 }
 export async function listProposals(deckId: string): Promise<Proposal[]> {
   const { rows } = await pool.query('SELECT record FROM proposals WHERE deck_id=$1 ORDER BY created_at DESC LIMIT 100', [deckId]);
   return rows.map(row => row.record);
 }
-export async function decideProposal(id: string, action: 'apply' | 'reject', key: string, actor: Actor) {
+export async function decideProposal(id: string, action: 'apply' | 'reject', key: string, actor: Actor, access?: Access) {
   const initial = await getProposal(id);
   return transaction(async db => {
     const deck = await readDeck(db, initial.deckId, true);
+    if (access) await assertDeck(db, deck.id, access, 'edit', true);
     const { rows } = await db.query('SELECT record FROM proposals WHERE id=$1 FOR UPDATE', [id]);
     const proposal = rows[0].record as Proposal;
     if (proposal.status === 'applied' && action === 'apply') return { proposal, deck };
@@ -256,8 +272,9 @@ export async function decideProposal(id: string, action: 'apply' | 'reject', key
     if (action === 'reject') proposal.status = 'rejected';
     else {
       try {
+        const originAccess = await proposalAgentAccess(db, proposal.actor); if (originAccess) { await assertAgentOps(db, deck.id, originAccess, proposal.ops, deck); assertAgentReadSet(deck, originAccess, proposal.readSet); }
         const committed = await commitInTransaction(db, deck,
-          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor, false, proposal.actor.role, undefined, proposal);
+          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor, false, proposal.actor.role, undefined, proposal, access);
         proposal.status = 'applied'; proposal.operationId = committed.operation.id; nextDeck = committed.deck;
       } catch (error) {
         if (!(error instanceof DocumentError) || ![409, 410].includes(error.status)) throw error;
@@ -278,7 +295,7 @@ export async function listEvents(deckId: string): Promise<EventRecord[]> {
   const { rows } = await pool.query('SELECT * FROM events WHERE deck_id=$1 ORDER BY id DESC LIMIT 150', [deckId]);
   return rows.map(eventRow);
 }
-export function startEventDelivery(deliver: (event: EventRecord) => void) {
+export function startEventDelivery(deliver: (event: EventRecord) => void | Promise<void>) {
   let busy = false;
   const timer = setInterval(async () => {
     if (busy) return;
@@ -286,7 +303,7 @@ export function startEventDelivery(deliver: (event: EventRecord) => void) {
     try {
       const { rows } = await pool.query('SELECT * FROM events WHERE broadcast_at IS NULL ORDER BY id LIMIT 100');
       for (const row of rows) {
-        deliver(eventRow(row));
+        await deliver(eventRow(row));
         await pool.query('UPDATE events SET broadcast_at=now() WHERE id=$1', [row.id]);
       }
     } catch (error) { console.error('Event delivery failed:', error instanceof Error ? error.message : 'unknown error'); }
@@ -294,12 +311,17 @@ export function startEventDelivery(deliver: (event: EventRecord) => void) {
   }, 200);
   return () => clearInterval(timer);
 }
-export async function saveAsset(name: string, mime: string, data: Buffer) {
+export async function saveAsset(name: string, mime: string, data: Buffer, access?: Access, deckId?: string, workspaceId = access?.user.defaultWorkspaceId ?? defaultWorkspaceId) {
   const id = uid('asset');
-  await pool.query('INSERT INTO assets(id,name,mime,data) VALUES($1,$2,$3,$4)', [id, name, mime, data]);
+  await transaction(async db => {
+    if (access && deckId) workspaceId = (await assertDeck(db, deckId, access, 'edit', true)).workspaceId;
+    else if (access) await assertWorkspace(db, workspaceId, access, 'edit', true);
+    await db.query('INSERT INTO assets(id,name,mime,data,workspace_id,created_by,deck_id) VALUES($1,$2,$3,$4,$5,$6,$7)', [id, name, mime, data, workspaceId, access?.actor.id ?? 'local-editor', deckId ?? null]);
+  });
   return { id, name, mime };
 }
-export async function getAsset(id: string): Promise<{ id: string; name: string; mime: string; data: Buffer }> {
+export async function getAsset(id: string, access?: Access): Promise<{ id: string; name: string; mime: string; data: Buffer }> {
+  if (access) await assertAsset(pool, id, access);
   const { rows } = await pool.query('SELECT * FROM assets WHERE id=$1', [id]);
   if (!rows[0]) throw new DocumentError(404, 'ASSET_NOT_FOUND', '图片不存在');
   return rows[0];
