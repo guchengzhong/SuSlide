@@ -164,14 +164,17 @@ export function useWorkspace() {
       return result.operation.id as string;
     } catch (error) { notify(error instanceof Error ? error.message : '无法撤销'); await refresh(); return null; }
   }, [installDeck, notify, refresh]);
+  const openCreatedDeck = useCallback(async (value: Deck) => {
+    setDeckList(list => [{ id: value.id, title: value.title, revision: value.revision, slide_count: value.slides.length }, ...list.filter(d => d.id !== value.id)]);
+    await loadDeck(value.id);
+  }, [loadDeck]);
   const create = useCallback(async () => {
     try {
       const value = await api<Deck>('/api/decks', { method: 'POST', body: JSON.stringify({ title: '未命名演示' }) });
-      setDeckList(list => [{ id: value.id, title: value.title, revision: value.revision, slide_count: value.slides.length }, ...list]);
-      await loadDeck(value.id);
+      await openCreatedDeck(value);
     } catch (error) { notify(error instanceof Error ? error.message : '新建失败'); }
-  }, [loadDeck, notify]);
+  }, [openCreatedDeck, notify]);
   return { deck, deckRef, deckList, proposals, events, connected, loading, message, notify,
-    pending, submit, retry, decide, undoOperation, create, loadDeck, refresh,
+    pending, submit, retry, decide, undoOperation, create, openCreatedDeck, loadDeck, refresh,
     discardPending: (key: string) => savePending(pendingRef.current.filter(item => item.batch.idempotencyKey !== key)) };
 }

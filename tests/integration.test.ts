@@ -1,11 +1,12 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import JSZip from 'jszip';
 import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import WebSocket from 'ws';
 import { createChart, createTable, dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
-import { pool } from '../apps/api/src/store.ts';
+import { initializeStore, pool } from '../apps/api/src/store.ts';
 
 const base = 'http://127.0.0.1:3001';
 const editor = process.env.MAPPT_EDITOR_TOKEN!;
@@ -57,6 +58,68 @@ test('Agent 凭证无法通过人工接口直接改稿，未认证请求被拒�
   const deck = await fixture();
   await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'renameDeck', title: '越权' }]), 403, agent);
   await request(`/api/decks/${deck.id}`, undefined, 401, 'invalid');
+});
+test('正式保存和撤销各记录不可变版本，重试/草稿/拒绝/失败不多建版本，版本列表稳定分页', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`, slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const initial = await request(path + '/versions?limit=1'); assert.equal(initial.versions[0].revision, 2); assert.equal(initial.nextBeforeRevision, 2);
+  const earlier = await request(path + '/versions?limit=1&beforeRevision=2'); assert.equal(earlier.versions[0].revision, 1); assert.equal(earlier.nextBeforeRevision, null);
+  const historical = await request(path + '/versions/' + initial.versions[0].id), write = batch(deck, [{ type: 'setText', slideId, objectId, text: '版本 3 文字' }]), edited = await request(path + '/operations', write);
+  await request(path + '/operations', write); assert.equal((await request(path + '/versions')).versions.length, 3);
+  assert.deepEqual((await request(path + '/versions/' + initial.versions[0].id)).deck, historical.deck);
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '仅为草稿', ...batch(edited.deck, [{ type: 'setText', slideId, objectId, text: '不应成为版本的草稿' }]) });
+  assert.equal((await request(path + '/versions')).versions.length, 3); await request(`/api/proposals/${proposal.proposalId}/reject`, { idempotencyKey: 'reject_version_draft' });
+  await request(path + '/operations', batch(edited.deck, [{ type: 'setText', slideId, objectId, text: '回滚候选' }, { type: 'groupElements', slideId, groupId: 'invalid_group', name: '无效组合', objectIds: [objectId, 'missing_object'] }]), 422);
+  assert.equal((await request(path + '/versions')).versions.length, 3); assert.equal((await request(path)).slides[0].elements[0].text, '版本 3 文字');
+  const undo = await request(path + `/undo/${edited.operation.id}`, { idempotencyKey: 'version_undo' }), latest = (await request(path + '/versions')).versions[0];
+  assert.equal(latest.revision, 4); assert.equal(latest.kind, 'undo'); assert.equal(latest.undoOf, edited.operation.id); assert.equal(undo.deck.slides[0].elements[0].text, deck.slides[0].elements[0].text);
+  await request(path + '/versions?limit=101', undefined, 422);
+});
+test('获批 Agent 版本保留创作者与批准者，MCP 可读历史/差异/历史 PNG，Agent 无恢复接口权限', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`, slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id, original = (await request(path + '/versions')).versions[0];
+  const p = await tool('proposal_create', { deckId: deck.id, title: 'Codex 来源记录', ...batch(deck, [{ type: 'setText', slideId, objectId, text: '来自 Codex 的正式内容' }]) });
+  await request(`/api/proposals/${p.proposalId}/apply`, { idempotencyKey: 'approve_version_origin' });
+  const latest = (await tool('presentation_versions', { deckId: deck.id, limit: 1 })).versions[0]; assert.equal(latest.sourceActor.id, 'codex'); assert.equal(latest.actor.id, 'local-editor'); assert.equal(latest.proposalId, p.proposalId);
+  const inspect = await tool('version_inspect', { deckId: deck.id, versionId: original.id, slideId, limit: 1 }); assert.equal(inspect.readOnly, true); assert.equal(inspect.objects[0].textPreview, '保留的原始标题');
+  const comparison = await tool('version_compare', { deckId: deck.id, versionId: original.id }); assert.equal(comparison.changedObjects, 1); assert.ok(comparison.slides[0].objects[0].fields.includes('text'));
+  const preview = await mcp.callTool({ name: 'slide_preview', arguments: { deckId: deck.id, slideId, versionId: original.id } }); assert.ok(!preview.isError, JSON.stringify(preview)); assert.ok((preview.content as { type: string }[]).some(c => c.type === 'image'));
+  await request(path + '/versions/' + original.id + '/fork', { title: '越权恢复', idempotencyKey: 'agent_version_fork' }, 403, agent);
+  await request(path + '/versions', undefined, 403, agent);
+});
+test('历史导出和预览固定在所选版本，可查看已从当前稿删除的页面，拒绝跨文稿版本 ID', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`, slideId = deck.slides[0].id, old = (await request(path + '/versions')).versions[0];
+  const headers = { Authorization: `Bearer ${editor}` }, previewBefore = await fetch(`${base}${path}/slides/${slideId}/preview?versionId=${old.id}`, { headers }); assert.equal(previewBefore.status, 200); const pixels = Buffer.from(await previewBefore.arrayBuffer());
+  await request(path + '/operations', batch(deck, [{ type: 'addSlide', slideId: `new_${deck.id}`, name: '仅存页面' }, { type: 'deleteSlide', slideId }]));
+  const historical = await fetch(`${base}${path}/export.pptx?versionId=${old.id}`, { headers }); assert.equal(historical.status, 200); assert.equal(historical.headers.get('x-mappt-revision'), '2'); assert.equal(historical.headers.get('x-mappt-version'), old.id);
+  const zip = await JSZip.loadAsync(Buffer.from(await historical.arrayBuffer())), xml = await zip.file('ppt/slides/slide1.xml')!.async('string'); assert.match(xml, /保留的原始标题/);
+  const previewAfter = await fetch(`${base}${path}/slides/${slideId}/preview?versionId=${old.id}`, { headers }); assert.equal(previewAfter.status, 200); assert.deepEqual(Buffer.from(await previewAfter.arrayBuffer()), pixels);
+  await request(`${path}/slides/${slideId}/preview`, undefined, 410);
+  const diff = await request(path + '/versions/' + old.id + '/compare'); assert.ok(diff.comparison.slides.some((s: any) => s.id === slideId && s.status === 'removed'));
+  const same = await request(path + '/versions/' + old.id + '/compare?againstVersionId=' + old.id); assert.equal(same.comparison.changedSlides, 0);
+  const other = await fixture(); await request(`/api/decks/${other.id}/versions/${old.id}`, undefined, 404); await request(`/api/decks/${other.id}/versions/${old.id}/fork`, { title: '不属于此文稿', idempotencyKey: 'wrong_version' }, 404);
+});
+test('恢复副本固定来源、幂等并保持原稿，副本重建版本链且可独立编辑/导出', async () => {
+  const baseDeck = await fixture(), path = `/api/decks/${baseDeck.id}`, slideId = baseDeck.slides[0].id, objectId = baseDeck.slides[0].elements[0].id; let n = 0;
+  const table = createTable(`table_${baseDeck.id}`, 3, 2, () => `part_${baseDeck.id}_${++n}`, [['项目', '数量'], ['A', '001'], ['B', '20']]), chart = createChart(`chart_${baseDeck.id}`, 'line', () => `series_${baseDeck.id}`);
+  const seeded = (await request(path + '/operations', batch(baseDeck, [{ type: 'addElement', slideId, element: table }, { type: 'addElement', slideId, element: chart }, { type: 'setText', slideId, objectId, text: '恢复来源文字' }]))).deck as Deck;
+  const old = (await request(path + '/versions')).versions[0];
+  await request(path + '/operations', batch(seeded, [{ type: 'setText', slideId, objectId, text: '其他成员后来的文字' }]));
+  const before = await request(path), body = { title: '历史恢复副本', idempotencyKey: 'fork_version_once' };
+  const [first, repeated] = await Promise.all([request(path + '/versions/' + old.id + '/fork', body), request(path + '/versions/' + old.id + '/fork', body)]); created.push(first.deck.id);
+  assert.equal(first.deck.id, repeated.deck.id); assert.ok(first.duplicate || repeated.duplicate); assert.deepEqual(await request(path), before); assert.equal(first.deck.revision, 1); assert.equal(first.deck.slides[0].elements[0].text, '恢复来源文字');
+  assert.ok(first.deck.slides[0].elements.every((e: any) => e.version === 1 && Object.values(e.fieldVersions).every(v => v === 1)));
+  const copyPath = `/api/decks/${first.deck.id}`, origin = (await request(copyPath + '/versions')).versions[0]; assert.equal(origin.kind, 'fork'); assert.equal(origin.source.versionId, old.id); assert.equal(origin.source.deckId, baseDeck.id); assert.equal(origin.source.revision, old.revision);
+  await request(path + '/versions/' + old.id + '/fork', { ...body, title: '另一个标题' }, 409);
+  const edited = (await request(copyPath + '/operations', batch(first.deck, [{ type: 'setText', slideId, objectId, text: '仅副本中的编辑' }]))).deck; assert.equal(edited.revision, 2); assert.equal((await request(path)).slides[0].elements[0].text, '其他成员后来的文字');
+  const response = await fetch(`${base}${copyPath}/export.pptx`, { headers: { Authorization: `Bearer ${editor}` } }); assert.equal(response.status, 200);
+  const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer())), xml = await zip.file('ppt/slides/slide1.xml')!.async('string'); assert.match(xml, /仅副本中的编辑/); assert.match(xml, /<a:tbl>/); assert.match(xml, /<c:chart\b/); assert.equal(zip.file(/^ppt\/embeddings\/.*\.xlsx$/).length, 1);
+});
+test('旧记录只回填真实事件快照，重复初始化保持版本 ID 与现有用户文稿', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`, welcome = await request('/api/decks/deck_welcome');
+  const edited = (await request(path + '/operations', batch(deck, [{ type: 'renameDeck', title: '旧版历史回填验证' }]))).deck;
+  await pool.query('DELETE FROM deck_versions WHERE deck_id=$1', [deck.id]);
+  await initializeStore(); const versions = await request(path + '/versions'); assert.deepEqual(versions.versions.map((v: any) => v.revision), [3, 2]);
+  assert.equal((await request(path + '/versions/' + versions.versions[0].id)).deck.title, edited.title);
+  await initializeStore(); assert.deepEqual((await request(path + '/versions')).versions.map((v: any) => v.id), versions.versions.map((v: any) => v.id)); assert.deepEqual(await request('/api/decks/deck_welcome'), welcome);
 });
 test('真实 MCP 按格子读写，插行后定位稳定、不同格可并发，同格过期提案被拒绝', async () => {
   const base = await fixture(), slideId = base.slides[0].id; let n = 0;

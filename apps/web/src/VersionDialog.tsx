@@ -1,0 +1,82 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Copy, Download, History, LoaderCircle, X } from 'lucide-react';
+import { compareDecks, versionFieldLabels, type Deck, type Slide } from '@mappt/document';
+import type { DocumentVersion, VersionSummary } from '../../api/src/store.ts';
+import { api, editorToken } from './api.ts';
+import { SlideCanvas } from './Canvas.tsx';
+import { IconButton } from './ui.tsx';
+import { uid } from './useWorkspace.ts';
+
+function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Slide; label: string; targetIds: string[] }) {
+  const frame = useRef<HTMLDivElement>(null), [width, setWidth] = useState(320);
+  useEffect(() => { const observer = new ResizeObserver(([entry]) => setWidth(Math.max(120, Math.floor(entry.contentRect.width)))); if (frame.current) observer.observe(frame.current); return () => observer.disconnect(); }, []);
+  return <section className="version-preview" aria-label={label}><div className="version-preview-heading"><strong>{label}</strong><span>{slide?.name ?? '此版本中没有这一页'}</span></div><div ref={frame} className="version-preview-paper">{slide ? <SlideCanvas deck={deck} slide={slide} width={width} agentTargetIds={targetIds} /> : <div className="version-page-absent">此版本中没有这一页</div>}</div></section>;
+}
+const statusLabels = { added: '新增', removed: '已删除', changed: '已修改', moved: '顺序变化', unchanged: '内容一致' };
+const kindLabels = { created: '新建', edit: '修改', undo: '撤销/重做', baseline: '已有文稿', fork: '恢复副本' };
+export function VersionDialog({ deck, initialSlideId, pendingCount, onClose, onForked }: { deck: Deck; initialSlideId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
+  const [versions, setVersions] = useState<VersionSummary[]>([]), [cursor, setCursor] = useState<number | null>(null), [listLoading, setListLoading] = useState(true);
+  const [selectedId, setSelectedId] = useState<string | null>(null), [snapshot, setSnapshot] = useState<DocumentVersion | null>(null), [targetId, setTargetId] = useState('current'), [targetVersion, setTargetVersion] = useState<DocumentVersion | null>(null);
+  const [pageId, setPageId] = useState(initialSlideId ?? ''), [objectId, setObjectId] = useState<string | null>(null), [title, setTitle] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState<'copy' | 'export' | null>(null);
+  const [readRetry, setReadRetry] = useState(0);
+  const dialog = useRef<HTMLDivElement>(null), busyRef = useRef(false), forkRequest = useRef<{ versionId: string; title: string; key: string } | null>(null), listGeneration = useRef(0);
+  const other = targetId === 'current' ? deck : targetVersion?.deck;
+  const comparison = useMemo(() => snapshot && other ? compareDecks(snapshot.deck, other) : null, [snapshot, other]);
+  const page = comparison?.slides.find(s => s.id === pageId) ?? comparison?.slides[0];
+  useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, [readRetry]);
+  useEffect(() => {
+    const generation = ++listGeneration.current; setListLoading(true);
+    void api<{ versions: VersionSummary[]; nextBeforeRevision: number | null }>(`/api/decks/${deck.id}/versions`).then(result => {
+      if (generation !== listGeneration.current) return; setVersions(values => [...result.versions, ...values.filter(v => !result.versions.some(p => p.id === v.id))]); setCursor(result.nextBeforeRevision); setSelectedId(id => id ?? result.versions[0]?.id ?? null);
+    }).catch(e => { if (generation === listGeneration.current) setError(e.message); }).finally(() => { if (generation === listGeneration.current) setListLoading(false); });
+    return () => { if (generation === listGeneration.current) listGeneration.current++; };
+  }, [deck.id, deck.revision, readRetry]);
+  useEffect(() => {
+    let canceled = false; setSnapshot(null); setError(''); setObjectId(null);
+    if (selectedId) void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${selectedId}`).then(value => { if (!canceled) { setSnapshot(value); setTitle(`${value.title.slice(0, 140)} · 恢复副本`); } }).catch(e => { if (!canceled) setError(e.message); });
+    return () => { canceled = true; };
+  }, [deck.id, selectedId, readRetry]);
+  useEffect(() => {
+    let canceled = false; setTargetVersion(null); setObjectId(null);
+    if (targetId !== 'current') void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${targetId}`).then(v => { if (!canceled) setTargetVersion(v); }).catch(e => { if (!canceled) setError(e.message); });
+    return () => { canceled = true; };
+  }, [deck.id, targetId, readRetry]);
+  async function earlier() {
+    if (!cursor || listLoading) return; const generation = listGeneration.current; setListLoading(true);
+    try { const result = await api<{ versions: VersionSummary[]; nextBeforeRevision: number | null }>(`/api/decks/${deck.id}/versions?beforeRevision=${cursor}`); if (generation === listGeneration.current) { setVersions(values => [...values, ...result.versions.filter(v => !values.some(p => p.id === v.id))]); setCursor(result.nextBeforeRevision); } }
+    catch (e) { if (generation === listGeneration.current) setError(e instanceof Error ? e.message : '读取失败'); }
+    finally { if (generation === listGeneration.current) setListLoading(false); }
+  }
+  async function restore() {
+    if (!snapshot || busyRef.current || !title.trim()) return; busyRef.current = true; setBusy('copy'); setError('');
+    const value = title.trim(); if (forkRequest.current?.versionId !== snapshot.id || forkRequest.current.title !== value) forkRequest.current = { versionId: snapshot.id, title: value, key: uid('version_copy') };
+    try { const result = await api<{ deck: Deck }>(`/api/decks/${deck.id}/versions/${snapshot.id}/fork`, { method: 'POST', body: JSON.stringify({ title: value, idempotencyKey: forkRequest.current.key }) }); await onForked(result.deck); }
+    catch (e) { setError(e instanceof Error ? e.message : '恢复失败，可重试'); }
+    finally { busyRef.current = false; setBusy(null); dialog.current?.focus(); }
+  }
+  async function download() {
+    if (!snapshot || busyRef.current) return; busyRef.current = true; setBusy('export'); setError('');
+    try {
+      const response = await fetch(`/api/decks/${deck.id}/export.pptx?versionId=${snapshot.id}`, { headers: { Authorization: `Bearer ${editorToken}` }, signal: AbortSignal.timeout(30000) });
+      if (!response.ok) throw new Error((await response.json()).message);
+      const url = URL.createObjectURL(await response.blob()), link = document.createElement('a'); link.href = url; link.download = `${snapshot.title} · 版本 ${snapshot.revision}.pptx`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (e) { setError(e instanceof Error ? e.message : '导出失败'); }
+    finally { busyRef.current = false; setBusy(null); dialog.current?.focus(); }
+  }
+  return <div className="image-crop-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busyRef.current) onClose(); }}><div ref={dialog} role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="versions-title" className="image-crop-dialog versions-dialog" onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,input,select,textarea,a')) dialog.current?.focus(); }} onKeyDown={event => {
+    event.stopPropagation(); if (event.key === 'Escape' && !busyRef.current) { event.preventDefault(); onClose(); }
+    if (event.key === 'Tab') { const fields = Array.from(dialog.current!.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled)')), i = fields.indexOf(document.activeElement as HTMLElement); if (event.shiftKey && i <= 0 || !event.shiftKey && i === fields.length - 1) { event.preventDefault(); fields[event.shiftKey ? fields.length - 1 : 0]?.focus(); } }
+  }}>
+    <header className="image-crop-header"><span><History size={18} /><strong id="versions-title">版本记录</strong><small>已保存的正式版本</small></span><IconButton label="关闭版本记录" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></IconButton></header>
+    {pendingCount > 0 && <div className="notice">有 {pendingCount} 条修改尚未保存，列表只包含已保存内容。</div>}
+    <div className="versions-body"><aside className="versions-list" aria-label="历史版本列表">{versions.map(v => <button type="button" key={v.id} className={v.id === selectedId ? 'selected' : ''} aria-label={`查看版本 ${v.revision}`} aria-pressed={v.id === selectedId} disabled={Boolean(busy)} onClick={() => setSelectedId(v.id)}><div><strong>版本 {v.revision}</strong><span>{kindLabels[v.kind]}</span>{v.revision === deck.revision && <b>当前</b>}</div><p>{v.summary}</p><small>{v.sourceActor?.role === 'agent' ? `${v.sourceActor.name} · ${v.actor.name}批准` : v.actor.name} · {new Date(v.createdAt).toLocaleString('zh-CN')}</small><small>{v.slideCount} 页 · {v.objectCount} 个对象</small>{v.source && <small>恢复自 {v.source.title} · 版本 {v.source.revision}</small>}</button>)}{listLoading && <p className="version-loading"><LoaderCircle size={16} className="spin" />读取版本中…</p>}{cursor && <button className="versions-earlier" disabled={listLoading || Boolean(busy)} onClick={() => void earlier()}>加载更早版本</button>}</aside>
+      <main className="versions-main"><div className="version-compare-controls"><label>对照<select aria-label="版本对照目标" disabled={Boolean(busy)} value={targetId} onChange={e => setTargetId(e.target.value)}><option value="current">当前文稿 · 版本 {deck.revision}</option>{versions.map(v => <option key={v.id} value={v.id}>历史版本 {v.revision}</option>)}</select></label><label>页面<select aria-label="版本比较页面" value={page?.id ?? ''} disabled={!comparison || Boolean(busy)} onChange={e => { setPageId(e.target.value); setObjectId(null); }}>{comparison?.slides.map(s => <option key={s.id} value={s.id}>{s.name} · {statusLabels[s.status]}</option>)}</select></label><button type="button" disabled={!snapshot || Boolean(busy)} onClick={() => void download()}><Download size={14} />{busy === 'export' ? '正在导出…' : '导出该版本'}</button></div>
+        {snapshot && other ? <><div className="version-comparison-summary" role="status">{comparison?.changedSlides || comparison?.fields.length ? <><strong>{comparison.changedSlides} 页有变化</strong><span>新增 {comparison.addedObjects} · 删除 {comparison.removedObjects} · 修改 {comparison.changedObjects} 个对象</span>{comparison.fields.length > 0 && <span>{comparison.fields.map(f => versionFieldLabels[f]).join('、')}</span>}</> : <span>两个版本的内容一致</span>}</div>
+        {comparison?.fields.includes('title') && <p className="version-name-change"><span>文稿名称</span><span>{snapshot.deck.title}</span><span>→</span><strong>{other.title}</strong></p>}
+        <div className="version-previews"><VersionPage deck={snapshot.deck} slide={snapshot.deck.slides.find(s => s.id === page?.id)} label={`历史版本 ${snapshot.revision}`} targetIds={objectId ? [objectId] : []} /><VersionPage deck={other} slide={other.slides.find(s => s.id === page?.id)} label={targetId === 'current' ? `当前版本 ${other.revision}` : `对照版本 ${other.revision}`} targetIds={objectId ? [objectId] : []} /></div>
+        <div className="version-changes" aria-label="页面变化"><div className="section-title">{page?.name ?? '页面变化'}{page && <small>{statusLabels[page.status]}</small>}</div>{page?.fields.length ? <p className="rich-text-help">{page.fields.map(f => versionFieldLabels[f]).join('、')}有变化</p> : null}{page?.objects.map(change => <button type="button" key={change.id} disabled={Boolean(busy)} aria-pressed={objectId === change.id} onClick={() => setObjectId(id => id === change.id ? null : change.id)}><span className={`version-change-tag ${change.status}`}>{statusLabels[change.status]}</span><strong>{change.name}</strong><span>{change.fields.map(f => versionFieldLabels[f]).join('、')}</span></button>)}{page && !page.objects.length && <p className="muted">这一页没有对象内容变化。</p>}</div></> : <div className="version-loading"><LoaderCircle size={20} className="spin" />读取版本内容中…</div>}
+      </main></div>
+    {error && <div className="image-crop-error" role="alert">{error}{(!snapshot || !versions.length) && <button type="button" className="text-action" disabled={listLoading} onClick={() => { setError(''); setReadRetry(n => n + 1); }}>重新读取版本</button>}</div>}
+    <form className="image-crop-footer version-restore" onSubmit={e => { e.preventDefault(); void restore(); }}><label>副本名称<input aria-label="恢复副本文稿名称" maxLength={150} required value={title} disabled={!snapshot || Boolean(busy)} onChange={e => setTitle(e.target.value)} /></label><span>按历史版本 {snapshot?.revision ?? '—'} 新建文稿，可继续编辑。</span><button type="submit" className="primary-button" disabled={!snapshot || Boolean(busy) || !title.trim()}><Copy size={14} />{busy === 'copy' ? '正在恢复…' : '恢复为副本'}</button></form>
+  </div></div>;
+}

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import {
   applyBatch, batchSchema, dependenciesFor, dependencyValue, fieldVersion, operationAffectsDependency, DocumentError, layoutWarnings,
-  makeElement, newDeck,
+  forkDeck, makeElement, newDeck,
   type Batch, type Deck, type Dependency, type Operation, type OperationDetail,
 } from '@mappt/document';
 
@@ -15,6 +15,11 @@ export type Proposal = {
   details: OperationDetail[]; warnings: ReturnType<typeof layoutWarnings>;
   createdAt: string; updatedAt: string; error?: string; operationId?: string;
 };
+export type VersionMetadata = { actor: Actor; kind: 'created' | 'edit' | 'undo' | 'baseline' | 'fork'; summary: string;
+  operationId?: string; undoOf?: string; sourceActor?: Actor; proposalId?: string;
+  source?: { deckId: string; versionId: string; revision: number; title: string } };
+export type VersionSummary = VersionMetadata & { id: string; deckId: string; revision: number; title: string; slideCount: number; objectCount: number; createdAt: string };
+export type DocumentVersion = VersionSummary & { deck: Deck };
 export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 8,
   connectionTimeoutMillis: 5000, statement_timeout: 10000 });
 type DB = Pick<pg.PoolClient, 'query'>;
@@ -59,6 +64,8 @@ export async function initializeStore() {
     CREATE TABLE IF NOT EXISTS events(id bigserial PRIMARY KEY,deck_id text NOT NULL,kind text NOT NULL,actor jsonb NOT NULL,data jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),broadcast_at timestamptz);
     CREATE INDEX IF NOT EXISTS events_pending ON events(id) WHERE broadcast_at IS NULL;
     CREATE INDEX IF NOT EXISTS events_deck ON events(deck_id,id);
+    CREATE TABLE IF NOT EXISTS deck_versions(id text PRIMARY KEY,deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,revision integer NOT NULL,state jsonb NOT NULL,record jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(deck_id,revision));
+    CREATE TABLE IF NOT EXISTS version_forks(source_deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,actor_id text NOT NULL,idempotency_key text NOT NULL,request_hash text NOT NULL,copy_deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,PRIMARY KEY(source_deck_id,actor_id,idempotency_key));
   `);
   const seed = newDeck('deck_welcome', '我的第一份演示', 'slide_welcome');
   const title = makeElement({ id: 'object_title', type: 'text', name: '标题', text: '让想法，成为演示。',
@@ -72,21 +79,76 @@ export async function initializeStore() {
   const built = applyBatch(seed, { idempotencyKey: 'seed', readSet: dependenciesFor(seed, [{ type: 'addElement', slideId: 'slide_welcome', element: title }]),
     ops: [title, subtitle, accent].map(element => ({ type: 'addElement' as const, slideId: 'slide_welcome', element })) }).deck;
   await pool.query('INSERT INTO decks(id,state) VALUES($1,$2) ON CONFLICT DO NOTHING', [built.id, built]);
+  // Recover only actual recorded states. Unrecorded old revisions are never invented.
+  await pool.query(`INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
+    SELECT DISTINCT ON (e.deck_id,(e.data->'deck'->>'revision')::integer)
+      'version_' || md5(e.deck_id || ':' || (e.data->'deck'->>'revision')),e.deck_id,(e.data->'deck'->>'revision')::integer,e.data->'deck',
+      jsonb_strip_nulls(jsonb_build_object('actor',e.actor,'kind',CASE WHEN o.record ? 'undoOf' THEN 'undo' ELSE 'edit' END,
+        'summary',COALESCE(o.record->'details'->0->>'label','历史修改'),'operationId',e.data->'operationId','undoOf',o.record->'undoOf',
+        'sourceActor',o.record->'source'->'actor','proposalId',o.record->'source'->'proposalId')),e.created_at
+    FROM events e JOIN decks d ON d.id=e.deck_id LEFT JOIN operations o ON o.id=e.data->>'operationId'
+    WHERE e.kind='operation.committed' AND jsonb_typeof(e.data->'deck')='object' AND e.data->'deck'->>'id'=e.deck_id
+    ORDER BY e.deck_id,(e.data->'deck'->>'revision')::integer,e.id
+    ON CONFLICT(deck_id,revision) DO NOTHING`);
+  await pool.query(`INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
+    SELECT 'version_' || md5(id || ':' || (state->>'revision')),id,(state->>'revision')::integer,state,
+      jsonb_build_object('actor',jsonb_build_object('id','system','name','系统','role','editor'),'kind','baseline','summary','接入版本记录时的文稿'),updated_at
+    FROM decks WHERE true ON CONFLICT(deck_id,revision) DO NOTHING`);
 }
 export async function listDecks() {
   const { rows } = await pool.query("SELECT id,state->>'title' AS title,(state->>'revision')::int AS revision,jsonb_array_length(state->'slides') AS slide_count,updated_at FROM decks ORDER BY updated_at DESC");
   return rows;
 }
 export async function getDeck(id: string) { return readDeck(pool, id); }
+async function saveVersion(db: DB, deck: Deck, metadata: VersionMetadata) {
+  await db.query('INSERT INTO deck_versions(id,deck_id,revision,state,record) VALUES($1,$2,$3,$4,$5)', [uid('version'), deck.id, deck.revision, deck, metadata]);
+}
+function versionSummary(row: Record<string, any>): VersionSummary {
+  return { ...row.record, id: row.id, deckId: row.deck_id, revision: row.revision, title: row.title,
+    slideCount: row.slide_count, objectCount: row.object_count, createdAt: row.created_at.toISOString() };
+}
+const versionColumns = `id,deck_id,revision,record,created_at,state->>'title' AS title,jsonb_array_length(state->'slides') AS slide_count,
+  (SELECT COALESCE(sum(jsonb_array_length(s->'elements')),0)::integer FROM jsonb_array_elements(state->'slides') s) AS object_count`;
+export async function listVersions(deckId: string, limit = 30, beforeRevision?: number) {
+  await getDeck(deckId);
+  const { rows } = await pool.query(`SELECT ${versionColumns} FROM deck_versions WHERE deck_id=$1 AND ($2::integer IS NULL OR revision<$2) ORDER BY revision DESC LIMIT $3`, [deckId, beforeRevision ?? null, limit + 1]);
+  return { versions: rows.slice(0, limit).map(versionSummary), nextBeforeRevision: rows.length > limit ? rows[limit - 1].revision as number : null };
+}
+async function readVersion(db: DB, deckId: string, versionId: string): Promise<DocumentVersion> {
+  const { rows } = await db.query(`SELECT ${versionColumns},state FROM deck_versions WHERE id=$1 AND deck_id=$2`, [versionId, deckId]);
+  if (!rows[0]) throw new DocumentError(404, 'VERSION_NOT_FOUND', '找不到这份文稿的指定版本');
+  return { ...versionSummary(rows[0]), deck: rows[0].state };
+}
+export async function getVersion(deckId: string, versionId: string) { await getDeck(deckId); return readVersion(pool, deckId, versionId); }
+export async function restoreVersionCopy(deckId: string, versionId: string, title: string, key: string, actor: Actor) {
+  return transaction(async db => {
+    await readDeck(db, deckId, true);
+    const requestHash = hash({ versionId, title }), { rows } = await db.query('SELECT request_hash,copy_deck_id FROM version_forks WHERE source_deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deckId, actor.id, key]);
+    if (rows[0]) {
+      if (rows[0].request_hash !== requestHash) throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '同一个恢复编号携带了不同内容');
+      return { deck: await readDeck(db, rows[0].copy_deck_id), duplicate: true };
+    }
+    const snapshot = await readVersion(db, deckId, versionId), source = { deckId, versionId, revision: snapshot.revision, title: snapshot.title };
+    await checkAssets(db, [...(snapshot.deck.logo ? [{ type: 'setLogo' as const, logo: snapshot.deck.logo }] : []), ...snapshot.deck.slides.map(s => ({ type: 'addSlide' as const, slideId: s.id, name: s.name, elements: s.elements }))]);
+    const deck = forkDeck(snapshot.deck, uid('deck'), title);
+    await db.query('INSERT INTO decks(id,state) VALUES($1,$2)', [deck.id, deck]);
+    await saveVersion(db, deck, { actor, kind: 'fork', summary: `从版本 ${snapshot.revision} 恢复`, source });
+    await db.query('INSERT INTO version_forks(source_deck_id,actor_id,idempotency_key,request_hash,copy_deck_id) VALUES($1,$2,$3,$4,$5)', [deckId, actor.id, key, requestHash, deck.id]);
+    await appendEvent(db, deck.id, 'deck.created', actor, { title, source });
+    await appendEvent(db, deckId, 'version.copied', actor, { versionId, revision: snapshot.revision, copyDeckId: deck.id });
+    return { deck, duplicate: false };
+  });
+}
 export async function createDeck(title: string, actor: Actor) {
   const deck = newDeck(uid('deck'), title, uid('slide'));
   await transaction(async db => {
     await db.query('INSERT INTO decks(id,state) VALUES($1,$2)', [deck.id, deck]);
+    await saveVersion(db, deck, { actor, kind: 'created', summary: '新建文稿' });
     await appendEvent(db, deck.id, 'deck.created', actor, { title });
   });
   return deck;
 }
-async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string) {
+async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string, origin?: Proposal) {
   const requestHash = hash(batch);
   const { rows } = await db.query('SELECT request_hash,record FROM operations WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deck.id, actor.id, batch.idempotencyKey]);
   if (rows[0]) {
@@ -98,10 +160,13 @@ async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Acto
   const operation = { id: uid('operation'), actor, deckId: deck.id, revision: result.deck.revision,
     ops: batch.ops, inverse: result.inverse, undoReadSet: result.undoReadSet,
     undoValues: result.undoReadSet.map(dependency => ({ targetId: dependency.targetId, field: dependency.field, value: dependencyValue(result.deck, dependency) })),
-    ...(undoOf ? { undoOf } : {}), details: result.details, createdAt: new Date().toISOString() };
+    ...(undoOf ? { undoOf } : {}), ...(origin ? { source: { actor: origin.actor, proposalId: origin.id, title: origin.title } } : {}), details: result.details, createdAt: new Date().toISOString() };
   await db.query('UPDATE decks SET state=$2,updated_at=now() WHERE id=$1', [deck.id, result.deck]);
   await db.query('INSERT INTO operations(id,deck_id,actor_id,idempotency_key,request_hash,record) VALUES($1,$2,$3,$4,$5,$6)',
     [operation.id, deck.id, actor.id, batch.idempotencyKey, requestHash, operation]);
+  await saveVersion(db, result.deck, { actor, kind: undoOf ? 'undo' : 'edit', operationId: operation.id,
+    summary: (origin?.title ?? result.details.slice(0, 4).map(d => d.label).join('；')).slice(0, 600),
+    ...(undoOf ? { undoOf } : {}), ...(origin ? { sourceActor: origin.actor, proposalId: origin.id } : {}) });
   await appendEvent(db, deck.id, 'operation.committed', actor, { operationId: operation.id, revision: result.deck.revision, details: result.details, deck: result.deck });
   return { deck: result.deck, operation, duplicate: false };
 }
@@ -192,7 +257,7 @@ export async function decideProposal(id: string, action: 'apply' | 'reject', key
     else {
       try {
         const committed = await commitInTransaction(db, deck,
-          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor, false, proposal.actor.role);
+          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor, false, proposal.actor.role, undefined, proposal);
         proposal.status = 'applied'; proposal.operationId = committed.operation.id; nextDeck = committed.deck;
       } catch (error) {
         if (!(error instanceof DocumentError) || ![409, 410].includes(error.status)) throw error;

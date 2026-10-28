@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export { compareDecks, forkDeck, versionFieldLabels, type DeckComparison, type SlideChange, type ObjectChange, type VersionField } from './versions.ts';
 import { chartSchema, chartDataSchema, chartSeriesSchema, chartOptionsSchema, chartThemeColors, type Chart } from './chart.ts';
 export { chartSchema, chartDataSchema, chartSeriesSchema, chartOptionsSchema, chartThemeColors, defaultChartOptions, chartKindLabels, createChart, copyChart, parseChartTsv, chartEditOperations, chartDrawing, chartSvg, type Chart, type ChartSeries, type ChartOptions, type ChartPrimitive } from './chart.ts';
 import { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableLayout, tableGrid, themedTableOptions, type Table } from './table.ts';

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { tableGrid, tableLayout, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
-import { appendEvent, pool, getAsset, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
+import { compareDecks, tableGrid, tableLayout, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { appendEvent, pool, getAsset, getDeck, getVersion, listVersions, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';
 import { renderSlidePng } from './preview.ts';
 
@@ -36,6 +36,16 @@ export function createMcpServer() {
   }
   register('image_upload', '上传 PNG/JPEG 原图资源，返回资源 ID/尺寸；data 是纯 base64，最多 5 MB/4000 万像素。此工具不修改正式稿，需另行用 setImage 提案填入图框或替换图片。', { deckId: idSchema, ...imageUploadSchema.shape }, async ({ deckId, ...input }) => { await getDeck(deckId); return text(await uploadImageAsset(input)); }, false);
   register('presentation_list', '列出本地工作区中的演示文稿及版本。', {}, async () => text({ presentations: await listDecks() }));
+  register('presentation_versions', '分页读取已保存的正式版本、修改者、Agent 来源和恢复副本来源。历史记录只读；当前提案写入须重新读取当前对象版本，恢复副本由用户在网页操作。', { deckId: idSchema, limit: z.number().int().min(1).max(50).default(20), beforeRevision: z.number().int().positive().optional() }, async ({ deckId, limit, beforeRevision }) => text(await listVersions(deckId, limit, beforeRevision)));
+  register('version_inspect', '读取不可变历史快照的页面/对象摘要，可用 slide_preview 的 versionId 查看原页面。返回历史内容只供比较，不能用历史计数作为当前写入基线。', { deckId: idSchema, versionId: idSchema, slideId: idSchema.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20) }, async ({ deckId, versionId, slideId, offset, limit }) => {
+    const { deck, ...version } = await getVersion(deckId, versionId), slides = deck.slides.filter(s => !slideId || s.id === slideId);
+    const objects = slides.flatMap(s => s.elements.map(e => ({ slideId: s.id, objectId: e.id, name: e.name, type: e.type, textPreview: e.text.slice(0, 240), geometry: resolveGeometry(s, e), table: e.table ? { rows: e.table.rows.length, columns: e.table.columns.length } : undefined, chart: e.chart ? { kind: e.chart.options.kind, title: e.chart.options.title, series: e.chart.series.map(s => s.name) } : undefined })));
+    return text({ version, readOnly: true, slides: slides.map(s => ({ id: s.id, name: s.name, layout: s.layout ?? null, objectCount: s.elements.length })), objects: objects.slice(offset, offset + limit), totalObjects: objects.length, nextOffset: offset + limit < objects.length ? offset + limit : null });
+  });
+  register('version_compare', '比较历史版本与当前正式稿，或另一个历史版本。按内容比较，忽略版本计数；包含页面/对象增删、文字、几何、样式、图片、表格/图表等变化。可按页筛选并分页读取。', { deckId: idSchema, versionId: idSchema, againstVersionId: idSchema.optional(), slideId: idSchema.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20) }, async ({ deckId, versionId, againstVersionId, slideId, offset, limit }) => {
+    const [source, target] = await Promise.all([getVersion(deckId, versionId), againstVersionId ? getVersion(deckId, againstVersionId).then(v => v.deck) : getDeck(deckId)]), comparison = compareDecks(source.deck, target), slides = comparison.slides.filter(s => !slideId || s.id === slideId);
+    return text({ versionId, fromRevision: source.revision, toRevision: target.revision, ...comparison, slides: slides.slice(offset, offset + limit), totalSlides: slides.length, nextOffset: offset + limit < slides.length ? offset + limit : null });
+  });
   register('presentation_create', '新建空白演示文稿。已有文稿的内容修改必须使用提案。', {
     title: z.string().min(1).max(150),
   }, async ({ title }) => text(await createDeck(title, actor)), false);
@@ -89,12 +99,13 @@ export function createMcpServer() {
       groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 },
       textDependency: { targetId: objectId, field: 'text', version: element.fieldVersions.text } });
   });
-  register('slide_preview', '生成指定页面的 PNG 预览；proposalId 可查看待审阅草稿。预览用于检查布局，不能代替 Office 导出兼容验证。', {
-    deckId: idSchema, slideId: idSchema, proposalId: idSchema.optional(),
-  }, async ({ deckId, slideId, proposalId }) => {
+  register('slide_preview', '生成指定页面的 PNG 预览；proposalId 查看待审阅草稿，versionId 查看不可变历史版本，两者择一。预览用于检查布局，不能代替 Office 导出兼容验证。', {
+    deckId: idSchema, slideId: idSchema, proposalId: idSchema.optional(), versionId: idSchema.optional(),
+  }, async ({ deckId, slideId, proposalId, versionId }) => {
+    if (proposalId && versionId) throw new DocumentError(422, 'INVALID_PREVIEW', '请指定草稿或历史版本之一');
     const proposal = proposalId ? await getProposal(proposalId) : null;
     if (proposal && proposal.deckId !== deckId) throw new DocumentError(403, 'WRONG_DECK', '提案不属于该文稿');
-    const deck = proposal?.draft ?? await getDeck(deckId);
+    const deck = proposal?.draft ?? (versionId ? (await getVersion(deckId, versionId)).deck : await getDeck(deckId));
     const slide = deck.slides.find(s => s.id === slideId);
     if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '页面不存在');
     const png = await renderSlidePng(deck, slide);

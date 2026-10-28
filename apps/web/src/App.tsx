@@ -12,6 +12,7 @@ import { LogoDialog } from './LogoDialog.tsx';
 import { LayoutDialog } from './LayoutDialog.tsx';
 import { ThemeDialog } from './ThemeDialog.tsx';
 import { FooterDialog } from './FooterDialog.tsx';
+import { VersionDialog } from './VersionDialog.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
 import { Ribbon, type RibbonAction, type SlideLayout, type ViewOptions, type PagePalette } from './Ribbon.tsx';
@@ -41,6 +42,7 @@ export function App() {
   const [layoutBase, setLayoutBase] = useState<{ deck: Deck; slideId: string } | null>(null);
   const [themeBase, setThemeBase] = useState<Deck | null>(null);
   const [footerBase, setFooterBase] = useState<Deck | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
@@ -111,7 +113,7 @@ export function App() {
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -421,6 +423,7 @@ export function App() {
     }
     if (action === 'newDeck') { void workspace.create(); return; }
     if (action === 'openDecks') { setMenuOpen(true); return; }
+    if (action === 'versionHistory') { if (deck) setVersionsOpen(true); return; }
     if (action === 'renameDeck') { const input = document.querySelector<HTMLInputElement>('.title-input'); input?.focus(); input?.select(); return; }
     if (action === 'save') {
       if (proposal) notify('当前为草稿预览，审阅并应用后保存到正式文稿');
@@ -504,6 +507,7 @@ export function App() {
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (event.defaultPrevented || event.isComposing) return;
+      if (versionsOpen) return;
       if (presenting) {
         if (event.key === 'Escape') setPresenting(false);
         const index = viewDeck?.slides.findIndex(s => s.id === slide?.id) ?? 0;
@@ -586,7 +590,7 @@ export function App() {
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
-    <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
+    <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><button className="status-version" aria-label="查看版本记录" disabled={loading || Boolean(processing)} onClick={() => perform('versionHistory')}>版本 {deck?.revision ?? '—'}</button><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {tableEdit && <TableDialog deck={tableEdit.deck} slideId={tableEdit.slideId} element={tableEdit.element} initialCellId={tableEdit.cellId} onClose={() => { setTableEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
@@ -595,6 +599,7 @@ export function App() {
     {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async ops => Boolean(await edit(ops, layoutBase.deck))} />}
     {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
     {footerBase && <FooterDialog deck={footerBase} onClose={() => { setFooterBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async footer => Boolean(await edit([{ type: 'setFooter', footer }], footerBase))} />}
+    {versionsOpen && deck && <VersionDialog deck={deck} initialSlideId={slide?.id} pendingCount={currentPending.length} onClose={() => { setVersionsOpen(false); area.current?.focus({ preventScroll: true }); }} onForked={async value => { setVersionsOpen(false); await workspace.openCreatedDeck(value); }} />}
     {imageEdit && <ImageCropDialog key={imageEdit.element.id} deck={imageEdit.base} element={imageEdit.element}
       onClose={() => { setImageEdit(null); area.current?.focus({ preventScroll: true }); }}
       onApply={async options => Boolean(await edit([{ type: 'setImage', slideId: imageEdit.slideId, objectId: imageEdit.element.id, image: options }], imageEdit.base))} />}

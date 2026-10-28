@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
@@ -14,7 +14,7 @@ import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
 export type RibbonAction =
-  | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
+  | 'versionHistory' | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
   | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup' | 'toggleLock' | 'toggleVisibility'
   | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addChart' | 'editChart' | 'addTable' | 'editTable' | 'addText' | 'addImage' | 'addRect' | 'addEllipse' | 'addRoundRect' | 'addTriangle' | 'addLine' | 'addArrow' | 'connectObjects'
   | 'front' | 'back' | 'forward' | 'backward'
@@ -213,6 +213,7 @@ export function Ribbon(p: Props) {
         <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button></Group>
       </>}
       {tab === 'view' && <>
+        <Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group>
         <Group title="显示辅助"><div className="ribbon-stack"><Toggle icon={Grid2X2} label="页面网格" checked={p.view.grid} onClick={() => p.onView('grid', !p.view.grid)} /><Toggle icon={Ruler} label="像素标尺" checked={p.view.rulers} onClick={() => p.onView('rulers', !p.view.rulers)} /></div><div className="ribbon-stack"><Toggle icon={Plus} label="中心参考线" checked={p.view.guides} onClick={() => p.onView('guides', !p.view.guides)} /><Toggle icon={PanelLeft} label="页面缩略图" checked={p.view.thumbnails} onClick={() => p.onView('thumbnails', !p.view.thumbnails)} /></div><div className="ribbon-stack"><Toggle icon={Magnet} label="智能吸附" checked={p.view.snap} onClick={() => p.onView('snap', !p.view.snap)} /></div></Group>
         <Group title="显示比例"><Button icon={Maximize2} large active={p.zoom === 'fit'} onClick={() => p.onZoom('fit')}>适应窗口</Button><Button icon={ZoomIn} large active={p.zoom === 100} onClick={() => p.onZoom(100)}>100%</Button><div className="ribbon-stack"><Button icon={ZoomIn} disabled={currentZoom >= 200} onClick={() => zoom(10)}>放大</Button><Button icon={ZoomOut} disabled={currentZoom <= 25} onClick={() => zoom(-10)}>缩小</Button></div></Group>
         <Group title="工作面板"><div className="ribbon-stack"><Toggle icon={PanelRight} label="右侧面板" checked={p.view.inspector} onClick={() => p.onView('inspector', !p.view.inspector)} /><Button icon={Sparkles} onClick={action('openAgent')}>Agent 工作区</Button></div></Group>
@@ -224,7 +225,7 @@ export function Ribbon(p: Props) {
       </>}
     </div>
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
-      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
+      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
       {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(Object.keys(layoutSlots) as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
       {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
     </div>}
