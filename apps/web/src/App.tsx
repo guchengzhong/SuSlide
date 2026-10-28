@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { alignSelection, distributeSelection, expandSelection, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type Operation, type OperationDetail } from '@mappt/document';
+import { alignSelection, distributeSelection, expandSelection, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ObjectState, type Operation, type OperationDetail } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
@@ -46,6 +46,8 @@ export function App() {
   const viewDeck = proposal?.draft ?? deck;
   const slide = viewDeck?.slides.find(s => s.id === slideId) ?? viewDeck?.slides[0];
   const selection = slide?.elements.filter(item => selectedIds.includes(item.id)) ?? [];
+  const selectionLocked = selection.some(item => item.locked);
+  const selectionHidden = selection.length > 0 && selection.every(item => item.hidden);
   const units = slide ? selectionUnits(slide, selection.map(item => item.id)) : [];
   const selectedGroups = slide?.groups?.filter(group => group.objectIds.every(id => selection.some(item => item.id === id))) ?? [];
   const singleGroup = units.length === 1 && selectedGroups.length === 1 ? selectedGroups[0] : undefined;
@@ -102,7 +104,7 @@ export function App() {
     return operationId;
   }
   function editText(value: Element) {
-    if (!deck || readOnly || !slide) return;
+    if (!deck || readOnly || !slide || value.locked) return;
     setFollow(false); setSelectedId(value.id); editEnding.current = false;
     setTextEdit({ element: structuredClone(value), slideId: slide.id, value: value.text, base: structuredClone(deck) });
   }
@@ -150,6 +152,7 @@ export function App() {
   }
   async function deleteSelection() {
     if (!slide || readOnly) return;
+    if (selectionLocked) { notify('所选对象已锁定，请先解锁'); return; }
     const groups = slide.groups?.filter(group => group.objectIds.some(id => selection.some(item => item.id === id))) ?? [];
     if (selection.length && await edit([...groups.map(group => ({ type: 'ungroupElements' as const, slideId: slide.id, groupId: group.id })), ...selection.map(item => ({ type: 'deleteElement' as const, slideId: slide.id, objectId: item.id }))])) setSelectedId(null);
   }
@@ -216,15 +219,20 @@ export function App() {
     void edit([{ type: 'reorderSlides', slideIds: ids }]);
   }
   function changeStyle(style: Partial<Element['style']>, base = deckRef.current ?? undefined) {
-    if (slide && element) void edit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style }], base);
+    if (slide && element && !element.locked) void edit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style }], base);
   }
   function changeGeometry(geometry: Partial<Geometry>, base = deck ?? undefined) {
-    if (slide && element) void edit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry }], base);
+    if (slide && element && !element.locked) void edit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry }], base);
+  }
+  function changeObjectState(ids: string[], state: ObjectState) {
+    if (!slide || readOnly || !ids.length) return;
+    void edit(ids.map(objectId => ({ type: 'setObjectState', slideId: slide.id, objectId, state })));
   }
   function applyPalette(palette: PagePalette) {
     if (!slide || !deck || readOnly) return;
     const ops: Operation[] = [{ type: 'setBackground', slideId: slide.id, background: palette.background }];
     for (const object of slide.elements) {
+      if (object.locked) continue;
       if (object.type === 'text') ops.push({ type: 'setStyle', slideId: slide.id, objectId: object.id, style: { color: object.style.bold || object.style.fontSizePt >= 30 ? palette.heading : palette.text } });
       else if (object.type === 'rect' || object.type === 'ellipse') ops.push({ type: 'setStyle', slideId: slide.id, objectId: object.id, style: { fill: palette.accent, stroke: palette.accent } });
     }
@@ -232,7 +240,7 @@ export function App() {
   }
   async function pasteObject(source = clipboard) {
     if (!source?.elements.length || !slide || !deck || readOnly) return;
-    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
+    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), locked: false, id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
       geometry: { ...item.geometry, x: item.geometry.x + 24, y: item.geometry.y + 24 } }));
     const idMap = new Map(source.elements.map((item, index) => [item.id, copies[index].id]));
     const ops: Operation[] = [...copies.map(item => ({ type: 'addElement' as const, slideId: slide.id, element: item })),
@@ -245,12 +253,13 @@ export function App() {
   function copyObject(cut = false) {
     if (!selection.length || readOnly || textEdit) return;
     if (currentPending.some(item => item.status === 'sending')) { notify('请等待当前修改保存后再复制或剪切'); return; }
+    if (cut && selectionLocked) { notify('所选对象已锁定，请先解锁再剪切'); return; }
     setClipboard(copySelection());
     if (cut) void deleteSelection();
     else notify(`已复制 ${selection.length} 个对象，可在本次会话的页面中粘贴`);
   }
   function changeLayer(action: 'front' | 'back' | 'forward' | 'backward') {
-    if (!slide || !selection.length || !deck || readOnly) return;
+    if (!slide || !selection.length || !deck || readOnly || selectionLocked) return;
     const allUnits = selectionUnits(slide, slide.elements.map(item => item.id));
     const ids = allUnits.map(unit => unit.id), chosen = new Set(allUnits.filter(unit => unit.objectIds.some(id => selectedIds.includes(id))).map(unit => unit.id));
     if (action === 'front') ids.splice(0, ids.length, ...ids.filter(id => !chosen.has(id)), ...ids.filter(id => chosen.has(id)));
@@ -272,14 +281,14 @@ export function App() {
     void edit(changes.map(change => ({ type: 'setGeometry', slideId: slide.id, objectId: change.id, geometry: change.geometry })), base);
   }
   function alignObject(action: RibbonAction) {
-    if (!selection.length || readOnly) return;
+    if (!selection.length || readOnly || selectionLocked) return;
     const alignment = ({ alignLeft: 'left', alignCenter: 'center', alignRight: 'right', alignTop: 'top', alignMiddle: 'middle', alignBottom: 'bottom' } as Partial<Record<RibbonAction, Alignment>>)[action];
     if (!alignment) return;
     const target = units.length > 1 && alignmentTarget === 'selection' ? selectionBounds(units)! : { x: 0, y: 0, width: 1280, height: 720 };
     commitGeometries(translateUnits(slide!, alignSelection(units, alignment, target)));
   }
   async function groupObjects(ungroup = false) {
-    if (!slide || readOnly) return;
+    if (!slide || readOnly || selectionLocked) return;
     const ops: Operation[] = selectedGroups.map(group => ({ type: 'ungroupElements', slideId: slide.id, groupId: group.id }));
     if (!ungroup) {
       if (units.length < 2) return;
@@ -288,13 +297,14 @@ export function App() {
     if (ops.length) await edit(ops);
   }
   function nudgeSelection(dx: number, dy: number) {
-    if (!slide || !deck || !selection.length || readOnly) return;
+    if (!slide || !deck || !selection.length || readOnly || selectionLocked) return;
     const deckId = deck.id, targetSlide = slide.id, ids = selection.map(item => item.id), epoch = moveEpoch.current;
     moveQueue.current = moveQueue.current.then(async () => {
       const base = deckRef.current;
       if (!base || base.id !== deckId || epoch !== moveEpoch.current) return;
       const items = base.slides.find(item => item.id === targetSlide)?.elements.filter(item => ids.includes(item.id));
       if (items?.length !== ids.length) return;
+      if (items.some(item => item.locked)) return;
       await edit(items.map(item => ({ type: 'setGeometry', slideId: targetSlide, objectId: item.id, geometry: { x: item.geometry.x + dx, y: item.geometry.y + dy } })), base);
     });
   }
@@ -316,15 +326,17 @@ export function App() {
     if (action === 'paste') { void pasteObject(); return; }
     if (action === 'duplicateObject') { if (selection.length) void pasteObject(copySelection()); return; }
     if (action === 'group' || action === 'ungroup') { void groupObjects(action === 'ungroup'); return; }
+    if (action === 'toggleLock') { changeObjectState(selection.map(item => item.id), { locked: !selectionLocked }); return; }
+    if (action === 'toggleVisibility') { if (!selectionLocked) changeObjectState(selection.map(item => item.id), { hidden: !selectionHidden }); return; }
     if (action === 'selectAll') { if (slide) selectObjects(slide.elements.map(item => item.id)); return; }
     if (action === 'deleteObject') { void deleteSelection(); return; }
     if (action === 'addSlide' || action === 'duplicateSlide') { void addSlide(action === 'duplicateSlide'); return; }
-    if (action === 'deleteSlide') { if (slide && !readOnly) void edit([{ type: 'deleteSlide', slideId: slide.id }], deck ?? undefined); return; }
+    if (action === 'deleteSlide') { if (slide && !readOnly && !slide.elements.some(e => e.locked)) void edit([{ type: 'deleteSlide', slideId: slide.id }], deck ?? undefined); return; }
     if (action === 'addText' || action === 'addRect' || action === 'addEllipse') { void addElement(action === 'addText' ? 'text' : action === 'addRect' ? 'rect' : 'ellipse'); return; }
     if (action === 'addImage') { imageInput.current?.click(); return; }
     if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') { changeLayer(action); return; }
     if (action.startsWith('align')) { alignObject(action); return; }
-    if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly && slide) commitGeometries(translateUnits(slide, distributeSelection(units, action === 'distributeHorizontal' ? 'x' : 'y'))); return; }
+    if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly && !selectionLocked && slide) commitGeometries(translateUnits(slide, distributeSelection(units, action === 'distributeHorizontal' ? 'x' : 'y'))); return; }
     if (action === 'rotateLeft' || action === 'rotateRight' || action === 'resetRotation') { if (element) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (element.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return; }
     if (action === 'presentStart' || action === 'presentCurrent') { if (action === 'presentStart' && viewDeck) setSlideId(viewDeck.slides[0].id); setPresenting(true); return; }
     if (action === 'openProperties' || action === 'openAgent') { openPanel(action === 'openAgent' ? 'agent' : 'properties'); return; }
@@ -386,7 +398,7 @@ export function App() {
       <div className="user-avatar" title="本地工作区">我</div>
     </header>
     {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
-    {deck && slide && <Ribbon deck={deck} slide={slide} element={element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} readOnly={readOnly} editingText={Boolean(textEdit)}
+    {deck && slide && <Ribbon deck={deck} slide={slide} element={element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
       alignmentTarget={units.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
       canPaste={Boolean(clipboard)} processing={Boolean(processing)}
       onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => { void addSlide(false, layout); }}
@@ -400,7 +412,7 @@ export function App() {
         {viewDeck?.slides.map((page, index) => <button key={page.id} className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} aria-label={`选择第 ${index + 1} 页`}>
           <span className="slide-number">{index + 1}</span><span className="thumbnail-paper"><SlideCanvas slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
         </button>)}
-      </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => { void addSlide(true); }}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2} onClick={() => { if (slide) void edit([{ type: 'deleteSlide', slideId: slide.id }]); }}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => { void addSlide(); }}><Plus size={15} /> 添加页面</button></aside>}
+      </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => { void addSlide(true); }}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => { if (slide) void edit([{ type: 'deleteSlide', slideId: slide.id }]); }}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => { void addSlide(); }}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state"><LoaderCircle size={24} className="spin" /><span>{loading ? '正在打开演示…' : '暂时无法打开文稿，请检查本地服务'}</span><button onClick={() => { void workspace.refresh(); }}>重新连接</button></div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
@@ -421,13 +433,13 @@ export function App() {
       </div>
       {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button></div>
         <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly}
-          submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} />
+          submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} onState={changeObjectState} />
           : <AgentPanel deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
-    {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} readOnly={readOnly} canPaste={Boolean(clipboard)}
+    {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {workspace.message && <div className="toast" role="status"><AlertCircle size={17} /><span>{workspace.message}</span><button aria-label="关闭提示" onClick={() => notify('')}><X size={14} /></button></div>}
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}

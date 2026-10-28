@@ -42,6 +42,8 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
   const [snapGuides, setSnapGuides] = useState<SnapGuide[]>([]);
   const scale = width / 1280;
   const selectionKey = selectedIds.join(',');
+  const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
+  const lockedGroup = (id: string) => slide.groups?.some(g => g.objectIds.includes(id) && slide.elements.some(e => g.objectIds.includes(e.id) && e.locked));
   useEffect(() => {
     if (gesture.current) return;
     // Reset imperative drag positions as well when a rejected edit reloads the same coordinates.
@@ -52,7 +54,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
         offsetX: element.type === 'ellipse' ? 0 : g.width / 2, offsetY: element.type === 'ellipse' ? 0 : g.height / 2,
         rotation: g.rotation, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 });
     }
-    transformer.current?.nodes(readOnly ? [] : selectedIds.map(id => nodes.current.get(id)).filter((node): node is Konva.Node => Boolean(node)));
+    transformer.current?.nodes(readOnly || selectionLocked ? [] : selectedIds.map(id => nodes.current.get(id)).filter((node): node is Konva.Node => Boolean(node)));
     transformer.current?.getLayer()?.batchDraw();
   }, [selectionKey, readOnly, slide]);
   function pointer(event: MouseEvent) {
@@ -70,9 +72,13 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
       if (Math.max(right - left, bottom - top) * scale > 3) {
         let hits = slide.elements.filter(element => {
           const b = geometryBounds(element.geometry);
-          return b.x >= left && b.y >= top && b.x + b.width <= right && b.y + b.height <= bottom;
+          return !element.hidden && b.x >= left && b.y >= top && b.x + b.width <= right && b.y + b.height <= bottom;
         }).map(element => element.id);
-        for (const group of slide.groups ?? []) if (!group.objectIds.every(id => hits.includes(id))) hits = hits.filter(id => !group.objectIds.includes(id));
+        for (const group of slide.groups ?? []) {
+          const visible = group.objectIds.filter(id => !slide.elements.find(e => e.id === id)?.hidden);
+          if (visible.length && visible.every(id => hits.includes(id))) hits = [...new Set([...hits, ...group.objectIds])];
+          else hits = hits.filter(id => !group.objectIds.includes(id));
+        }
         onSelect?.([...new Set([...current.initial, ...hits])]);
       }
       marqueeRef.current = null; setMarquee(null);
@@ -90,6 +96,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
   function startGesture(kind: Gesture['kind'], lead?: string) {
     if (readOnly || gesture.current) return;
     const ids = lead && !selectedIds.includes(lead) ? [lead] : selectedIds;
+    if (slide.elements.some(e => ids.includes(e.id) && e.locked)) return;
     gesture.current = { kind, items: slide.elements.filter(item => ids.includes(item.id)).map(item => ({ id: item.id, geometry: { ...item.geometry } })) };
     onGeometryStart?.();
   }
@@ -98,7 +105,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
     const lead = current?.items.find(item => item.id === id);
     if (!current || !lead) return;
     const delta = { x: event.target.x() - lead.geometry.x - lead.geometry.width / 2, y: event.target.y() - lead.geometry.y - lead.geometry.height / 2 };
-    const movement = snap && !event.evt.altKey ? snapTranslation(current.items, slide.elements, delta, 6 / scale) : { ...delta, guides: [] };
+    const movement = snap && !event.evt.altKey ? snapTranslation(current.items, slide.elements.filter(e => !e.hidden), delta, 6 / scale) : { ...delta, guides: [] };
     for (const item of current.items) nodes.current.get(item.id)?.position({ x: item.geometry.x + item.geometry.width / 2 + movement.x, y: item.geometry.y + item.geometry.height / 2 + movement.y });
     setSnapGuides(movement.guides);
     transformer.current?.forceUpdate();
@@ -165,10 +172,11 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
         const props = {
           id: element.id, x: g.x + g.width / 2, y: g.y + g.height / 2,
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
-          rotation: g.rotation, opacity: s.opacity, draggable: !readOnly,
+          rotation: g.rotation, opacity: element.hidden ? 0 : s.opacity, listening: !element.hidden,
+          draggable: !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),
-          onDblClick: () => { if (!readOnly && element.type === 'text') onEditText?.(element); },
+          onDblClick: () => { if (!readOnly && !element.locked && element.type === 'text') onEditText?.(element); },
           onDragStart: () => startGesture('drag', element.id),
           onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => dragMove(element.id, event),
           onDragEnd: finishGesture,

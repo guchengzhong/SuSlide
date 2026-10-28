@@ -43,7 +43,7 @@ export function createMcpServer() {
     const deck = await getDeck(deckId);
     const selected = deck.slides.filter(s => !slideId || s.id === slideId);
     const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
-      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, textPreview: e.text.slice(0, 240), geometry: e.geometry, fieldVersions: e.fieldVersions, version: e.version,
+      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), geometry: e.geometry, fieldVersions: e.fieldVersions, version: e.version,
     })));
     return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions,
       slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
@@ -96,7 +96,7 @@ export function createMcpServer() {
   register('proposal_validate', '对尚未执行的操作检查当前版本依赖、结构与越界情况，不写入文稿。', {
     deckId: idSchema, readSet: z.array(dependencySchema).max(1000), ops: z.array(operationSchema).min(1).max(200),
   }, async ({ deckId, readSet, ops }) => {
-    const result = applyBatch(await getDeck(deckId), { idempotencyKey: 'validate', readSet, ops });
+    const result = applyBatch(await getDeck(deckId), { idempotencyKey: 'validate', readSet, ops }, { actorRole: 'agent' });
     return text({ valid: true, details: result.details, warnings: layoutWarnings(result.deck) });
   });
   return server;

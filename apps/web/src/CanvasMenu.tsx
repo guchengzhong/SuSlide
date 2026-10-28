@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlignCenter, AlignLeft, ArrowLeftRight, ArrowUpDown, ArrowUpToLine, BringToFront, ClipboardPaste, Copy, Group, Ungroup, Minus, MousePointer2, Scissors, SendToBack, Trash2, type LucideIcon } from 'lucide-react';
+import { AlignCenter, AlignLeft, ArrowLeftRight, ArrowUpDown, ArrowUpToLine, BringToFront, ClipboardPaste, Copy, Group, Ungroup, Eye, EyeOff, Lock, LockOpen, Minus, MousePointer2, Scissors, SendToBack, Trash2, type LucideIcon } from 'lucide-react';
 import type { RibbonAction } from './Ribbon.tsx';
 
-type Props = { point: { x: number; y: number }; selectedCount: number; canUngroup: boolean; readOnly: boolean; canPaste: boolean;
+type Props = { point: { x: number; y: number }; selectedCount: number; canUngroup: boolean; locked: boolean; hidden: boolean; readOnly: boolean; canPaste: boolean;
   onAction: (action: RibbonAction) => void; onClose: () => void };
-export function CanvasMenu({ point, selectedCount, canUngroup, readOnly, canPaste, onAction, onClose }: Props) {
+export function CanvasMenu({ point, selectedCount, canUngroup, locked, hidden, readOnly, canPaste, onAction, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(point);
   useLayoutEffect(() => {
@@ -18,7 +18,8 @@ export function CanvasMenu({ point, selectedCount, canUngroup, readOnly, canPast
     document.addEventListener('pointerdown', outside); window.addEventListener('resize', onClose); document.addEventListener('scroll', scroll, true);
     return () => { document.removeEventListener('pointerdown', outside); window.removeEventListener('resize', onClose); document.removeEventListener('scroll', scroll, true); };
   }, [onClose]);
-  const disabled = readOnly || !selectedCount;
+  const disabled = readOnly || !selectedCount || locked;
+  const copyDisabled = readOnly || !selectedCount;
   function item(label: string, Icon: LucideIcon, action: RibbonAction, unavailable = disabled, shortcut?: string) {
     return <button type="button" role="menuitem" aria-label={label} aria-keyshortcuts={shortcut?.replace('Ctrl', 'Control')} disabled={unavailable} onClick={() => { onAction(action); onClose(); }}><Icon size={15} /><span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}</button>;
   }
@@ -31,16 +32,17 @@ export function CanvasMenu({ point, selectedCount, canUngroup, readOnly, canPast
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
   }}>
-    {item('复制', Copy, 'copy', disabled, 'Ctrl+C')}{item('剪切', Scissors, 'cut', disabled, 'Ctrl+X')}
-    {item('粘贴', ClipboardPaste, 'paste', readOnly || !canPaste, 'Ctrl+V')}{item('创建副本', Copy, 'duplicateObject', disabled, 'Ctrl+D')}
+    {item('复制', Copy, 'copy', copyDisabled, 'Ctrl+C')}{item('剪切', Scissors, 'cut', disabled, 'Ctrl+X')}
+    {item('粘贴', ClipboardPaste, 'paste', readOnly || !canPaste, 'Ctrl+V')}{item('创建副本', Copy, 'duplicateObject', copyDisabled, 'Ctrl+D')}
     <div className="canvas-menu-divider" />
-    {item('组合对象', Group, 'group', readOnly || selectedCount < 2, 'Ctrl+G')}{item('取消组合', Ungroup, 'ungroup', readOnly || !canUngroup, 'Ctrl+Shift+G')}
+    {item('组合对象', Group, 'group', readOnly || locked || selectedCount < 2, 'Ctrl+G')}{item('取消组合', Ungroup, 'ungroup', readOnly || locked || !canUngroup, 'Ctrl+Shift+G')}
+    {item(locked ? '解锁对象' : '锁定对象', locked ? LockOpen : Lock, 'toggleLock', copyDisabled)}{item(hidden ? '显示对象' : '隐藏对象', hidden ? Eye : EyeOff, 'toggleVisibility')}
     <div className="canvas-menu-divider" />
     {item('置于顶层', BringToFront, 'front')}{item('置于底层', SendToBack, 'back')}
     <div className="canvas-menu-divider" />
     {item('左对齐', AlignLeft, 'alignLeft')}{item('水平居中', AlignCenter, 'alignCenter')}
     {item('顶端对齐', ArrowUpToLine, 'alignTop')}{item('垂直居中', Minus, 'alignMiddle')}
-    {item('水平等距', ArrowLeftRight, 'distributeHorizontal', readOnly || selectedCount < 3)}{item('垂直等距', ArrowUpDown, 'distributeVertical', readOnly || selectedCount < 3)}
+    {item('水平等距', ArrowLeftRight, 'distributeHorizontal', readOnly || locked || selectedCount < 3)}{item('垂直等距', ArrowUpDown, 'distributeVertical', readOnly || locked || selectedCount < 3)}
     <div className="canvas-menu-divider" />
     {item('全选对象', MousePointer2, 'selectAll', false, 'Ctrl+A')}{item('删除对象', Trash2, 'deleteObject', disabled, 'Delete')}
   </div>;

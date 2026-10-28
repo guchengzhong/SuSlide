@@ -31,6 +31,8 @@ export const elementInputSchema = z.object({
   name: z.string().min(1).max(100),
   text: z.string().max(10000),
   assetId: idSchema.optional(),
+  locked: z.boolean().optional(),
+  hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
 }).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源');
@@ -39,7 +41,7 @@ export type Geometry = z.infer<typeof geometrySchema>;
 export type Style = z.infer<typeof styleSchema>;
 export type Element = ElementInput & {
   version: number;
-  fieldVersions: { text: number; geometry: number; style: number };
+  fieldVersions: { text: number; geometry: number; style: number; state?: number };
 };
 export const groupInputSchema = z.object({
   id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
@@ -67,16 +69,19 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style']),
+  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
 const geometryPatch = geometrySchema.partial().refine(p => Object.keys(p).length > 0, '缺少位置修改');
 const stylePatch = styleSchema.partial().refine(p => Object.keys(p).length > 0, '缺少样式修改');
+export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidden: z.boolean().optional() }).refine(p => Object.keys(p).length > 0, '缺少对象状态修改');
+export type ObjectState = z.infer<typeof objectStateSchema>;
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
+  z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
   z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
@@ -120,6 +125,7 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
     id: input.id, type: input.type,
     name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
     text: input.text ?? '', assetId: input.assetId,
+    ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
     geometry: input.geometry ?? { x: 120, y: 120, width: 400, height: 100, rotation: 0 },
     style: input.style ?? { ...defaultStyle },
   };
@@ -160,6 +166,7 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
     if (element) {
       if (field === 'all') return element.version;
       if (field === 'text' || field === 'geometry' || field === 'style') return element.fieldVersions[field];
+      if (field === 'state') return element.fieldVersions.state ?? 1;
     }
   }
   throw new DocumentError(410, 'TARGET_DELETED', '依赖字段或对象已不存在', { targetId, field });
@@ -177,6 +184,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'setText': add(op.objectId, 'text'); break;
       case 'setGeometry': add(op.objectId, 'geometry'); break;
       case 'setStyle': add(op.objectId, 'style'); break;
+      case 'setObjectState': add(op.objectId, 'state'); break;
       case 'deleteElement': add(op.objectId, 'all'); break;
       case 'addElement': add(op.slideId, 'elements'); created.add(op.element.id); break;
       case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); op.groups?.forEach(g => created.add(g.id)); break;
@@ -230,12 +238,15 @@ function checkGroups(slide: Slide) {
     }
   }
 }
-export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean } = {}) {
+export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean; actorRole?: 'editor' | 'agent' } = {}) {
   const batch = batchSchema.parse(input);
   checkDependencies(source, batch.readSet, batch.ops);
   const deck = structuredClone(source);
   const inverse: Operation[] = [];
   const details: OperationDetail[] = [];
+  const editable = (element: Element) => {
+    if (element.locked) throw new DocumentError(409, 'OBJECT_LOCKED', `“${element.name}”已锁定，请先解锁`, { objectId: element.id });
+  };
   for (const op of batch.ops) {
     if (op.type === 'renameDeck') {
       inverse.unshift({ type: 'renameDeck', title: deck.title });
@@ -261,6 +272,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       details.push({ type: op.type, slideId: slide.id, label: '新增页面', after: slide.name });
     } else if (op.type === 'deleteSlide') {
       const slide = slideOf(deck, op.slideId);
+      if (!options.restore) slide.elements.forEach(editable);
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
       inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
@@ -284,6 +296,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         const version = assertAvailableId(deck, op.groupId, Boolean(options.restore));
         const previous = slide.elements.map(e => e.id), chosen = new Set(op.objectIds);
         const members = slide.elements.filter(e => chosen.has(e.id));
+        members.forEach(editable);
         const top = Math.max(...members.map(e => slide.elements.indexOf(e)));
         const insertion = slide.elements.slice(0, top + 1).filter(e => !chosen.has(e.id)).length;
         slide.elements = slide.elements.filter(e => !chosen.has(e.id));
@@ -296,6 +309,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       } else if (op.type === 'ungroupElements') {
         const group = slide.groups?.find(g => g.id === op.groupId);
         if (!group) throw new DocumentError(410, 'TARGET_DELETED', '组合已不存在');
+        slide.elements.filter(e => group.objectIds.includes(e.id)).forEach(editable);
         inverse.unshift({ type: 'groupElements', slideId: slide.id, groupId: group.id, name: group.name, objectIds: [...group.objectIds] });
         slide.groups = slide.groups!.filter(g => g.id !== group.id);
         slide.fieldVersions.groups = (slide.fieldVersions.groups ?? 1) + 1;
@@ -327,18 +341,29 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
       } else {
         const element = elementOf(deck, slide.id, op.objectId);
-        if (op.type === 'deleteElement') {
+        if (op.type === 'setObjectState') {
+          if (options.actorRole === 'agent' && op.state.locked === false) throw new DocumentError(403, 'AGENT_CANNOT_UNLOCK', 'Agent 不能解除用户设置的对象锁定');
+          if (element.locked && op.state.locked !== false && op.state.hidden !== undefined) editable(element);
+          inverse.unshift({ ...op, state: { locked: Boolean(element.locked), hidden: Boolean(element.hidden) } });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `调整${element.name}状态`,
+            before: `${element.locked ? '锁定' : '可编辑'} · ${element.hidden ? '隐藏' : '显示'}`,
+            after: `${(op.state.locked ?? element.locked) ? '锁定' : '可编辑'} · ${(op.state.hidden ?? element.hidden) ? '隐藏' : '显示'}` });
+          Object.assign(element, op.state); element.fieldVersions.state = (element.fieldVersions.state ?? 1) + 1; element.version++;
+        } else if (op.type === 'deleteElement') {
+          if (!options.restore) editable(element);
           if (slide.groups?.some(g => g.objectIds.includes(element.id))) throw new DocumentError(422, 'GROUPED_OBJECT', '请先解组，再删除组内对象；两步可在同一修改组提交');
           inverse.unshift({ type: 'addElement', slideId: slide.id, element: inputOf(element), index: slide.elements.indexOf(element) });
           deck.deletedIds[element.id] = element.version + 1;
           slide.elements = slide.elements.filter(e => e.id !== element.id); slide.fieldVersions.elements++;
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `删除${element.name}`, before: element.text || element.name });
         } else if (op.type === 'setText') {
+          editable(element);
           if (element.type !== 'text') throw new DocumentError(422, 'NOT_TEXT', '该对象不是文本框');
           inverse.unshift({ ...op, text: element.text });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}`, before: element.text, after: op.text });
           element.text = op.text; element.fieldVersions.text++; element.version++;
         } else if (op.type === 'setGeometry') {
+          editable(element);
           inverse.unshift({ ...op, geometry: { ...element.geometry } });
           const previous = `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}`;
           element.geometry = geometrySchema.parse({ ...element.geometry, ...op.geometry });
@@ -346,6 +371,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
             after: `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}` });
           element.fieldVersions.geometry++; element.version++;
         } else if (op.type === 'setStyle') {
+          editable(element);
           const previous = { italic: false, underline: false, lineHeight: 1.2, ...element.style };
           inverse.unshift({ ...op, style: previous });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).join('、') });
@@ -361,6 +387,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
 }
 export function layoutWarnings(deck: Deck) {
   return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
+    if (element.hidden) return [];
     const g = element.geometry;
     const warnings: { slideId: string; objectId: string; message: string }[] = [];
     const angle = g.rotation * Math.PI / 180;

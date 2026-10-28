@@ -134,3 +134,20 @@ test('文字斜体、下划线和行距可保存，并导出为原生文本格�
   const check = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));r=E.fromstring(z.read("ppt/slides/slide1.xml"));ns={"a":"http://schemas.openxmlformats.org/drawingml/2006/main"};p=r.find(".//a:rPr",ns);assert p.get("i") in ("1","true");assert p.get("u")=="sng";assert r.find(".//a:lnSpc/a:spcPct",ns).get("val")=="150000"'], { input: bytes, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
 });
+
+test('服务端在锁定后拒绝旧 Agent 提案，MCP 校验与提案都不能解锁绕过保护', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '锁定前的修改', ...batch(deck, [{ type: 'setText', slideId, objectId, text: '不得覆盖锁定事实' }]) });
+  const locked = (await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setObjectState', slideId, objectId, state: { locked: true } }]))).deck as Deck;
+  const rejected = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'locked_approval' }, 409);
+  assert.equal(rejected.proposal.status, 'conflict');
+  assert.equal(rejected.deck.slides[0].elements[0].text, '保留的原始标题');
+  const unlock = batch(locked, [{ type: 'setObjectState', slideId, objectId, state: { locked: false } }, { type: 'setText', slideId, objectId, text: 'Agent 不得先解锁' }]);
+  for (const name of ['proposal_validate', 'proposal_create']) {
+    const result = await mcp.callTool({ name, arguments: { deckId: deck.id, title: '绕过锁定', ...unlock } });
+    assert.ok(result.isError);
+    const content = result.content as { type: string; text?: string }[];
+    assert.equal(JSON.parse(content.find(c => c.type === 'text')!.text!).code, 'AGENT_CANNOT_UNLOCK');
+  }
+  assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements[0].locked, true);
+});

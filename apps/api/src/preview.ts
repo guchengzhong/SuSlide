@@ -20,6 +20,7 @@ function lines(text: string, width: number, size: number): string[] {
 export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> {
   const body: string[] = [`<rect width="1280" height="720" fill="${slide.background}"/>`];
   for (const element of slide.elements) {
+    if (element.hidden) continue;
     const g = element.geometry, s = element.style;
     const transform = `translate(${g.x} ${g.y}) rotate(${g.rotation} ${g.width / 2} ${g.height / 2})`;
     let content = '';

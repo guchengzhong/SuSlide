@@ -3,7 +3,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowDownToLine, ArrowLeftToLine,
   ArrowRightToLine, ArrowUp, ArrowUpToLine, ArrowLeftRight, ArrowUpDown, Bold, BringToFront, Check,
   ChevronDown, Circle, ClipboardPaste, Copy, Download, FilePlus2, FileText,
-  FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, ImagePlus, Italic, Layers, Magnet, Maximize2, Minus, MousePointer2,
+  FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, type LucideIcon,
@@ -14,7 +14,7 @@ import './Ribbon.css';
 
 export type RibbonAction =
   | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
-  | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup'
+  | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup' | 'toggleLock' | 'toggleVisibility'
   | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse'
   | 'front' | 'back' | 'forward' | 'backward'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
@@ -33,7 +33,7 @@ export const pagePalettes: PagePalette[] = [
 ];
 type Props = {
   deck: Deck; slide: Slide; element?: Element; selectedCount: number; readOnly: boolean; editingText: boolean;
-  selectedLabel?: string; canUngroup: boolean;
+  selectedLabel?: string; canUngroup: boolean; locked: boolean; hidden: boolean;
   alignmentTarget: 'slide' | 'selection'; onAlignmentTarget: (value: 'slide' | 'selection') => void;
   canPaste: boolean; processing: boolean;
   onAction: (action: RibbonAction) => void;
@@ -72,11 +72,11 @@ export function Ribbon(p: Props) {
   const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLElement | null>(null);
-  const textDisabled = p.readOnly || p.element?.type !== 'text';
-  const objectDisabled = p.readOnly || !p.selectedCount;
-  const singleDisabled = p.readOnly || !p.element;
-  const clipboardDisabled = objectDisabled || p.editingText;
-  const shapeDisabled = p.readOnly || !p.element || !['rect', 'ellipse'].includes(p.element.type);
+  const textDisabled = p.readOnly || p.locked || p.element?.type !== 'text';
+  const objectDisabled = p.readOnly || !p.selectedCount || p.locked;
+  const singleDisabled = p.readOnly || p.locked || !p.element;
+  const clipboardDisabled = p.readOnly || !p.selectedCount || p.editingText;
+  const shapeDisabled = p.readOnly || p.locked || !p.element || !['rect', 'ellipse'].includes(p.element.type);
   const style = p.element?.style;
   const fontSize = style?.fontSizePt ?? 24;
   const currentZoom = p.zoom === 'fit' ? p.fitPercent : p.zoom;
@@ -115,7 +115,7 @@ export function Ribbon(p: Props) {
       <Button icon={FilePlus2} large disabled={p.readOnly} onClick={action('addSlide')}>新建页面</Button>
       <button className="ribbon-split-arrow" aria-label="选择新建页面版式" aria-haspopup="menu" aria-expanded={menu?.id === 'layouts'} disabled={p.readOnly} onClick={event => toggleMenu('layouts', event)}><ChevronDown size={12} /></button>
     </div>
-    <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2} onClick={action('deleteSlide')}>删除当前页</Button></div>
+    <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2 || p.slide.elements.some(e => e.locked)} onClick={action('deleteSlide')}>删除当前页</Button></div>
   </>;
   const textControls = <div className="ribbon-font-controls">
     <div className="ribbon-font-row"><select aria-label="功能区字体" disabled={textDisabled} value={style?.fontFamily ?? 'Noto Sans CJK SC'} onChange={event => p.onStyle({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option></select>
@@ -158,7 +158,7 @@ export function Ribbon(p: Props) {
     </nav>
     <div className="ribbon-panel" id="ribbon-panel" role="tabpanel" aria-labelledby={`ribbon-tab-${tab}`}>
       {tab === 'home' && <>
-        <Group title="剪贴板"><Button icon={ClipboardPaste} large disabled={p.readOnly || !p.canPaste} onClick={action('paste')}>粘贴</Button><div className="ribbon-stack"><Button icon={Scissors} disabled={clipboardDisabled} onClick={action('cut')}>剪切</Button><Button icon={Copy} disabled={clipboardDisabled} onClick={action('copy')}>复制对象</Button></div></Group>
+        <Group title="剪贴板"><Button icon={ClipboardPaste} large disabled={p.readOnly || !p.canPaste} onClick={action('paste')}>粘贴</Button><div className="ribbon-stack"><Button icon={Scissors} disabled={clipboardDisabled || p.locked} onClick={action('cut')}>剪切</Button><Button icon={Copy} disabled={clipboardDisabled} onClick={action('copy')}>复制对象</Button></div></Group>
         <Group title="幻灯片">{slideControls}</Group>
         <Group title="字体">{textControls}</Group>
         <Group title="段落">{alignControls}</Group>
@@ -178,9 +178,10 @@ export function Ribbon(p: Props) {
       </>}
       {tab === 'arrange' && <>
         <Group title="选择"><Button icon={MousePointer2} large disabled={p.editingText} onClick={action('selectAll')}>全选对象</Button></Group>
-        <Group title="组合"><div className="ribbon-stack"><Button icon={GroupIcon} disabled={p.readOnly || p.selectedCount < 2} onClick={action('group')}>组合对象</Button><Button icon={Ungroup} disabled={p.readOnly || !p.canUngroup} onClick={action('ungroup')}>取消组合</Button></div></Group>
+        <Group title="组合"><div className="ribbon-stack"><Button icon={GroupIcon} disabled={p.readOnly || p.locked || p.selectedCount < 2} onClick={action('group')}>组合对象</Button><Button icon={Ungroup} disabled={p.readOnly || p.locked || !p.canUngroup} onClick={action('ungroup')}>取消组合</Button></div></Group>
+        <Group title="对象状态"><div className="ribbon-stack"><Button icon={p.locked ? LockOpen : Lock} disabled={p.readOnly || !p.selectedCount} onClick={action('toggleLock')}>{p.locked ? '解锁对象' : '锁定对象'}</Button><Button icon={p.hidden ? Eye : EyeOff} disabled={objectDisabled} onClick={action('toggleVisibility')}>{p.hidden ? '显示对象' : '隐藏对象'}</Button></div></Group>
         <Group title="对象层级"><div className="ribbon-stack"><Button icon={BringToFront} disabled={objectDisabled} onClick={action('front')}>置于顶层</Button><Button icon={SendToBack} disabled={objectDisabled} onClick={action('back')}>置于底层</Button></div><div className="ribbon-stack"><Button icon={ArrowUp} disabled={objectDisabled} onClick={action('forward')}>上移一层</Button><Button icon={ArrowDown} disabled={objectDisabled} onClick={action('backward')}>下移一层</Button></div></Group>
-        <Group title="对齐与分布"><div className="ribbon-stack"><select className="ribbon-alignment-target" aria-label="对齐参照" value={p.alignmentTarget} disabled={p.readOnly || p.selectedCount < 2} onChange={event => p.onAlignmentTarget(event.target.value as 'slide' | 'selection')}><option value="selection">对齐到所选对象</option><option value="slide">对齐到幻灯片</option></select><div className="ribbon-font-row"><Button icon={ArrowLeftRight} disabled={p.readOnly || p.selectedCount < 3} onClick={action('distributeHorizontal')}>水平等距</Button><Button icon={ArrowUpDown} disabled={p.readOnly || p.selectedCount < 3} onClick={action('distributeVertical')}>垂直等距</Button></div></div><div className="ribbon-alignment-grid">{([
+        <Group title="对齐与分布"><div className="ribbon-stack"><select className="ribbon-alignment-target" aria-label="对齐参照" value={p.alignmentTarget} disabled={p.readOnly || p.selectedCount < 2} onChange={event => p.onAlignmentTarget(event.target.value as 'slide' | 'selection')}><option value="selection">对齐到所选对象</option><option value="slide">对齐到幻灯片</option></select><div className="ribbon-font-row"><Button icon={ArrowLeftRight} disabled={p.readOnly || p.locked || p.selectedCount < 3} onClick={action('distributeHorizontal')}>水平等距</Button><Button icon={ArrowUpDown} disabled={p.readOnly || p.locked || p.selectedCount < 3} onClick={action('distributeVertical')}>垂直等距</Button></div></div><div className="ribbon-alignment-grid">{([
           ['alignLeft', '页面左对齐', ArrowLeftToLine], ['alignCenter', '页面水平居中', AlignCenter], ['alignRight', '页面右对齐', ArrowRightToLine],
           ['alignTop', '页面顶端对齐', ArrowUpToLine], ['alignMiddle', '页面垂直居中', Minus], ['alignBottom', '页面底端对齐', ArrowDownToLine],
         ] as [RibbonAction, string, LucideIcon][]).map(([name, label, Icon]) => <IconButton key={name} label={p.alignmentTarget === 'selection' ? label.replace('页面', '对象') : label} disabled={objectDisabled} onClick={action(name)}><Icon size={17} /></IconButton>)}</div></Group>

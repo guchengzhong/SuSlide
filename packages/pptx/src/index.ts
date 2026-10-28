@@ -1,6 +1,6 @@
 import pptxgen from 'pptxgenjs';
 import type { Deck } from '@mappt/document';
-import { addNativeGroups } from './groups.ts';
+import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
 export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
@@ -38,5 +38,5 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
     slide.addNotes(`Mappt · ${page.name} · revision ${deck.revision}`);
   }
   const bytes = await pptx.write({ outputType: 'nodebuffer' }) as Buffer;
-  return addNativeGroups(bytes, deck);
+  return addNativeObjectMetadata(bytes, deck);
 }

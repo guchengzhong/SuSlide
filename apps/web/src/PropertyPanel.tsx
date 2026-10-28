@@ -1,12 +1,20 @@
-import { AlignCenter, AlignLeft, AlignRight, Bold, Group, Image, Layers, MousePointer2, Square, Type } from 'lucide-react';
-import { selectionUnits, type Deck, type Element, type Operation, type Slide } from '@mappt/document';
+import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Square, Type } from 'lucide-react';
+import { selectionUnits, type Deck, type Element, type ObjectState, type Operation, type Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 
 type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean;
-  submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void };
-export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText }: Props) {
+  submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void;
+  onState: (ids: string[], state: ObjectState) => void };
+export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText, onState }: Props) {
   const multiple = selectedIds.length > 1;
   const group = slide.groups?.find(g => g.objectIds.length === selectedIds.length && g.objectIds.every(id => selectedIds.includes(id)));
+  const fieldReadOnly = readOnly || Boolean(element?.locked);
+  const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
+  function controls(ids: string[], name: string) {
+    const members = slide.elements.filter(e => ids.includes(e.id));
+    const locked = members.some(e => e.locked), hidden = members.every(e => e.hidden), controlsDisabled = readOnly;
+    return <div className="layer-controls"><IconButton label={`${locked ? '解锁' : '锁定'}${name}`} disabled={controlsDisabled} active={locked} onClick={() => onState(ids, { locked: !locked })}>{locked ? <Lock size={13} /> : <LockOpen size={13} />}</IconButton><IconButton label={`${hidden ? '显示' : '隐藏'}${name}`} disabled={controlsDisabled || locked} active={hidden} onClick={() => onState(ids, { hidden: !hidden })}>{hidden ? <EyeOff size={13} /> : <Eye size={13} />}</IconButton></div>;
+  }
   const geometry = (field: string, value: string, base: Deck) => {
     if (element) submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { [field]: Number(value) } }], base);
   };
@@ -15,54 +23,55 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
   };
   return <div className="property-panel">
     {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
+    {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，解锁后可编辑或删除。</div>}
     <section className="panel-section">
       <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
-      {multiple && <div className="multi-selection-help"><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></div>}
+      {multiple && <div className="multi-selection-help">{selectionLocked ? <p>点击下方的锁图标或“排列”中的“解锁对象”恢复编辑。复制会创建可独立编辑的副本。</p> : <><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></>}</div>}
       {!element && !multiple && <>
         <label className="field-label">页面名称</label>
-        <CommitField label="页面名称" value={slide.name} deck={deck} disabled={readOnly}
+        <CommitField label="页面名称" value={slide.name} deck={deck} disabled={fieldReadOnly}
           onCommit={(name, base) => submit([{ type: 'renameSlide', slideId: slide.id, name }], base)} />
         <label className="field-label">背景颜色</label>
-        <div className="color-field"><input aria-label="页面背景颜色" type="color" value={slide.background} disabled={readOnly}
+        <div className="color-field"><input aria-label="页面背景颜色" type="color" value={slide.background} disabled={fieldReadOnly}
           onChange={event => submit([{ type: 'setBackground', slideId: slide.id, background: event.target.value }])} /><span>{slide.background.toUpperCase()}</span></div>
         <div className="selection-help"><MousePointer2 size={24} /><p>选择对象以调整属性</p><span>双击画布中的文字即可编辑</span></div>
       </>}
       {element && <>
         <div className="property-grid">
           {(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field} className="number-field"><span>{['X', 'Y', '宽', '高'][i]}</span>
-            <CommitField label={`对象${field}`} type="number" value={Math.round(element.geometry[field])} deck={deck} disabled={readOnly}
+            <CommitField label={`对象${field}`} type="number" value={Math.round(element.geometry[field])} deck={deck} disabled={fieldReadOnly}
               onCommit={(value, base) => geometry(field, value, base)} />
           </label>)}
         </div>
         <label className="field-label">旋转角度</label>
-        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={readOnly} onCommit={(value, base) => geometry('rotation', value, base)} />
+        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => geometry('rotation', value, base)} />
       </>}
     </section>
     {element?.type === 'text' && <section className="panel-section">
       <div className="section-title">文字</div>
-      <div className="font-row"><select aria-label="字体" disabled={readOnly} value={element.style.fontFamily} onChange={event => style({ fontFamily: event.target.value })}>
+      <div className="font-row"><select aria-label="字体" disabled={fieldReadOnly} value={element.style.fontFamily} onChange={event => style({ fontFamily: event.target.value })}>
         <option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>
-      </select><label className="font-size"><CommitField label="字号" type="number" value={element.style.fontSizePt} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ fontSizePt: Number(value) }, base)} /><span>pt</span></label></div>
-      <div className="text-style-row"><IconButton label="粗体" active={element.style.bold} disabled={readOnly} onClick={() => style({ bold: !element.style.bold })}><Bold size={16} /></IconButton>
+      </select><label className="font-size"><CommitField label="字号" type="number" value={element.style.fontSizePt} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ fontSizePt: Number(value) }, base)} /><span>pt</span></label></div>
+      <div className="text-style-row"><IconButton label="粗体" active={element.style.bold} disabled={fieldReadOnly} onClick={() => style({ bold: !element.style.bold })}><Bold size={16} /></IconButton>
         <div className="button-divider" />
         {(['left', 'center', 'right'] as const).map((align, index) => {
           const Icon = [AlignLeft, AlignCenter, AlignRight][index];
-          return <IconButton key={align} label={['左对齐', '居中对齐', '右对齐'][index]} active={element.style.align === align} disabled={readOnly} onClick={() => style({ align })}><Icon size={16} /></IconButton>;
+          return <IconButton key={align} label={['左对齐', '居中对齐', '右对齐'][index]} active={element.style.align === align} disabled={fieldReadOnly} onClick={() => style({ align })}><Icon size={16} /></IconButton>;
         })}
-        <input aria-label="文字颜色" className="compact-color" type="color" value={element.style.color} disabled={readOnly} onChange={event => style({ color: event.target.value })} />
+        <input aria-label="文字颜色" className="compact-color" type="color" value={element.style.color} disabled={fieldReadOnly} onChange={event => style({ color: event.target.value })} />
       </div>
       <label className="field-label">内容</label>
-      <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={readOnly}
+      <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={fieldReadOnly}
         onCommit={(text, base) => submit([{ type: 'setText', slideId: slide.id, objectId: element.id, text }], base)} />
-      <button className="text-action" disabled={readOnly} onClick={() => onEditText(element)}>在画布中编辑</button>
+      <button className="text-action" disabled={fieldReadOnly} onClick={() => onEditText(element)}>在画布中编辑</button>
     </section>}
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>
       {element.type !== 'image' && <>
-        <label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={readOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div>
-        <label className="field-label">描边</label><div className="stroke-row"><input aria-label="描边颜色" type="color" value={element.style.stroke} disabled={readOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
+        <label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div>
+        <label className="field-label">描边</label><div className="stroke-row"><input aria-label="描边颜色" type="color" value={element.style.stroke} disabled={fieldReadOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
       </>}
-      <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />
+      <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />
     </section>}
     <section className="panel-section layer-section">
       <div className="section-title"><span><Layers size={14} /> 页面对象</span><span className="tiny-label">{slide.elements.length}</span></div>
@@ -72,9 +81,9 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
         const rows = [...unit.objectIds].reverse().map(id => {
           const item = slide.elements.find(e => e.id === id)!;
           const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
-          return <button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} key={item.id} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onDoubleClick={() => { if (item.type === 'text' && !readOnly) onEditText(item); }}><Icon size={14} /><span>{item.name}</span></button>;
+          return <div className={`layer-entry ${item.hidden ? 'is-hidden' : ''}`} key={item.id}><button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onDoubleClick={() => { if (item.type === 'text' && !readOnly && !item.locked) onEditText(item); }}><Icon size={14} /><span>{item.name}</span></button>{controls([item.id], item.name)}</div>;
         });
-        return combined ? <div className="layer-group" key={unit.id}><button className={`layer-row group-row ${unit.objectIds.every(id => selectedIds.includes(id)) ? 'selected' : ''}`} aria-pressed={unit.objectIds.every(id => selectedIds.includes(id))} onClick={event => onSelect(unit.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Group size={14} /><span>{unit.name}</span><small>{unit.objectIds.length}</small></button><div className="group-members">{rows}</div></div> : rows;
+        return combined ? <div className="layer-group" key={unit.id}><div className="layer-entry"><button className={`layer-row group-row ${unit.objectIds.every(id => selectedIds.includes(id)) ? 'selected' : ''}`} aria-label={unit.name} aria-pressed={unit.objectIds.every(id => selectedIds.includes(id))} onClick={event => onSelect(unit.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Group size={14} /><span>{unit.name}</span><small>{unit.objectIds.length}</small></button>{controls(unit.objectIds, unit.name)}</div><div className="group-members">{rows}</div></div> : rows;
       })}
     </section>
   </div>;

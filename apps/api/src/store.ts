@@ -86,7 +86,7 @@ export async function createDeck(title: string, actor: Actor) {
   });
   return deck;
 }
-async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false) {
+async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role) {
   const requestHash = hash(batch);
   const { rows } = await db.query('SELECT request_hash,record FROM operations WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deck.id, actor.id, batch.idempotencyKey]);
   if (rows[0]) {
@@ -94,7 +94,7 @@ async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Acto
     return { deck, operation: rows[0].record, duplicate: true };
   }
   await checkAssets(db, batch.ops);
-  const result = applyBatch(deck, batch, { restore });
+  const result = applyBatch(deck, batch, { restore, actorRole: operationRole });
   const operation = { id: uid('operation'), actor, deckId: deck.id, revision: result.deck.revision,
     ops: batch.ops, inverse: result.inverse, undoReadSet: result.undoReadSet, details: result.details, createdAt: new Date().toISOString() };
   await db.query('UPDATE decks SET state=$2,updated_at=now() WHERE id=$1', [deck.id, result.deck]);
@@ -127,7 +127,7 @@ export async function createProposal(deckId: string, title: string, input: Batch
       return rows[0].record as Proposal;
     }
     await checkAssets(db, batch.ops);
-    const result = applyBatch(deck, batch);
+    const result = applyBatch(deck, batch, { actorRole: actor.role });
     const now = new Date().toISOString();
     const proposal: Proposal = { id: uid('proposal'), deckId, title, actor, status: 'pending',
       ops: batch.ops, readSet: batch.readSet, draft: result.deck, details: result.details,
@@ -161,7 +161,7 @@ export async function decideProposal(id: string, action: 'apply' | 'reject', key
     else {
       try {
         const committed = await commitInTransaction(db, deck,
-          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor);
+          { idempotencyKey: key, readSet: proposal.readSet, ops: proposal.ops }, actor, false, proposal.actor.role);
         proposal.status = 'applied'; proposal.operationId = committed.operation.id; nextDeck = committed.deck;
       } catch (error) {
         if (!(error instanceof DocumentError) || ![409, 410].includes(error.status)) throw error;
