@@ -151,3 +151,64 @@ test('服务端在锁定后拒绝旧 Agent 提案，MCP 校验与提案都不能
   }
   assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements[0].locked, true);
 });
+
+test('同字段可连续撤销和重做，版本持续递增', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const a = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '第一步' }]));
+  const b = await request(`/api/decks/${deck.id}/operations`, batch(a.deck, [{ type: 'setText', slideId, objectId, text: '第二步' }]));
+  const undoB = await request(`/api/decks/${deck.id}/undo/${b.operation.id}`, { idempotencyKey: 'chain_undo_b' });
+  const undoA = await request(`/api/decks/${deck.id}/undo/${a.operation.id}`, { idempotencyKey: 'chain_undo_a' });
+  assert.equal(undoA.deck.slides[0].elements[0].text, '保留的原始标题');
+  const redoA = await request(`/api/decks/${deck.id}/undo/${undoA.operation.id}`, { idempotencyKey: 'chain_redo_a' });
+  assert.equal(redoA.deck.slides[0].elements[0].text, '第一步');
+  const redoB = await request(`/api/decks/${deck.id}/undo/${undoB.operation.id}`, { idempotencyKey: 'chain_redo_b' });
+  assert.equal(redoB.deck.slides[0].elements[0].text, '第二步');
+  assert.ok(redoB.deck.slides[0].elements[0].fieldVersions.text > b.deck.slides[0].elements[0].fieldVersions.text);
+  const retried = await request(`/api/decks/${deck.id}/undo/${undoB.operation.id}`, { idempotencyKey: 'chain_redo_b' });
+  assert.equal(retried.operation.id, redoB.operation.id); assert.equal(retried.duplicate, true);
+  await request(`/api/decks/${deck.id}/undo/${undoA.operation.id}`, { idempotencyKey: 'chain_redo_b' }, 409);
+});
+test('撤销创建后对象已删除，幂等重试仍返回同一次撤销', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id;
+  const created = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'addElement', slideId, element: makeElement({ id: `new_${deck.id}`, type: 'rect' }) }]));
+  const first = await request(`/api/decks/${deck.id}/undo/${created.operation.id}`, { idempotencyKey: 'retry_deleted' });
+  const second = await request(`/api/decks/${deck.id}/undo/${created.operation.id}`, { idempotencyKey: 'retry_deleted' });
+  assert.equal(second.duplicate, true); assert.equal(first.operation.id, second.operation.id);
+  assert.equal(second.deck.slides[0].elements.length, 1);
+});
+test('连续撤销保留未撤销的其他字段修改，但拒绝同字段的后续同值写入', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const a = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '第一步' }]));
+  const b = await request(`/api/decks/${deck.id}/operations`, batch(a.deck, [{ type: 'setText', slideId, objectId, text: '第二步' }]));
+  const undoB = await request(`/api/decks/${deck.id}/undo/${b.operation.id}`, { idempotencyKey: 'other_undo_b' });
+  const moved = await request(`/api/decks/${deck.id}/operations`, batch(undoB.deck, [{ type: 'setGeometry', slideId, objectId, geometry: { x: 640 } }]));
+  const undone = await request(`/api/decks/${deck.id}/undo/${a.operation.id}`, { idempotencyKey: 'other_undo_a' });
+  assert.equal(undone.deck.slides[0].elements[0].text, '保留的原始标题');
+  assert.equal(undone.deck.slides[0].elements[0].geometry.x, 640);
+  const d2 = await fixture(), sid = d2.slides[0].id, oid = d2.slides[0].elements[0].id;
+  const first = await request(`/api/decks/${d2.id}/operations`, batch(d2, [{ type: 'setText', slideId: sid, objectId: oid, text: '相同内容' }]));
+  const second = await request(`/api/decks/${d2.id}/operations`, batch(first.deck, [{ type: 'setText', slideId: sid, objectId: oid, text: '之后的内容' }]));
+  const back = await request(`/api/decks/${d2.id}/undo/${second.operation.id}`, { idempotencyKey: 'same_undo_second' });
+  await request(`/api/decks/${d2.id}/operations`, batch(back.deck, [{ type: 'setText', slideId: sid, objectId: oid, text: '相同内容' }]));
+  const conflict = await request(`/api/decks/${d2.id}/undo/${first.operation.id}`, { idempotencyKey: 'same_undo_first' }, 409);
+  assert.equal(conflict.code, 'UNDO_CONFLICT');
+});
+
+test('对象创建、组合、整组移动可连续撤销与重做，结构与 ID 保持一致', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id;
+  const objectId = `group_rect_${deck.id}`, groupId = `history_group_${deck.id}`;
+  const created = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'addElement', slideId, element: makeElement({ id: objectId, type: 'rect' }) }]));
+  const grouped = await request(`/api/decks/${deck.id}/operations`, batch(created.deck, [{ type: 'groupElements', slideId, groupId, name: '历史组合', objectIds: [titleId, objectId] }]));
+  const moved = await request(`/api/decks/${deck.id}/operations`, batch(grouped.deck, [titleId, objectId].map(id => ({ type: 'setGeometry', slideId, objectId: id, geometry: { x: 400 } }))));
+  const undoMove = await request(`/api/decks/${deck.id}/undo/${moved.operation.id}`, { idempotencyKey: 'structure_undo_move' });
+  const undoGroup = await request(`/api/decks/${deck.id}/undo/${grouped.operation.id}`, { idempotencyKey: 'structure_undo_group' });
+  const undoCreate = await request(`/api/decks/${deck.id}/undo/${created.operation.id}`, { idempotencyKey: 'structure_undo_create' });
+  assert.equal(undoCreate.deck.slides[0].elements.length, 1);
+  assert.equal(undoCreate.deck.slides[0].groups.length, 0);
+  await request(`/api/decks/${deck.id}/undo/${undoCreate.operation.id}`, { idempotencyKey: 'structure_redo_create' });
+  const redoGroup = await request(`/api/decks/${deck.id}/undo/${undoGroup.operation.id}`, { idempotencyKey: 'structure_redo_group' });
+  assert.equal(redoGroup.deck.slides[0].groups[0].id, groupId);
+  const redoMove = await request(`/api/decks/${deck.id}/undo/${undoMove.operation.id}`, { idempotencyKey: 'structure_redo_move' });
+  assert.ok(redoMove.deck.slides[0].elements.every((e: any) => e.geometry.x === 400));
+  assert.deepEqual(redoMove.deck.slides[0].groups[0].objectIds, [titleId, objectId]);
+});

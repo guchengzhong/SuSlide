@@ -1,6 +1,7 @@
 import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Square, Type } from 'lucide-react';
-import { selectionUnits, type Deck, type Element, type ObjectState, type Operation, type Slide } from '@mappt/document';
+import { layoutText, selectionUnits, type Deck, type Element, type ObjectState, type Operation, type Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
+import { measureText } from './text.ts';
 
 type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean;
   submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void;
@@ -10,6 +11,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
   const group = slide.groups?.find(g => g.objectIds.length === selectedIds.length && g.objectIds.every(id => selectedIds.includes(id)));
   const fieldReadOnly = readOnly || Boolean(element?.locked);
   const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
+  const textLayout = element?.type === 'text' ? layoutText(element, measureText) : undefined;
   function controls(ids: string[], name: string) {
     const members = slide.elements.filter(e => ids.includes(e.id));
     const locked = members.some(e => e.locked), hidden = members.every(e => e.hidden), controlsDisabled = readOnly;
@@ -61,8 +63,10 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
         <input aria-label="文字颜色" className="compact-color" type="color" value={element.style.color} disabled={fieldReadOnly} onChange={event => style({ color: event.target.value })} />
       </div>
       <label className="field-label">内容</label>
-      <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={fieldReadOnly}
+      <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={fieldReadOnly} readOnly={Boolean(element.paragraphs)}
         onCommit={(text, base) => submit([{ type: 'setText', slideId: slide.id, objectId: element.id, text }], base)} />
+      {element.paragraphs && <p className="rich-text-help">包含局部格式，请在画布中选中文字编辑。</p>}
+      {textLayout?.overflow && <div className="text-overflow-warning" role="status"><span>文字超出文本框，请调整大小、字号或行距。</span>{textLayout.height > element.geometry.height && textLayout.height <= 1440 && <button disabled={fieldReadOnly} onClick={() => submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { height: Math.max(4, Math.ceil(textLayout.height)) } }])}>适应文字高度</button>}</div>}
       <button className="text-action" disabled={fieldReadOnly} onClick={() => onEditText(element)}>在画布中编辑</button>
     </section>}
     {element && element.type !== 'text' && <section className="panel-section">

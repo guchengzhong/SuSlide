@@ -1,6 +1,10 @@
 import { z } from 'zod';
+import { richTextSchema, plainText, layoutText } from './text.ts';
+export { richTextSchema, paragraphSchema, runStyleSchema, plainText, paragraphsFromText, textParagraphs, hasRichFormatting, normalizeParagraphs, resolveRunStyle, listMarkers, paragraphIndent, layoutText,
+  type TextParagraph, type RunStyle, type ResolvedRunStyle, type TextFragment } from './text.ts';
 export { geometryBounds, selectionBounds, alignSelection, distributeSelection, snapTranslation, type Bounds, type Alignment, type SnapGuide } from './geometry.ts';
 export { expandSelection, selectionUnits, translateUnits } from './groups.ts';
+export { dependencyValue, operationAffectsDependency } from './history.ts';
 
 export const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -23,6 +27,7 @@ export const styleSchema = z.object({
   underline: z.boolean().optional(),
   lineHeight: z.number().min(0.8).max(3).optional(),
   align: z.enum(['left', 'center', 'right']),
+  valign: z.enum(['top', 'middle', 'bottom']).optional(),
   opacity: z.number().min(0).max(1),
 });
 export const elementInputSchema = z.object({
@@ -30,12 +35,14 @@ export const elementInputSchema = z.object({
   type: z.enum(['text', 'rect', 'ellipse', 'image']),
   name: z.string().min(1).max(100),
   text: z.string().max(10000),
+  paragraphs: richTextSchema.optional(),
   assetId: idSchema.optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
-}).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源');
+}).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源')
+  .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致');
 export type ElementInput = z.infer<typeof elementInputSchema>;
 export type Geometry = z.infer<typeof geometrySchema>;
 export type Style = z.infer<typeof styleSchema>;
@@ -79,6 +86,7 @@ export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidd
 export type ObjectState = z.infer<typeof objectStateSchema>;
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
+  z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
@@ -124,7 +132,8 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
   return {
     id: input.id, type: input.type,
     name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
-    text: input.text ?? '', assetId: input.assetId,
+    text: input.paragraphs ? plainText(input.paragraphs) : input.text ?? '', assetId: input.assetId,
+    ...(input.paragraphs ? { paragraphs: structuredClone(input.paragraphs) } : {}),
     ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
     geometry: input.geometry ?? { x: 120, y: 120, width: 400, height: 100, rotation: 0 },
     style: input.style ?? { ...defaultStyle },
@@ -182,6 +191,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     if ('slideId' in op && 'objectId' in op && deck.slides.find(s => s.id === op.slideId)?.groups?.some(g => g.objectIds.includes(op.objectId))) add(op.slideId, 'groups');
     switch (op.type) {
       case 'setText': add(op.objectId, 'text'); break;
+      case 'setRichText': add(op.objectId, 'text'); break;
       case 'setGeometry': add(op.objectId, 'geometry'); break;
       case 'setStyle': add(op.objectId, 'style'); break;
       case 'setObjectState': add(op.objectId, 'state'); break;
@@ -190,7 +200,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); op.groups?.forEach(g => created.add(g.id)); break;
       case 'deleteSlide': add(deck.id, 'slides'); add(op.slideId, 'all'); break;
       case 'reorderSlides': add(deck.id, 'slides'); break;
-      case 'reorderElements': add(op.slideId, 'elements'); break;
+      case 'reorderElements': add(op.slideId, 'elements'); if (deck.slides.find(s => s.id === op.slideId)?.groups?.length) add(op.slideId, 'groups'); break;
       case 'groupElements': add(op.slideId, 'groups'); add(op.slideId, 'elements'); created.add(op.groupId); break;
       case 'ungroupElements': add(op.slideId, 'groups'); add(op.groupId, 'all'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
@@ -359,9 +369,17 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         } else if (op.type === 'setText') {
           editable(element);
           if (element.type !== 'text') throw new DocumentError(422, 'NOT_TEXT', '该对象不是文本框');
-          inverse.unshift({ ...op, text: element.text });
+          if (element.paragraphs && !options.restore) throw new DocumentError(422, 'RICH_TEXT_REQUIRED', '该文本框含有段落格式，请使用 setRichText 保留局部样式');
+          inverse.unshift(element.paragraphs ? { type: 'setRichText', slideId: slide.id, objectId: element.id, paragraphs: structuredClone(element.paragraphs) } : { ...op, text: element.text });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}`, before: element.text, after: op.text });
-          element.text = op.text; element.fieldVersions.text++; element.version++;
+          element.text = op.text; delete element.paragraphs; element.fieldVersions.text++; element.version++;
+        } else if (op.type === 'setRichText') {
+          editable(element);
+          if (element.type !== 'text') throw new DocumentError(422, 'NOT_TEXT', '该对象不是文本框');
+          inverse.unshift(element.paragraphs ? { ...op, paragraphs: structuredClone(element.paragraphs) } : { type: 'setText', slideId: slide.id, objectId: element.id, text: element.text });
+          const text = plainText(op.paragraphs);
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}文字与段落格式`, before: element.text, after: text });
+          element.text = text; element.paragraphs = structuredClone(op.paragraphs); element.fieldVersions.text++; element.version++;
         } else if (op.type === 'setGeometry') {
           editable(element);
           inverse.unshift({ ...op, geometry: { ...element.geometry } });
@@ -372,7 +390,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           element.fieldVersions.geometry++; element.version++;
         } else if (op.type === 'setStyle') {
           editable(element);
-          const previous = { italic: false, underline: false, lineHeight: 1.2, ...element.style };
+          const previous = { italic: false, underline: false, lineHeight: 1.2, valign: 'top' as const, ...element.style };
           inverse.unshift({ ...op, style: previous });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).join('、') });
           element.style = styleSchema.parse({ ...previous, ...op.style }); element.fieldVersions.style++; element.version++;
@@ -390,6 +408,7 @@ export function layoutWarnings(deck: Deck) {
     if (element.hidden) return [];
     const g = element.geometry;
     const warnings: { slideId: string; objectId: string; message: string }[] = [];
+    if (element.type === 'text' && layoutText(element).overflow) warnings.push({ slideId: slide.id, objectId: element.id, message: '文字超出文本框，请增大文本框或调整字号与行距' });
     const angle = g.rotation * Math.PI / 180;
     const width = Math.abs(g.width * Math.cos(angle)) + Math.abs(g.height * Math.sin(angle));
     const height = Math.abs(g.width * Math.sin(angle)) + Math.abs(g.height * Math.cos(angle));

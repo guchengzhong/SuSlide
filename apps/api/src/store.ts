@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import {
-  applyBatch, batchSchema, dependenciesFor, DocumentError, layoutWarnings,
+  applyBatch, batchSchema, dependenciesFor, dependencyValue, fieldVersion, operationAffectsDependency, DocumentError, layoutWarnings,
   makeElement, newDeck,
   type Batch, type Deck, type Dependency, type Operation, type OperationDetail,
 } from '@mappt/document';
@@ -86,7 +86,7 @@ export async function createDeck(title: string, actor: Actor) {
   });
   return deck;
 }
-async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role) {
+async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string) {
   const requestHash = hash(batch);
   const { rows } = await db.query('SELECT request_hash,record FROM operations WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deck.id, actor.id, batch.idempotencyKey]);
   if (rows[0]) {
@@ -96,7 +96,9 @@ async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Acto
   await checkAssets(db, batch.ops);
   const result = applyBatch(deck, batch, { restore, actorRole: operationRole });
   const operation = { id: uid('operation'), actor, deckId: deck.id, revision: result.deck.revision,
-    ops: batch.ops, inverse: result.inverse, undoReadSet: result.undoReadSet, details: result.details, createdAt: new Date().toISOString() };
+    ops: batch.ops, inverse: result.inverse, undoReadSet: result.undoReadSet,
+    undoValues: result.undoReadSet.map(dependency => ({ targetId: dependency.targetId, field: dependency.field, value: dependencyValue(result.deck, dependency) })),
+    ...(undoOf ? { undoOf } : {}), details: result.details, createdAt: new Date().toISOString() };
   await db.query('UPDATE decks SET state=$2,updated_at=now() WHERE id=$1', [deck.id, result.deck]);
   await db.query('INSERT INTO operations(id,deck_id,actor_id,idempotency_key,request_hash,record) VALUES($1,$2,$3,$4,$5,$6)',
     [operation.id, deck.id, actor.id, batch.idempotencyKey, requestHash, operation]);
@@ -113,7 +115,36 @@ export async function undo(deckId: string, operationId: string, key: string, act
     const { rows } = await db.query('SELECT record FROM operations WHERE id=$1 AND deck_id=$2', [operationId, deckId]);
     if (!rows[0]) throw new DocumentError(404, 'OPERATION_NOT_FOUND', '修改记录不存在');
     const operation = rows[0].record;
-    return commitInTransaction(db, deck, { idempotencyKey: key, readSet: operation.undoReadSet, ops: operation.inverse }, actor, true);
+    const originalBatch = { idempotencyKey: key, readSet: operation.undoReadSet, ops: operation.inverse };
+    const { rows: duplicate } = await db.query('SELECT request_hash,record FROM operations WHERE deck_id=$1 AND actor_id=$2 AND idempotency_key=$3', [deckId, actor.id, key]);
+    if (duplicate[0]) {
+      if (duplicate[0].record.undoOf !== operationId && (duplicate[0].record.undoOf || duplicate[0].request_hash !== hash(originalBatch))) {
+        throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '同一个撤销编号用于不同操作');
+      }
+      return { deck, operation: duplicate[0].record, duplicate: true };
+    }
+    let readSet: Dependency[] = operation.undoReadSet;
+    const mismatches = readSet.filter(dependency => fieldVersion(deck, dependency.targetId, dependency.field) !== dependency.version);
+    if (mismatches.length && operation.undoValues) {
+      const { rows: later } = await db.query('SELECT record FROM operations WHERE deck_id=$1 AND (record->>\'revision\')::int>$2 ORDER BY (record->>\'revision\')::int', [deckId, operation.revision]);
+      const active = new Map<string, { id: string; undoOf?: string; ops: Operation[] }>();
+      const canceled: { ops: Operation[] }[] = [];
+      for (const { record } of later) {
+        const target = record.undoOf ? active.get(record.undoOf) : undefined;
+        if (target) { active.delete(target.id); canceled.push(target, record); }
+        else active.set(record.id, record);
+      }
+      for (const dependency of mismatches) {
+        const expected = operation.undoValues.find((value: Dependency) => value.targetId === dependency.targetId && value.field === dependency.field);
+        const affects = (record: { ops: Operation[] }) => record.ops.some(op => operationAffectsDependency(deck, op, dependency));
+        if (!expected || stable(expected.value) !== stable(dependencyValue(deck, dependency)) || !canceled.some(affects) || [...active.values()].some(affects)) {
+          throw new DocumentError(409, 'UNDO_CONFLICT', '后续修改尚未撤销，不能覆盖当前内容');
+        }
+      }
+      // Rebase only after both the content fingerprint and the canceled operation lineage agree.
+      readSet = readSet.map(dependency => ({ ...dependency, version: fieldVersion(deck, dependency.targetId, dependency.field) }));
+    }
+    return commitInTransaction(db, deck, { idempotencyKey: key, readSet, ops: operation.inverse }, actor, true, actor.role, operationId);
   });
 }
 export async function createProposal(deckId: string, title: string, input: Batch, actor: Actor) {

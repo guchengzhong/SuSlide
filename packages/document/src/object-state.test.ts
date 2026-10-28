@@ -14,6 +14,7 @@ test('锁定由服务端阻止内容、样式、几何、删除及整页删除�
   const base = apply(fixture(), [{ type: 'setObjectState', slideId: 'slide', objectId: 'text', state: { locked: true } }]).deck;
   const forbidden: Operation[] = [
     { type: 'setText', slideId: 'slide', objectId: 'text', text: '不得覆盖' },
+    { type: 'setRichText', slideId: 'slide', objectId: 'text', paragraphs: [{ runs: [{ text: '不得用富文本绕过锁定' }] }] },
     { type: 'setGeometry', slideId: 'slide', objectId: 'text', geometry: { x: 400 } },
     { type: 'setStyle', slideId: 'slide', objectId: 'text', style: { bold: true } },
     { type: 'deleteElement', slideId: 'slide', objectId: 'text' }, { type: 'deleteSlide', slideId: 'slide' },

@@ -16,7 +16,7 @@ export function CommitField({ value, deck, onCommit, multiline = false, label, .
   const original = useRef(String(value));
   useEffect(() => { if (!focused.current) setDraft(String(value)); }, [value]);
   const common = {
-    value: draft, 'aria-label': label, disabled: props.disabled, className: props.className ?? 'field-input',
+    value: draft, 'aria-label': label, disabled: props.disabled, readOnly: props.readOnly, className: props.className ?? 'field-input',
     onFocus: () => { focused.current = true; base.current = deck; original.current = String(value); },
     onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.target.value),
     onBlur: () => { focused.current = false; if (draft !== original.current) onCommit(draft, base.current); },

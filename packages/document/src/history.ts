@@ -1,0 +1,65 @@
+import type { Deck, Dependency, Element, Operation, Slide } from './index.ts';
+
+function elementValue(element: Element) {
+  const { version, fieldVersions, ...value } = element;
+  return { ...value, locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null,
+    style: { italic: false, underline: false, lineHeight: 1.2, valign: 'top', ...element.style } };
+}
+const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
+const groupsValue = (slide: Slide) => (slide.groups ?? []).map(groupValue).sort((a, b) => a.id.localeCompare(b.id));
+function slideValue(slide: Slide) {
+  return { id: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(elementValue), groups: groupsValue(slide) };
+}
+
+/** Content fingerprints exclude monotonically increasing revision counters. */
+export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'targetId' | 'field'>): unknown {
+  const { targetId, field } = dependency;
+  if (targetId === deck.id) {
+    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue) };
+    if (field === 'title') return deck.title;
+    if (field === 'slides') return deck.slides.map(slide => slide.id);
+  }
+  for (const slide of deck.slides) {
+    if (slide.id === targetId) {
+      if (field === 'all') return slideValue(slide);
+      if (field === 'name' || field === 'background') return slide[field];
+      if (field === 'elements') return slide.elements.map(e => e.id);
+      if (field === 'groups') return groupsValue(slide);
+    }
+    const group = slide.groups?.find(g => g.id === targetId);
+    if (group && field === 'all') return groupValue(group);
+    const element = slide.elements.find(e => e.id === targetId);
+    if (!element) continue;
+    if (field === 'all') return elementValue(element);
+    if (field === 'text') return { text: element.text, paragraphs: element.paragraphs ?? null };
+    if (field === 'style') return elementValue(element).style;
+    if (field === 'geometry') return element.geometry;
+    if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
+  }
+  return undefined;
+}
+
+export function operationAffectsDependency(deck: Deck, op: Operation, dependency: Dependency): boolean {
+  const { targetId, field } = dependency;
+  const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId) || s.groups?.some(g => g.id === targetId));
+  if (field === 'all' && targetId === deck.id) return true;
+  if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
+  if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
+  if (field === 'title') return targetId === deck.id && op.type === 'renameDeck';
+  if (field === 'all') {
+    if ('slideId' in op && op.slideId === targetId) return true;
+    if ('objectId' in op && op.objectId === targetId) return true;
+    if ('groupId' in op && op.groupId === targetId) return true;
+    return op.type === 'addElement' && op.element.id === targetId;
+  }
+  if (!('slideId' in op)) return false;
+  if (field === 'elements') return op.slideId === targetId && ['addElement', 'deleteElement', 'reorderElements', 'groupElements'].includes(op.type);
+  if (field === 'groups') return op.slideId === targetId && ['groupElements', 'ungroupElements'].includes(op.type);
+  if (field === 'name') return op.slideId === targetId && op.type === 'renameSlide';
+  if (field === 'background') return op.slideId === targetId && op.type === 'setBackground';
+  if (op.type === 'addElement' && op.element.id === targetId) return true;
+  if (!('objectId' in op) || op.objectId !== targetId) return false;
+  if (op.type === 'deleteElement') return true;
+  return field === 'text' ? op.type === 'setText' || op.type === 'setRichText'
+    : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'state' && op.type === 'setObjectState';
+}

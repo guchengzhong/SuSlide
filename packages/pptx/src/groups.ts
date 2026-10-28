@@ -1,8 +1,22 @@
 import JSZip from 'jszip';
-import { selectionBounds, type Deck, type Element, type Slide } from '@mappt/document';
+import { paragraphIndent, selectionBounds, type Deck, type Element, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
+
+function paragraphMetadata(xml: string, element?: Element): string {
+  if (!element?.paragraphs) return xml;
+  let index = 0;
+  const result = xml.replace(/<a:p>[\s\S]*?<\/a:p>/g, paragraphXml => {
+    const paragraph = element.paragraphs![index++];
+    if (!paragraph) throw new Error(`Unexpected generated paragraph count for ${element.id}`);
+    const margin = Math.round(paragraphIndent(paragraph) * 12700);
+    const hanging = paragraph.list ? -Math.round(18 * 12700) : 0;
+    return paragraphXml.replace(/<a:pPr\b[^>]*>/, tag => tag.replace(/\s(?:marL|indent|lvl)="[^"]*"/g, '').replace(/>$/, ` marL="${margin}" indent="${hanging}" lvl="${paragraph.level ?? 0}">`));
+  });
+  if (index !== element.paragraphs.length) throw new Error(`Missing generated paragraphs for ${element.id}`);
+  return result;
+}
 
 function objectState(xml: string, element?: Element): string {
   if (element?.hidden) xml = xml.replace(/<p:cNvPr\b[^>]*>/, tag => tag.replace(/\/?\>$/, ending => ` hidden="1"${ending}`));
@@ -26,7 +40,8 @@ function finalizeSlide(xml: string, slide: Slide): string {
   const objectPattern = /<p:(sp|pic)\b[\s\S]*?<\/p:\1>/g;
   const nodes = [...xml.matchAll(objectPattern)].map(match => {
     const id = /<p:cNvPr\b[^>]*\bname="([^"]*)"/.exec(match[0])?.[1];
-    return { xml: objectState(match[0], slide.elements.find(e => e.id === id)), id };
+    const element = slide.elements.find(e => e.id === id);
+    return { xml: paragraphMetadata(objectState(match[0], element), element), id };
   });
   let nextId = Math.max(0, ...[...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)].map(match => Number(match[1]))) + 1;
   const replacements = new Map(nodes.filter(node => node.id).map(node => [node.id!, node.xml]));
@@ -52,7 +67,7 @@ function finalizeSlide(xml: string, slide: Slide): string {
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden));
+  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs));
   if (!deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {

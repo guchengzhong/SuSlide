@@ -104,3 +104,5 @@
 
 .ribbon-font-row .icon-button.active { color: #a74427; background: #f9e2d5; }
 .ribbon-alignment-target { height: 25px; min-width: 140px; padding: 2px 5px; border: 1px solid #c6c6c6; border-radius: 1px; background: white; color: #444; font-size: 11px; }
+.ribbon-vertical-align { display: flex; flex-direction: column; gap: 7px; padding-left: 5px; color: #777; font-size: 11px; }
+.ribbon-vertical-align select { height: 25px; width: 85px; border: 1px solid #c6c6c6; border-radius: 1px; color: #444; background: white; font-size: 11px; }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
-import { Stage, Layer, Rect, Ellipse, Text, Line, Image as KonvaImage, Transformer } from 'react-konva';
-import { expandSelection, geometryBounds, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Image as KonvaImage, Transformer } from 'react-konva';
+import { expandSelection, geometryBounds, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
+import { measureText, textFont } from './text.ts';
 
 const cache = new Map<string, Promise<HTMLImageElement>>();
 function UploadedImage({ assetId, ...props }: any) {
@@ -44,6 +45,13 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
   const selectionKey = selectedIds.join(',');
   const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
   const lockedGroup = (id: string) => slide.groups?.some(g => g.objectIds.includes(id) && slide.elements.some(e => g.objectIds.includes(e.id) && e.locked));
+  useEffect(() => {
+    let stopped = false;
+    const draw = () => { if (!stopped) stage.current?.draw(); };
+    void document.fonts.ready.then(draw);
+    document.fonts.addEventListener('loadingdone', draw);
+    return () => { stopped = true; document.fonts.removeEventListener('loadingdone', draw); };
+  }, []);
   useEffect(() => {
     if (gesture.current) return;
     // Reset imperative drag positions as well when a rejected edit reloads the same coordinates.
@@ -182,8 +190,21 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
           onDragEnd: finishGesture,
         };
         const ref = (node: Konva.Node | null) => { if (node) nodes.current.set(element.id, node); else nodes.current.delete(element.id); };
+        if (element.type === 'text' && element.paragraphs) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
+          sceneFunc={context => {
+            context.save(); context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();
+            for (const fragment of layoutText(element, measureText).fragments) {
+              context.setAttr('font', textFont(fragment.style)); context.setAttr('fillStyle', fragment.style.color); context.setAttr('textBaseline', 'alphabetic');
+              context.fillText(fragment.text, fragment.x, fragment.y);
+              if (fragment.style.underline) {
+                context.setAttr('strokeStyle', fragment.style.color); context.setAttr('lineWidth', Math.max(1, fragment.style.fontSizePt / 14));
+                context.beginPath(); context.moveTo(fragment.x, fragment.y + 2); context.lineTo(fragment.x + fragment.width, fragment.y + 2); context.stroke();
+              }
+            }
+            context.restore();
+          }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
         if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={element.text}
-          fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={s.color} align={s.align} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
+          fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
         if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} {...props} ref={ref} />;
         if (element.type === 'ellipse') return <Ellipse key={element.id} ref={ref} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
           offsetX={0} offsetY={0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;

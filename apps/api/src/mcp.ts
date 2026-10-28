@@ -50,7 +50,7 @@ export function createMcpServer() {
         groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
-  register('object_get', '读取对象或组合。组合返回成员、边界和全部几何依赖；移动组合需对成员提交 setGeometry。groupElements/ungroupElements 需页面 groups 依赖；组合还需 elements 依赖，解组需组合 all 依赖。', {
+  register('object_get', '读取对象或组合。文本含 paragraphs 时使用 setRichText 保留非目标格式，依赖仍为 text；setText 仅用于纯文本。组合返回成员及几何依赖；移动需对成员提交 setGeometry。groupElements 还需页面 groups/elements；解组需 groups 和组合 all 依赖。', {
     deckId: idSchema, slideId: idSchema, objectId: idSchema,
   }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId);

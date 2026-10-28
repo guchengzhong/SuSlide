@@ -1,6 +1,6 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
-import type { Deck, Slide } from '@mappt/document';
+import { layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -24,11 +24,21 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
     const g = element.geometry, s = element.style;
     const transform = `translate(${g.x} ${g.y}) rotate(${g.rotation} ${g.width / 2} ${g.height / 2})`;
     let content = '';
-    if (element.type === 'text') {
+    if (element.type === 'text' && element.paragraphs) {
+      const text = layoutText(element).fragments.map(fragment => {
+        const style = fragment.style;
+        const family = style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : style.fontFamily;
+        return `<text x="${fragment.x}" y="${fragment.y}" fill="${style.color}" font-family="${escape(family)}, sans-serif" font-size="${style.fontSizePt * 96 / 72}" font-weight="${style.bold ? 700 : 400}" font-style="${style.italic ? 'italic' : 'normal'}" text-decoration="${style.underline ? 'underline' : 'none'}">${escape(fragment.text)}</text>`;
+      }).join('');
+      content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><g clip-path="url(#clip-${element.id})">${text}</g>`;
+    } else if (element.type === 'text') {
       const fontSize = s.fontSizePt * 96 / 72;
       const anchor = s.align === 'center' ? 'middle' : s.align === 'right' ? 'end' : 'start';
       const x = s.align === 'center' ? g.width / 2 : s.align === 'right' ? g.width : 0;
-      const text = lines(element.text, g.width, fontSize).map((line, i) => `<tspan x="${x}" y="${fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
+      const wrapped = lines(element.text, g.width, fontSize);
+      const height = wrapped.length * fontSize * (s.lineHeight ?? 1.2);
+      const offset = s.valign === 'middle' ? Math.max(0, (g.height - height) / 2) : s.valign === 'bottom' ? Math.max(0, g.height - height) : 0;
+      const text = wrapped.map((line, i) => `<tspan x="${x}" y="${offset + fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
       const family = s.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : s.fontFamily;
       content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
     } else if (element.type === 'image') {

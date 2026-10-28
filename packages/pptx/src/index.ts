@@ -1,8 +1,21 @@
 import pptxgen from 'pptxgenjs';
-import type { Deck } from '@mappt/document';
+import { listMarkers, resolveRunStyle, type Deck, type Element } from '@mappt/document';
 import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
+function richRuns(element: Element): pptxgen.TextProps[] {
+  const paragraphs = element.paragraphs!, markers = listMarkers(paragraphs);
+  return paragraphs.flatMap((paragraph, index) => paragraph.runs.map((run, runIndex) => {
+    const style = resolveRunStyle(element, run.style);
+    const bullet = paragraph.list === 'number' ? { type: 'number' as const, indent: 18, numberStartAt: Number.parseInt(markers[index]) }
+      : paragraph.list === 'bullet' ? { indent: 18, characterCode: ['2022', '25E6', '25AA', '2022', '25E6'][paragraph.level ?? 0] } : false;
+    return { text: run.text, options: { fontFace: style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : style.fontFamily,
+      fontSize: style.fontSizePt, bold: style.bold, italic: style.italic, underline: style.underline ? { style: 'sng' as const } : undefined,
+      color: style.color.slice(1), align: paragraph.align ?? element.style.align, bullet, indentLevel: paragraph.level ?? 0,
+      lineSpacingMultiple: paragraph.lineHeight ?? element.style.lineHeight ?? 1.2, paraSpaceAfter: paragraph.spaceAfterPt ?? 0,
+      breakLine: runIndex === paragraph.runs.length - 1 && index < paragraphs.length - 1 } };
+  }));
+}
 export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
   const pptx = new pptxgen();
   pptx.defineLayout({ name: 'MAPPT', width: 1280 / 96, height: 720 / 96 });
@@ -20,9 +33,9 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
       const position = { x: g.x / 96, y: g.y / 96, w: g.width / 96, h: g.height / 96,
         rotate: ((g.rotation % 360) + 360) % 360, objectName: element.id };
       if (element.type === 'text') {
-        slide.addText(element.text, { ...position, fontFace: style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : style.fontFamily, fontSize: style.fontSizePt,
+        slide.addText(element.paragraphs ? richRuns(element) : element.text, { ...position, fontFace: style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : style.fontFamily, fontSize: style.fontSizePt,
           bold: style.bold, italic: Boolean(style.italic), underline: style.underline ? { style: 'sng' } : undefined,
-          lineSpacingMultiple: style.lineHeight ?? 1.2, color: style.color.slice(1), align: style.align, valign: 'top',
+          lineSpacingMultiple: style.lineHeight ?? 1.2, color: style.color.slice(1), align: style.align, valign: style.valign ?? 'top',
           margin: 0, breakLine: false, paraSpaceAfter: 0, transparency: (1 - style.opacity) * 100, lang: 'zh-CN' });
       } else if (element.type === 'image') {
         const asset = assets.get(element.assetId!);

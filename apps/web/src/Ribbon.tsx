@@ -3,7 +3,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowDownToLine, ArrowLeftToLine,
   ArrowRightToLine, ArrowUp, ArrowUpToLine, ArrowLeftRight, ArrowUpDown, Bold, BringToFront, Check,
   ChevronDown, Circle, ClipboardPaste, Copy, Download, FilePlus2, FileText,
-  FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, Layers, Magnet, Maximize2, Minus, MousePointer2,
+  FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, type LucideIcon,
@@ -20,6 +20,7 @@ export type RibbonAction =
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
   | 'distributeHorizontal' | 'distributeVertical'
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
+  | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
@@ -128,17 +129,17 @@ export function Ribbon(p: Props) {
       <Button icon={TextCursorInput} disabled={textDisabled} onClick={action('openProperties')}>文字属性</Button>
     </div>
   </div>;
-  const alignControls = <div className="ribbon-stack">
+  const alignControls = <><div className="ribbon-stack">
     <div className="ribbon-font-row">{(['left', 'center', 'right'] as const).map((align, i) => {
       const Icon = [AlignLeft, AlignCenter, AlignRight][i];
       return <IconButton key={align} label={['文字左对齐', '文字居中', '文字右对齐'][i]} active={style?.align === align} disabled={textDisabled} onClick={() => p.onStyle({ align })}><Icon size={16} /></IconButton>;
     })}</div>
     <label className="ribbon-spacing"><span>行距</span><select aria-label="功能区行距" disabled={textDisabled} value={style?.lineHeight ?? 1.2} onChange={event => p.onStyle({ lineHeight: Number(event.target.value) })}>{[...new Set([1, 1.2, 1.5, 2, style?.lineHeight ?? 1.2])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value} 倍</option>)}</select></label>
-  </div>;
+  </div><div className="ribbon-stack"><div className="ribbon-font-row"><IconButton label="项目符号" disabled={textDisabled} onClick={action('listBullet')}><List size={17} /></IconButton><IconButton label="编号列表" disabled={textDisabled} onClick={action('listNumber')}><ListOrdered size={17} /></IconButton></div><div className="ribbon-font-row"><IconButton label="减少缩进" disabled={textDisabled} onClick={action('outdentText')}><IndentDecrease size={17} /></IconButton><IconButton label="增加缩进" disabled={textDisabled} onClick={action('indentText')}><IndentIncrease size={17} /></IconButton></div></div><label className="ribbon-vertical-align">垂直对齐<select aria-label="文字垂直对齐" disabled={textDisabled} value={style?.valign ?? 'top'} onChange={event => p.onStyle({ valign: event.target.value as Style['valign'] })}><option value="top">顶端对齐</option><option value="middle">垂直居中</option><option value="bottom">底端对齐</option></select></label></>;
   const shapeControls = <div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} aria-haspopup="menu" aria-expanded={menu?.id === 'shapes'} onClick={event => toggleMenu('shapes', event)}>形状 <ChevronDown size={11} /></Button>
     <div className="ribbon-font-row"><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状填充"><span style={{ background: style?.fill ?? '#E7EEFF' }} /><input type="color" aria-label="功能区形状填充" disabled={shapeDisabled} value={style?.fill ?? '#E7EEFF'} onChange={event => p.onStyle({ fill: event.target.value })} /></label><span className="ribbon-small-label">填充</span><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状描边"><span style={{ border: `2px solid ${style?.stroke ?? '#536FE7'}`, background: '#FFFFFF' }} /><input type="color" aria-label="功能区形状描边" disabled={shapeDisabled} value={style?.stroke ?? '#536FE7'} onChange={event => p.onStyle({ stroke: event.target.value, strokeWidth: Math.max(1, style?.strokeWidth ?? 0) })} /></label><span className="ribbon-small-label">描边</span></div>
   </div>;
-  return <div className="office-ribbon" ref={root}>
+  return <div className="office-ribbon" ref={root} onPointerDown={event => { if (p.editingText && (event.target as HTMLElement).closest('button')) event.preventDefault(); }}>
     <nav className="ribbon-navigation" aria-label="演示文稿菜单">
       <button className={`ribbon-file-tab ${menu?.id === 'file' ? 'selected' : ''}`} aria-haspopup="menu" aria-expanded={menu?.id === 'file'} onClick={event => toggleMenu('file', event)}>文件</button>
       <div className="ribbon-tablist" role="tablist" aria-label="功能区选项卡" onKeyDown={event => {

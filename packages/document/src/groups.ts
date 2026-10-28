@@ -20,7 +20,7 @@ export function selectionUnits(slide: Slide, ids: string[]) {
     if (group) {
       if (emitted.has(group.id)) continue;
       const bounds = selectionBounds(slide.elements.filter(e => group.objectIds.includes(e.id)))!;
-      result.push({ id: group.id, name: group.name, objectIds: [...group.objectIds], geometry: { ...bounds, rotation: 0 } });
+      result.push({ id: group.id, name: group.name, objectIds: slide.elements.filter(e => group.objectIds.includes(e.id)).map(e => e.id), geometry: { ...bounds, rotation: 0 } });
       emitted.add(group.id);
     } else result.push({ id: element.id, name: element.name, objectIds: [element.id], geometry: { ...element.geometry } });
   }

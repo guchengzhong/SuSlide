@@ -20,7 +20,9 @@ try {
   const object = await tool('object_get', { deckId, slideId: target.slideId, objectId: target.objectId });
   const proposal = await tool('proposal_create', {
     deckId, title: '更新标题，保留其他页面与对象', idempotencyKey: `probe_${crypto.randomUUID()}`,
-    readSet: [object.textDependency, ...(object.groupId ? [object.groupsDependency] : [])], ops: [{ type: 'setText', slideId: target.slideId, objectId: target.objectId, text: newText }],
+    readSet: [object.textDependency, ...(object.groupId ? [object.groupsDependency] : [])], ops: [object.object.paragraphs
+      ? { type: 'setRichText', slideId: target.slideId, objectId: target.objectId, paragraphs: [{ ...object.object.paragraphs[0], runs: [{ text: newText, style: object.object.paragraphs[0].runs[0]?.style }] }] }
+      : { type: 'setText', slideId: target.slideId, objectId: target.objectId, text: newText }],
   });
   console.log(JSON.stringify(proposal));
 } finally { await client.close(); }

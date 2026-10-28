@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { alignSelection, distributeSelection, expandSelection, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ObjectState, type Operation, type OperationDetail } from '@mappt/document';
+import { alignSelection, distributeSelection, expandSelection, hasRichFormatting, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
+import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
 import { Ribbon, type RibbonAction, type SlideLayout, type ViewOptions, type PagePalette } from './Ribbon.tsx';
@@ -11,7 +12,7 @@ import { CommitField, IconButton } from './ui.tsx';
 import { api, editorToken } from './api.ts';
 import { uid, useWorkspace } from './useWorkspace.ts';
 
-type TextEdit = { element: Element; slideId: string; value: string; base: Deck };
+type TextEdit = { element: Element; slideId: string; base: Deck };
 type Clipboard = { elements: ElementInput[]; groups: GroupInput[] };
 export function App() {
   const workspace = useWorkspace();
@@ -25,6 +26,7 @@ export function App() {
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const [processing, setProcessing] = useState<string | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
+  const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
   const [fitWidth, setFitWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true });
@@ -40,6 +42,9 @@ export function App() {
   const moveQueue = useRef(Promise.resolve());
   const moveEpoch = useRef(0);
   const editEnding = useRef(false);
+  const textEditor = useRef<TextEditorHandle>(null);
+  const textCommit = useRef<Promise<boolean> | null>(null);
+  const actionRef = useRef<(action: RibbonAction, layout?: SlideLayout) => void>(() => {});
   const latestFollowed = useRef<string | null>(null);
   const busy = useRef(false);
   const proposal = proposals.find(p => p.id === previewId);
@@ -57,7 +62,7 @@ export function App() {
   const currentPending = pending.filter(item => item.deckId === deck?.id);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
   const targetDetail = proposal?.details.find(d => d.objectId === selectedId || d.objectIds?.some(id => selectedIds.includes(id))) ?? proposal?.details.find(d => d.objectId);
-  const agentTargets = targetDetail?.objectIds ?? (targetDetail?.objectId && slide ? expandSelection(slide, [targetDetail.objectId]) : []);
+  const agentTargets = targetDetail?.objectIds ?? slide?.groups?.find(g => g.id === targetDetail?.objectId)?.objectIds ?? (targetDetail?.objectId ? [targetDetail.objectId] : []);
   const canvasWidth = zoom === 'fit' ? fitWidth : Math.round(1280 * zoom / 100);
   const openPanel = (panel: 'properties' | 'agent') => { setTab(panel); setView(current => ({ ...current, inspector: true })); };
   function setSelectedId(id: string | null) { setSelectedIds(id ? [id] : []); }
@@ -90,7 +95,7 @@ export function App() {
     setSlideId(target?.slideId ?? value.details.find(d => d.slideId)?.slideId ?? value.draft.slides[0]?.id ?? null);
     const detail = target ?? value.details.find(d => d.objectId);
     const targetSlide = value.draft.slides.find(s => s.id === (detail?.slideId ?? value.draft.slides[0]?.id));
-    setSelectedIds(detail?.objectIds ?? (targetSlide && detail?.objectId ? expandSelection(targetSlide, [detail.objectId]) : []));
+    setSelectedIds(detail?.objectIds ?? targetSlide?.groups?.find(g => g.id === detail?.objectId)?.objectIds ?? (detail?.objectId ? [detail.objectId] : []));
   }
   useEffect(() => {
     if (!follow || !proposals[0] || proposals[0].status !== 'pending' || latestFollowed.current === proposals[0].id) return;
@@ -106,14 +111,24 @@ export function App() {
   function editText(value: Element) {
     if (!deck || readOnly || !slide || value.locked) return;
     setFollow(false); setSelectedId(value.id); editEnding.current = false;
-    setTextEdit({ element: structuredClone(value), slideId: slide.id, value: value.text, base: structuredClone(deck) });
+    setTextSelectionStyle({});
+    setTextEdit({ element: structuredClone(value), slideId: slide.id, base: structuredClone(deck) });
   }
-  function finishText(save: boolean) {
-    if (!textEdit || editEnding.current) return;
+  function finishText(save: boolean): Promise<boolean> {
+    if (editEnding.current) return textCommit.current ?? Promise.resolve(true);
+    if (!textEdit) return textCommit.current ?? Promise.resolve(true);
     editEnding.current = true;
     const current = textEdit;
-    setTextEdit(null);
-    if (save && current.value !== current.element.text) void edit([{ type: 'setText', slideId: current.slideId, objectId: current.element.id, text: current.value }], current.base);
+    const changed = textEditor.current?.changed(), paragraphs = textEditor.current?.paragraphs();
+    setTextEdit(null); setTextSelectionStyle({});
+    if (!save || !changed || !paragraphs) return Promise.resolve(true);
+    const operation: Operation = current.element.paragraphs || hasRichFormatting(paragraphs)
+      ? { type: 'setRichText', slideId: current.slideId, objectId: current.element.id, paragraphs }
+      : { type: 'setText', slideId: current.slideId, objectId: current.element.id, text: plainText(paragraphs) };
+    const commit = edit([operation], current.base).then(id => Boolean(id));
+    textCommit.current = commit;
+    void commit.finally(() => { if (textCommit.current === commit) textCommit.current = null; });
+    return commit;
   }
   async function addElement(type: ElementInput['type']) {
     if (!slide || !deck || readOnly) return;
@@ -157,6 +172,7 @@ export function App() {
     if (selection.length && await edit([...groups.map(group => ({ type: 'ungroupElements' as const, slideId: slide.id, groupId: group.id })), ...selection.map(item => ({ type: 'deleteElement' as const, slideId: slide.id, objectId: item.id }))])) setSelectedId(null);
   }
   async function undo(redo = false) {
+    if (textEdit && textEditor.current) { textEditor.current.history(redo); return; }
     if (busy.current || readOnly) return;
     const stack = redo ? redoStack : undoStack;
     const target = stack.at(-1);
@@ -219,7 +235,37 @@ export function App() {
     void edit([{ type: 'reorderSlides', slideIds: ids }]);
   }
   function changeStyle(style: Partial<Element['style']>, base = deckRef.current ?? undefined) {
-    if (slide && element && !element.locked) void edit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style }], base);
+    if (textEdit && textEditor.current && style.valign === undefined) { textEditor.current.style(style); return; }
+    if (!slide || !element || element.locked) return;
+    const ops: Operation[] = [{ type: 'setStyle', slideId: slide.id, objectId: element.id, style }];
+    if (style.valign && textEdit) setTextEdit(current => current ? { ...current, element: { ...current.element, style: { ...current.element.style, valign: style.valign } } } : null);
+    if (element.paragraphs && Object.keys(style).some(key => ['fontFamily', 'fontSizePt', 'bold', 'italic', 'underline', 'color', 'align', 'lineHeight'].includes(key))) {
+      const paragraphs = structuredClone(element.paragraphs);
+      for (const paragraph of paragraphs) {
+        if (style.align !== undefined) delete paragraph.align;
+        if (style.lineHeight !== undefined) delete paragraph.lineHeight;
+        for (const run of paragraph.runs) if (run.style) {
+          for (const key of Object.keys(style)) delete run.style[key as keyof RunStyle];
+          if (!Object.keys(run.style).length) delete run.style;
+        }
+      }
+      ops.push({ type: 'setRichText', slideId: slide.id, objectId: element.id, paragraphs });
+    }
+    void edit(ops, base);
+  }
+  function paragraphCommand(command: ParagraphCommand) {
+    if (textEdit && textEditor.current) { textEditor.current.paragraph(command); return; }
+    if (!slide || !element || element.type !== 'text' || readOnly || element.locked) return;
+    const paragraphs = structuredClone(textParagraphs(element));
+    const removeList = (command === 'bullet' || command === 'number') && paragraphs.every(p => p.list === command);
+    for (const paragraph of paragraphs) {
+      if (command === 'bullet' || command === 'number') {
+        if (removeList) { delete paragraph.list; delete paragraph.level; }
+        else { paragraph.list = command; paragraph.level ??= 0; }
+      } else if (paragraph.list) paragraph.level = Math.max(0, Math.min(4, (paragraph.level ?? 0) + (command === 'indent' ? 1 : -1)));
+      else paragraph.indentPt = Math.max(0, Math.min(144, (paragraph.indentPt ?? 0) + (command === 'indent' ? 18 : -18)));
+    }
+    void edit([{ type: 'setRichText', slideId: slide.id, objectId: element.id, paragraphs }]);
   }
   function changeGeometry(geometry: Partial<Geometry>, base = deck ?? undefined) {
     if (slide && element && !element.locked) void edit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry }], base);
@@ -308,7 +354,13 @@ export function App() {
       await edit(items.map(item => ({ type: 'setGeometry', slideId: targetSlide, objectId: item.id, geometry: { x: item.geometry.x + dx, y: item.geometry.y + dy } })), base);
     });
   }
-  function perform(action: RibbonAction) {
+  function perform(action: RibbonAction, layout: SlideLayout = 'blank') {
+    if (action === 'listBullet' || action === 'listNumber' || action === 'indentText' || action === 'outdentText') {
+      paragraphCommand(({ listBullet: 'bullet', listNumber: 'number', indentText: 'indent', outdentText: 'outdent' } as const)[action]); return;
+    }
+    if ((textEdit || textCommit.current) && !['save', 'undo', 'redo', 'openProperties'].includes(action)) {
+      void (textCommit.current ?? finishText(true)).then(saved => { if (saved) requestAnimationFrame(() => actionRef.current(action, layout)); }); return;
+    }
     if (action === 'newDeck') { void workspace.create(); return; }
     if (action === 'openDecks') { setMenuOpen(true); return; }
     if (action === 'renameDeck') { const input = document.querySelector<HTMLInputElement>('.title-input'); input?.focus(); input?.select(); return; }
@@ -330,7 +382,7 @@ export function App() {
     if (action === 'toggleVisibility') { if (!selectionLocked) changeObjectState(selection.map(item => item.id), { hidden: !selectionHidden }); return; }
     if (action === 'selectAll') { if (slide) selectObjects(slide.elements.map(item => item.id)); return; }
     if (action === 'deleteObject') { void deleteSelection(); return; }
-    if (action === 'addSlide' || action === 'duplicateSlide') { void addSlide(action === 'duplicateSlide'); return; }
+    if (action === 'addSlide' || action === 'duplicateSlide') { void addSlide(action === 'duplicateSlide', layout); return; }
     if (action === 'deleteSlide') { if (slide && !readOnly && !slide.elements.some(e => e.locked)) void edit([{ type: 'deleteSlide', slideId: slide.id }], deck ?? undefined); return; }
     if (action === 'addText' || action === 'addRect' || action === 'addEllipse') { void addElement(action === 'addText' ? 'text' : action === 'addRect' ? 'rect' : 'ellipse'); return; }
     if (action === 'addImage') { imageInput.current?.click(); return; }
@@ -344,6 +396,7 @@ export function App() {
     if (action === 'reviewProposal') { const next = proposals.find(item => item.status === 'pending') ?? proposals[0]; if (next) showProposal(next); else openPanel('agent'); return; }
     if (action === 'returnFormal') { setPreviewId(null); setFollow(false); setSelectedId(null); }
   }
+  actionRef.current = perform;
   useEffect(() => {
     if (!menuOpen) return;
     const outside = (event: PointerEvent) => { if (!(event.target as HTMLElement).closest('.workspace-menu,.brand')) setMenuOpen(false); };
@@ -362,6 +415,7 @@ export function App() {
         return;
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); perform('save'); return; }
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && textEdit) { event.preventDefault(); void finishText(true); return; }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
       if (target.closest('[role="menu"]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); perform('selectAll'); return; }
@@ -387,21 +441,21 @@ export function App() {
     <header className="app-header">
       <button className="brand" aria-label="Mappt 工作区" onClick={() => setMenuOpen(!menuOpen)}><span className="brand-mark"><Layers size={20} strokeWidth={2.2} /></span><strong>mappt</strong><ChevronDown size={13} /></button>
       <div className="header-divider" />
-      <div className="quick-access"><IconButton label="保存文稿" disabled={loading} onClick={() => perform('save')}><CloudCheck size={15} /></IconButton><IconButton label="撤销" disabled={!undoStack.length || readOnly || Boolean(processing)} onClick={() => { void undo(); }}><Undo2 size={15} /></IconButton><IconButton label="重做" disabled={!redoStack.length || readOnly || Boolean(processing)} onClick={() => { void undo(true); }}><Redo2 size={15} /></IconButton></div>
+      <div className="quick-access"><IconButton label="保存文稿" disabled={loading} onClick={() => perform('save')}><CloudCheck size={15} /></IconButton><IconButton label="撤销" disabled={(!textEdit && !undoStack.length) || readOnly || Boolean(processing)} onClick={() => { void undo(); }}><Undo2 size={15} /></IconButton><IconButton label="重做" disabled={(!textEdit && !redoStack.length) || readOnly || Boolean(processing)} onClick={() => { void undo(true); }}><Redo2 size={15} /></IconButton></div>
       <div className="header-divider" />
       <div className="document-title" onFocusCapture={() => setFollow(false)}><FileText size={16} />{deck ? <CommitField label="文稿名称" className="title-input" value={deck.title} deck={deck} disabled={readOnly} onCommit={(title, base) => { void edit([{ type: 'renameDeck', title }], base); }} /> : <span>正在打开文稿…</span>}</div>
       <button className={`save-state ${currentPending.length ? 'unsaved' : ''}`} onClick={() => setPendingOpen(!pendingOpen)}><CloudCheck size={15} /><span>{currentPending.some(p => p.status === 'conflict') ? '有修改待处理' : currentPending.some(p => p.status === 'sending') ? '保存中…' : currentPending.length ? '待重新保存' : '已保存'}</span></button>
       <div className="header-spacer" />
       <button className={`agent-toggle ${tab === 'agent' ? 'active' : ''}`} onClick={() => openPanel('agent')}><Sparkles size={15} /><span>Agent 工作区</span>{pendingCount > 0 && <b>{pendingCount}</b>}</button>
-      <button className="header-button" disabled={!deck || loading} onClick={() => setPresenting(true)}><Presentation size={15} /> 演示</button>
-      <button className="primary-button" disabled={!deck || loading || processing === 'export' || Boolean(proposal)} onClick={() => { void download(); }}>{processing === 'export' ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} 导出 PPTX</button>
+      <button className="header-button" disabled={!deck || loading} onClick={() => perform('presentCurrent')}><Presentation size={15} /> 演示</button>
+      <button className="primary-button" disabled={!deck || loading || processing === 'export' || Boolean(proposal)} onClick={() => perform('export')}>{processing === 'export' ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} 导出 PPTX</button>
       <div className="user-avatar" title="本地工作区">我</div>
     </header>
     {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
-    {deck && slide && <Ribbon deck={deck} slide={slide} element={element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
+    {deck && slide && <Ribbon deck={deck} slide={slide} element={textEdit && element ? { ...element, style: { ...element.style, ...textSelectionStyle } } : element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
       alignmentTarget={units.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
       canPaste={Boolean(clipboard)} processing={Boolean(processing)}
-      onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => { void addSlide(false, layout); }}
+      onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => perform('addSlide', layout)}
       onPalette={applyPalette} onBackground={background => { if (slide) void edit([{ type: 'setBackground', slideId: slide.id, background }], deck); }}
       zoom={zoom} fitPercent={Math.round(fitWidth / 1280 * 100)} onZoom={setZoom} view={view}
       onView={(name, value) => { setView(current => ({ ...current, [name]: value })); if (name === 'inspector' && !value) setFollow(false); }}
@@ -412,7 +466,7 @@ export function App() {
         {viewDeck?.slides.map((page, index) => <button key={page.id} className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} aria-label={`选择第 ${index + 1} 页`}>
           <span className="slide-number">{index + 1}</span><span className="thumbnail-paper"><SlideCanvas slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
         </button>)}
-      </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => { void addSlide(true); }}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => { if (slide) void edit([{ type: 'deleteSlide', slideId: slide.id }]); }}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => { void addSlide(); }}><Plus size={15} /> 添加页面</button></aside>}
+      </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => perform('duplicateSlide')}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => perform('deleteSlide')}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => perform('addSlide')}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state"><LoaderCircle size={24} className="spin" /><span>{loading ? '正在打开演示…' : '暂时无法打开文稿，请检查本地服务'}</span><button onClick={() => { void workspace.refresh(); }}>重新连接</button></div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
@@ -422,12 +476,8 @@ export function App() {
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
             onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
             onContextMenu={point => setCanvasMenu(point)} />
-          {textEdit && <textarea autoFocus aria-label="画布文字编辑" className="canvas-text-input"
-            style={{ left: textEdit.element.geometry.x * scale, top: textEdit.element.geometry.y * scale, width: textEdit.element.geometry.width * scale, height: textEdit.element.geometry.height * scale,
-              fontSize: textEdit.element.style.fontSizePt * 96 / 72 * scale, fontFamily: textEdit.element.style.fontFamily, fontWeight: textEdit.element.style.bold ? 700 : 400, fontStyle: textEdit.element.style.italic ? 'italic' : 'normal', textDecoration: textEdit.element.style.underline ? 'underline' : 'none', lineHeight: textEdit.element.style.lineHeight ?? 1.2, textAlign: textEdit.element.style.align,
-              color: textEdit.element.style.color, background: slide.background, transform: `rotate(${textEdit.element.geometry.rotation}deg)` }}
-            value={textEdit.value} onChange={event => setTextEdit({ ...textEdit, value: event.target.value })}
-            onBlur={() => finishText(true)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Escape') { event.preventDefault(); finishText(false); } if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); finishText(true); } }} />}
+          {textEdit && <TextEditor ref={textEditor} key={textEdit.element.id} element={textEdit.element} scale={scale} background={slide.background}
+            onFinish={save => { void finishText(save); }} onSelectionStyle={style => setTextSelectionStyle(previous => JSON.stringify(previous) === JSON.stringify(style) ? previous : style)} />}
         </div>}
         <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : singleGroup ? `${singleGroup.name} · ${selection.length} 个对象 · Ctrl＋Shift＋G 取消组合` : selection.length > 1 ? `已选择 ${selection.length} 个对象 · 拖动整体移动 · 方向键微调` : 'Shift 多选 · 空白处拖动框选 · Alt 拖动暂不吸附'}</div></div></div>
       </div>
