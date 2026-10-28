@@ -34,7 +34,7 @@ function stable(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 function hash(value: unknown) { return createHash('sha256').update(stable(value)).digest('hex'); }
-async function transaction<T>(run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
+export async function transaction<T>(run: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try { await client.query('BEGIN'); const result = await run(client); await client.query('COMMIT'); return result; }
   catch (error) { await client.query('ROLLBACK'); throw error; }

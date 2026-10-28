@@ -11,6 +11,7 @@ import * as store from './store.ts';
 import { createMcpServer } from './mcp.ts';
 import { renderSlidePng } from './preview.ts';
 import * as auth from './auth.ts';
+import * as comments from './comments.ts';
 
 const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'] } });
 const editorToken = process.env.MAPPT_EDITOR_TOKEN;
@@ -35,7 +36,7 @@ app.addHook('preHandler', async request => {
   if (access.sessionHash && !['GET','HEAD'].includes(request.method)) sameOrigin(request);
   const route = request.routeOptions.url ?? '';
   if (route.startsWith('/api/decks/:id')) {
-    const capability = request.method === 'GET' ? 'read' : route.includes('/members') ? 'manage' : 'edit';
+    const capability = request.method === 'GET' ? 'read' : route.includes('/comments') ? 'comment' : route.includes('/members') ? 'manage' : 'edit';
     await auth.assertDeck(store.pool, params(request).id, access, capability);
   }
   if (route.startsWith('/api/proposals/')) { const p = await store.getProposal(params(request).id); await auth.assertDeck(store.pool, p.deckId, access, request.method === 'GET' ? 'read' : 'edit'); }
@@ -81,6 +82,10 @@ app.post('/api/decks', async request => {
   return store.createDeck(title, actorOf(request, 'editor'), accessOf(request), workspaceId);
 });
 app.get('/api/decks/:id', async request => store.getDeck(params(request).id));
+app.get('/api/decks/:id/comments/summary', async request => comments.commentSummary(params(request).id,accessOf(request)));
+app.get('/api/decks/:id/comments', async request => { const query=z.object({slideId:idSchema.optional(),before:z.string().regex(/^[0-9]{1,18}$/).optional(),limit:z.coerce.number().int().min(1).max(50).default(30)}).parse(request.query); return comments.listComments(params(request).id,accessOf(request),query); });
+app.get('/api/decks/:id/comments/:threadId', async request => comments.getComment(params(request).id,params(request).threadId,accessOf(request)));
+app.post('/api/decks/:id/comments', async request => comments.changeComment(params(request).id,request.body,accessOf(request)));
 app.get('/api/decks/:id/access', async request => auth.deckAccess(store.pool, params(request).id, accessOf(request)));
 app.get('/api/decks/:id/members', async request => auth.deckMembers(params(request).id, accessOf(request)));
 app.post('/api/decks/:id/members/:userId', async request => auth.setDeckMember(params(request).id, params(request).userId, z.object({ role: auth.memberRoleSchema.nullable() }).parse(request.body).role, accessOf(request)));
@@ -134,7 +139,7 @@ app.get('/api/decks/:id/export.pptx', async (request, reply) => {
   for (const slide of deck.slides) for (const element of slide.elements) {
     if (element.assetId && !assets.has(element.assetId)) assets.set(element.assetId, await store.getAsset(element.assetId));
   }
-  const bytes = await exportPptx(deck, assets);
+  const bytes = await exportPptx(deck, assets, version ? [] : await comments.commentsForExport(deck,accessOf(request)));
   return reply.type('application/vnd.openxmlformats-officedocument.presentationml.presentation')
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(deck.title)}.pptx`)
     .header('X-Mappt-Revision', String(deck.revision)).header('X-Mappt-Version', version?.id ?? 'current').send(bytes);
@@ -222,6 +227,7 @@ app.post('/mcp', async (request, reply) => {
 app.route({ method: ['GET', 'DELETE'], url: '/mcp', handler: async (_request, reply) => reply.code(405).header('Allow', 'POST').send({ message: 'Use Streamable HTTP POST' }) });
 await store.initializeStore();
 await auth.initializeAuth();
+await comments.initializeComments();
 await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
 const shutdown = async () => { stopEvents(); for (const socket of sockets.keys()) socket.close(); await app.close(); await store.pool.end(); };
 process.on('SIGTERM', () => { void shutdown(); });

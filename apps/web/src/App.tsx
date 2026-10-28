@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
 import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
@@ -14,6 +14,7 @@ import { ThemeDialog } from './ThemeDialog.tsx';
 import { FooterDialog } from './FooterDialog.tsx';
 import { VersionDialog } from './VersionDialog.tsx';
 import { CollaborationDialog } from './CollaborationDialog.tsx';
+import { CommentsPanel } from './CommentsPanel.tsx';
 import { roleLabels } from './AuthShell.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
@@ -29,7 +30,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const { deck, deckRef, loading, proposals, events, pending, notify } = workspace;
   const [slideId, setSlideId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [tab, setTab] = useState<'properties' | 'agent'>('properties');
+  const [tab, setTab] = useState<'properties' | 'agent' | 'comments'>('properties');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [agentCellFocus, setAgentCellFocus] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
@@ -45,6 +46,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [themeBase, setThemeBase] = useState<Deck | null>(null);
   const [footerBase, setFooterBase] = useState<Deck | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const [commentContext,setCommentContext]=useState<{versionId:string;slideId:string}|null>(null);
   const [collaborationOpen, setCollaborationOpen] = useState(false), [collaborationStart, setCollaborationStart] = useState<'workspace'|'account'>('workspace');
   const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
@@ -93,7 +95,8 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const targetDetail = proposal?.details.find(d => agentCellFocus && (d.cellId === agentCellFocus || d.seriesId === agentCellFocus)) ?? proposal?.details.find(d => d.objectId === selectedId || d.objectIds?.some(id => selectedIds.includes(id))) ?? proposal?.details.find(d => d.objectId);
   const agentTargets = targetDetail?.objectIds ?? slide?.groups?.find(g => g.id === targetDetail?.objectId)?.objectIds ?? (targetDetail?.objectId ? [targetDetail.objectId] : []);
   const canvasWidth = zoom === 'fit' ? fitWidth : Math.round(1280 * zoom / 100);
-  const openPanel = (panel: 'properties' | 'agent') => { setTab(panel); setView(current => ({ ...current, inspector: true })); };
+  const openPanel = (panel: 'properties' | 'agent' | 'comments') => { setTab(panel); setView(current => ({ ...current, inspector: true })); };
+  function openComments(){setPreviewId(null);setFollow(false);openPanel('comments')}
   function setSelectedId(id: string | null) { setSelectedIds(id ? [id] : []); }
   function selectObjects(ids: string[]) {
     setSelectedIds(slide ? expandSelection(slide, ids) : []); setCanvasMenu(null); setAgentCellFocus(null);
@@ -117,7 +120,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setCollaborationOpen(false); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setCommentContext(null); setCollaborationOpen(false); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -427,7 +430,9 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     }
     if (action === 'newDeck') { if(canCreateDocument) void workspace.create(); return; }
     if (action === 'openDecks') { setMenuOpen(true); return; }
-    if (action === 'versionHistory') { if (deck) setVersionsOpen(true); return; }
+    if (action === 'versionHistory') { if (deck) {setCommentContext(null);setVersionsOpen(true);} return; }
+    if (action === 'openComments') {openComments();return;}
+    if (action === 'openCollaboration') {setCollaborationStart('workspace');setCollaborationOpen(true);return;}
     if (action === 'renameDeck') { const input = document.querySelector<HTMLInputElement>('.title-input'); input?.focus(); input?.select(); return; }
     if (action === 'save') {
       if (proposal) notify('当前为草稿预览，审阅并应用后保存到正式文稿');
@@ -571,7 +576,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     <main className="editor-body">
       {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>幻灯片</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
         {viewDeck?.slides.map((page, index) => <button key={page.id} className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} aria-label={`选择第 ${index + 1} 页`}>
-          <span className="slide-number">{index + 1}</span><span className="thumbnail-paper"><SlideCanvas deck={viewDeck ?? undefined} slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
+          <span className="slide-number">{index + 1}</span>{workspace.commentSummary.pages[page.id]?.open>0&&<span className="slide-comment-count" title={`${workspace.commentSummary.pages[page.id].open} 条未解决讨论`}><MessageSquare size={10}/>{workspace.commentSummary.pages[page.id].open}</span>}<span className="thumbnail-paper"><SlideCanvas deck={viewDeck ?? undefined} slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
         </button>)}
       </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => perform('duplicateSlide')}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => perform('deleteSlide')}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => perform('addSlide')}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
@@ -589,10 +594,10 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
         </div>}
         <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : singleGroup ? `${singleGroup.name} · ${selection.length} 个对象 · Ctrl＋Shift＋G 取消组合` : selection.length > 1 ? `已选择 ${selection.length} 个对象 · 拖动整体移动 · 方向键微调` : 'Shift 多选 · 空白处拖动框选 · Alt 拖动暂不吸附'}</div></div></div>
       </div>
-      {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button></div>
+      {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : tab === 'comments' ? 'comments-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button><button aria-label="评论面板" className={tab === 'comments' ? 'selected' : ''} onClick={openComments}><MessageSquare size={13}/> 评论{workspace.commentSummary.open>0&&<span>{workspace.commentSummary.open}</span>}</button></div>
         <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly} readOnlyLabel={!workspace.access?.canEdit && workspace.access ? `当前为${roleLabels[workspace.access.role]}，可以查看与导出文稿。` : proposal ? '正在查看 Agent 草稿，返回正式稿后可编辑。' : processing === 'undo' ? '正在撤销或重做，完成后即可编辑。' : '正在打开文稿…'}
           submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} onEditImage={editImage} onImage={changeImage} onAction={perform} onState={changeObjectState} />
-          : <AgentPanel canReview={Boolean(workspace.access?.canEdit)} deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
+          : tab==='comments' ? <CommentsPanel key={`${session.user.id}:${deck.id}`} deck={deck} slideId={slide.id} userId={session.user.id} canComment={Boolean(workspace.access?.canComment)} connected={workspace.connected} events={events} onLocate={id=>{setFollow(false);setPreviewId(null);setSlideId(id);setSelectedIds([]);}} onContext={(versionId,slideId)=>{setCommentContext({versionId,slideId});setVersionsOpen(true)}} refreshSummary={workspace.refreshComments} notify={notify}/> : <AgentPanel canReview={Boolean(workspace.access?.canEdit)} deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
@@ -605,7 +610,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async ops => Boolean(await edit(ops, layoutBase.deck))} />}
     {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
     {footerBase && <FooterDialog deck={footerBase} onClose={() => { setFooterBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async footer => Boolean(await edit([{ type: 'setFooter', footer }], footerBase))} />}
-    {versionsOpen && deck && <VersionDialog deck={deck} expectedUserId={session.user.id} canRestore={Boolean(workspace.access?.canEdit)} initialSlideId={slide?.id} pendingCount={currentPending.length} onClose={() => { setVersionsOpen(false); area.current?.focus({ preventScroll: true }); }} onForked={async value => { setVersionsOpen(false); await workspace.openCreatedDeck(value); }} />}
+    {versionsOpen && deck && <VersionDialog deck={deck} expectedUserId={session.user.id} canRestore={Boolean(workspace.access?.canEdit)} initialSlideId={commentContext?.slideId??slide?.id} initialVersionId={commentContext?.versionId} pendingCount={currentPending.length} onClose={() => { setVersionsOpen(false); area.current?.focus({ preventScroll: true }); }} onForked={async value => { setVersionsOpen(false); await workspace.openCreatedDeck(value); }} />}
     {collaborationOpen && <CollaborationDialog session={session} initialTab={collaborationStart} workspaceId={workspace.workspaceId} deck={deck} access={workspace.access} presence={workspace.presence} onClose={() => { setCollaborationOpen(false); area.current?.focus({ preventScroll: true }); }} onLogout={onLogout} refreshSession={refreshSession} onWorkspaceCreated={workspace.selectWorkspace} onAccessChanged={async()=>{await workspace.refresh();}} />}
     {imageEdit && <ImageCropDialog key={imageEdit.element.id} deck={imageEdit.base} element={imageEdit.element}
       onClose={() => { setImageEdit(null); area.current?.focus({ preventScroll: true }); }}

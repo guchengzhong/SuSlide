@@ -6,6 +6,7 @@ import { IconButton, timeLabel } from './ui.tsx';
 const toolLabels: Record<string, string> = {
   presentation_list: '查看文稿列表', presentation_create: '创建文稿', presentation_inspect: '读取页面结构',
   presentation_versions: '查看版本记录', version_inspect: '读取历史内容', version_compare: '比较版本',
+  comments_list: '读取页面讨论', comments_get: '读取讨论回复',
   image_upload: '上传原图', table_cells_get: '读取表格数据', chart_data_get: '读取图表数据',
   object_get: '读取对象', slide_preview: '查看页面预览', proposal_create: '提交修改提案', proposal_status: '查看审阅状态', proposal_validate: '检查修改',
 };

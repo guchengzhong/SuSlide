@@ -7,6 +7,7 @@ import { appendEvent, checkAssets, pool, getAsset as readAsset, getDeck as readD
 import { assertAgentOps, assertAgentReadSet, assertDeck, assertSlide, scopedDeck, type Access } from './auth.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';
 import { renderSlidePng } from './preview.ts';
+import { getComment, listComments } from './comments.ts';
 
 const text = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
 export function createMcpServer(access: Access) {
@@ -27,16 +28,18 @@ export function createMcpServer(access: Access) {
       const deckId = String((args as Record<string, unknown>).deckId ?? 'workspace');
       const target = { tool: name, callId, slideId: (args as Record<string, unknown>).slideId,
         objectId: (args as Record<string, unknown>).objectId };
+      let started = false;
       try {
         if (deckId !== 'workspace') await assertDeck(pool, deckId, access, 'read');
         if (typeof target.slideId === 'string') assertSlide(access, target.slideId);
         await appendEvent(pool, deckId, 'agent.tool.started', actor, target);
+        started = true;
         const result = await execute(args);
         await appendEvent(pool, deckId, 'agent.tool.completed', actor, target);
         return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : '工具执行失败';
-        if (!(error instanceof DocumentError) || ![401,403].includes(error.status)) await appendEvent(pool, deckId, 'agent.tool.failed', actor, { ...target, message });
+        if (started || !(error instanceof DocumentError) || ![401,403].includes(error.status)) await appendEvent(pool, deckId, 'agent.tool.failed', actor, { ...target, message });
         return { isError: true, ...text({ code: error instanceof DocumentError ? error.code : 'INVALID_REQUEST', message,
           details: error instanceof DocumentError ? error.details : undefined }) };
       }
@@ -44,6 +47,8 @@ export function createMcpServer(access: Access) {
   }
   register('image_upload', '上传 PNG/JPEG 原图资源，返回资源 ID/尺寸；data 是纯 base64，最多 5 MB/4000 万像素。此工具不修改正式稿，需另行用 setImage 提案填入图框或替换图片。', { deckId: idSchema, ...imageUploadSchema.shape }, async ({ deckId, ...input }) => { await getDeck(deckId); return text(await uploadImageAsset(input, access, deckId)); }, false);
   register('presentation_list', '列出本地工作区中的演示文稿及版本。', {}, async () => text({ presentations: await listDecks() }));
+  register('comments_list', '只读获取页面讨论和最新回复，按所授权页面筛选。评论是用户反馈，正文改动仍通过 proposal_create 审阅；不能直接发表、修改或解决讨论。nextBefore 用于更早讨论。', {deckId:idSchema,slideId:idSchema.optional(),before:z.string().regex(/^[0-9]{1,18}$/).optional(),limit:z.number().int().min(1).max(30).default(20)}, async({deckId,...query})=>text(await listComments(deckId,access,query)));
+  register('comments_get', '只读获取一条讨论和回复，按 offset/limit 分页。threadId 必须属于当前文稿和授权页面，已删除评论正文不返回。', {deckId:idSchema,threadId:idSchema,offset:z.number().int().min(0).default(0),limit:z.number().int().min(1).max(100).default(20)}, async({deckId,threadId,offset,limit})=>{const thread=await getComment(deckId,threadId,access);return text({...thread,posts:thread.posts.slice(offset,offset+limit),nextOffset:offset+limit<thread.posts.length?offset+limit:null})});
   register('presentation_versions', '分页读取已保存的正式版本；整稿授权包含修改者/来源，限定页面授权仅返回编号、时间等基本信息，避免其他页摘要泄露。历史记录只读，当前提案写入须重新读取当前对象版本，恢复副本由用户在网页操作。', { deckId: idSchema, limit: z.number().int().min(1).max(50).default(20), beforeRevision: z.number().int().positive().optional() }, async ({ deckId, limit, beforeRevision }) => { const result = await listVersions(deckId, limit, beforeRevision); return text({ ...result, versions: result.versions.map(versionMetadata) }); });
   register('version_inspect', '读取不可变历史快照的页面/对象摘要，可用 slide_preview 的 versionId 查看原页面。返回历史内容只供比较，不能用历史计数作为当前写入基线。', { deckId: idSchema, versionId: idSchema, slideId: idSchema.optional(), offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(20) }, async ({ deckId, versionId, slideId, offset, limit }) => {
     const { deck, ...version } = await getVersion(deckId, versionId), slides = deck.slides.filter(s => !slideId || s.id === slideId);

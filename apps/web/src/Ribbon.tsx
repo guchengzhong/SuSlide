@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, Users, MessageSquare, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
@@ -24,7 +24,7 @@ export type RibbonAction =
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'clearImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
   | 'restoreThemeStyle' | 'themeBackground' | 'editLogo' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
-  | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
+  | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent' | 'openComments' | 'openCollaboration'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = import('@mappt/document').LayoutName;
 export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; snap: boolean; thumbnails: boolean; inspector: boolean };
@@ -52,7 +52,7 @@ type Props = {
 };
 const tabs = [
   ['home', '开始'], ['insert', '插入'], ['design', '设计'], ['arrange', '排列'],
-  ['slideshow', '放映'], ['view', '视图'], ['agent', 'Agent'],
+  ['slideshow', '放映'], ['review', '审阅'], ['view', '视图'], ['agent', 'Agent'],
 ] as const;
 type Tab = typeof tabs[number][0] | 'picture' | 'table' | 'chart';
 function Group({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
@@ -212,6 +212,7 @@ export function Ribbon(p: Props) {
         <Group title="放映提示"><div className="ribbon-shortcut-guide"><span><kbd>←</kbd><kbd>→</kbd> 切换页面</span><span><kbd>Esc</kbd> 退出放映</span></div></Group>
         <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button></Group>
       </>}
+      {tab === 'review' && <><Group title="页面讨论"><Button icon={MessageSquare} large onClick={action('openComments')}>页面评论</Button></Group><Group title="成员与权限"><Button icon={Users} large onClick={action('openCollaboration')}>协作与权限</Button></Group><Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group></>}
       {tab === 'view' && <>
         <Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group>
         <Group title="显示辅助"><div className="ribbon-stack"><Toggle icon={Grid2X2} label="页面网格" checked={p.view.grid} onClick={() => p.onView('grid', !p.view.grid)} /><Toggle icon={Ruler} label="像素标尺" checked={p.view.rulers} onClick={() => p.onView('rulers', !p.view.rulers)} /></div><div className="ribbon-stack"><Toggle icon={Plus} label="中心参考线" checked={p.view.guides} onClick={() => p.onView('guides', !p.view.guides)} /><Toggle icon={PanelLeft} label="页面缩略图" checked={p.view.thumbnails} onClick={() => p.onView('thumbnails', !p.view.thumbnails)} /></div><div className="ribbon-stack"><Toggle icon={Magnet} label="智能吸附" checked={p.view.snap} onClick={() => p.onView('snap', !p.view.snap)} /></div></Group>

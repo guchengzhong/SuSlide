@@ -4,6 +4,8 @@ import { logoElements, footerElements, resolvedSlide, imageLayout, imageOptions,
 import { addTable } from './table.ts';
 import { addChart } from './chart.ts';
 import { addNativeObjectMetadata } from './groups.ts';
+import { addPresentationComments, type PresentationComment } from './comments.ts';
+export type { PresentationComment } from './comments.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
 function richRuns(element: Element): pptxgen.TextProps[] {
@@ -19,7 +21,7 @@ function richRuns(element: Element): pptxgen.TextProps[] {
       breakLine: runIndex === paragraph.runs.length - 1 && index < paragraphs.length - 1 } };
   }));
 }
-export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
+export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>, comments: PresentationComment[] = []) {
   const pptx = new pptxgen();
   pptx.defineLayout({ name: 'MAPPT', width: 1280 / 96, height: 720 / 96 });
   pptx.layout = 'MAPPT';
@@ -67,5 +69,5 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
     slide.addNotes(`Mappt · ${page.name} · revision ${deck.revision}`);
   }
   const bytes = await pptx.write({ outputType: 'nodebuffer' }) as Buffer;
-  return addNativeObjectMetadata(bytes, deck, imageLayouts);
+  return addPresentationComments(await addNativeObjectMetadata(bytes, deck, imageLayouts), deck, comments);
 }

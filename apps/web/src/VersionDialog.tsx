@@ -14,9 +14,9 @@ function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Sl
 }
 const statusLabels = { added: '新增', removed: '已删除', changed: '已修改', moved: '顺序变化', unchanged: '内容一致' };
 const kindLabels = { created: '新建', edit: '修改', undo: '撤销/重做', baseline: '已有文稿', fork: '恢复副本' };
-export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId, pendingCount, onClose, onForked }: { deck: Deck; expectedUserId: string; canRestore: boolean; initialSlideId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
+export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId, initialVersionId, pendingCount, onClose, onForked }: { deck: Deck; expectedUserId: string; canRestore: boolean; initialSlideId?: string; initialVersionId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
   const [versions, setVersions] = useState<VersionSummary[]>([]), [cursor, setCursor] = useState<number | null>(null), [listLoading, setListLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(null), [snapshot, setSnapshot] = useState<DocumentVersion | null>(null), [targetId, setTargetId] = useState('current'), [targetVersion, setTargetVersion] = useState<DocumentVersion | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialVersionId??null), [snapshot, setSnapshot] = useState<DocumentVersion | null>(null), [targetId, setTargetId] = useState('current'), [targetVersion, setTargetVersion] = useState<DocumentVersion | null>(null);
   const [pageId, setPageId] = useState(initialSlideId ?? ''), [objectId, setObjectId] = useState<string | null>(null), [title, setTitle] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState<'copy' | 'export' | null>(null);
   const [readRetry, setReadRetry] = useState(0);
   const dialog = useRef<HTMLDivElement>(null), busyRef = useRef(false), forkRequest = useRef<{ versionId: string; title: string; key: string } | null>(null), listGeneration = useRef(0);
@@ -33,7 +33,7 @@ export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId
   }, [deck.id, deck.revision, readRetry]);
   useEffect(() => {
     let canceled = false; setSnapshot(null); setError(''); setObjectId(null);
-    if (selectedId) void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${selectedId}`).then(value => { if (!canceled) { setSnapshot(value); setTitle(`${value.title.slice(0, 140)} · 恢复副本`); } }).catch(e => { if (!canceled) setError(e.message); });
+    if (selectedId) void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${selectedId}`).then(value => { if (!canceled) { setSnapshot(value);setVersions(values=>values.some(v=>v.id===value.id)?values:[...values,(({deck,...metadata})=>metadata)(value)].sort((a,b)=>b.revision-a.revision)); setTitle(`${value.title.slice(0, 140)} · 恢复副本`); } }).catch(e => { if (!canceled) setError(e.message); });
     return () => { canceled = true; };
   }, [deck.id, selectedId, readRetry]);
   useEffect(() => {

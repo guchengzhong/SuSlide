@@ -23,6 +23,7 @@ export function useWorkspace(session: Session) {
   const [access, setAccess] = useState<DeckAccess | null>(null), [presence, setPresence] = useState<{ id: string; name: string; role: MemberRole }[]>([]);
   const [proposals, setProposals] = useState<Proposal[]>([]);
   const [events, setEvents] = useState<EventRecord[]>([]);
+  const [commentSummary,setCommentSummary]=useState<{total:number;open:number;pages:Record<string,{total:number;open:number}>}>({total:0,open:0,pages:{}});
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
@@ -51,10 +52,11 @@ export function useWorkspace(session: Session) {
     if (activeId.current === id) setProposals(result.proposals);
   }, []);
   const catalog = useCallback(async () => { const result = await api<{ decks: DeckSummary[] }>('/api/decks'); setDeckList(result.decks); return result.decks; }, []);
+  const refreshComments=useCallback(async()=>{const id=activeId.current;if(!id)return;const summary=await api<typeof commentSummary>(`/api/decks/${id}/comments/summary`);if(activeId.current===id)setCommentSummary(summary)},[]);
   const recoverAccess = useCallback(async () => {
     const list = await catalog(), id = activeId.current;
     if (id && list.some(d => d.id === id)) return;
-    activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);
+    activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);setCommentSummary({total:0,open:0,pages:{}});
     const next = list.find(d => d.workspace_id === workspaceIdRef.current) ?? list.find(d => d.workspace_id === defaultWorkspaceId);
     if (next) await loadDeckRef.current(next.id); else { rememberWorkspace(defaultWorkspaceId); setLoading(false); }
   }, [catalog, defaultWorkspaceId, rememberWorkspace]);
@@ -62,17 +64,18 @@ export function useWorkspace(session: Session) {
     const id = activeId.current;
     if (!id) return;
     try {
-      const [value, proposalResult, eventResult, permissions, online] = await Promise.all([
-        api<Deck>(`/api/decks/${id}`), api(`/api/decks/${id}/proposals`), api(`/api/decks/${id}/events`), api<DeckAccess>(`/api/decks/${id}/access`), api(`/api/decks/${id}/presence`),
+      const [value, proposalResult, eventResult, permissions, online, summary] = await Promise.all([
+        api<Deck>(`/api/decks/${id}`), api(`/api/decks/${id}/proposals`), api(`/api/decks/${id}/events`), api<DeckAccess>(`/api/decks/${id}/access`), api(`/api/decks/${id}/presence`), api<typeof commentSummary>(`/api/decks/${id}/comments/summary`),
       ]);
       if (activeId.current !== id) return;
-      installDeck(value); setAccess(permissions); setPresence(online.members); setProposals(proposalResult.proposals); setEvents(eventResult.events);
+      installDeck(value); setAccess(permissions); setPresence(online.members); setProposals(proposalResult.proposals); setEvents(eventResult.events);setCommentSummary(summary);
     } catch (e) { if (e instanceof ApiError && [403,404].includes(e.status)) { await recoverAccess(); return; } throw e; }
   }, [installDeck, recoverAccess]);
   const loadDeck = useCallback(async (id: string) => {
     activeId.current = id;
     deckRef.current = null;
     setLoading(true); setProposals([]); setEvents([]);
+    setCommentSummary({total:0,open:0,pages:{}});
     try {
       const [value, permissions] = await Promise.all([api<Deck>(`/api/decks/${id}`), api<DeckAccess>(`/api/decks/${id}/access`)]);
       if (activeId.current !== id) return;
@@ -160,6 +163,7 @@ export function useWorkspace(session: Session) {
         }
         setEvents(list => [value, ...list.filter(item => item.id !== value.id)].sort((a, b) => Number(BigInt(b.id) - BigInt(a.id))).slice(0, 150));
         if (value.data.deck) installDeck(value.data.deck);
+        if (value.kind==='comments.changed') void refreshComments().catch(()=>{});
         if (value.kind.startsWith('proposal.')) void refreshProposals(value.deckId).catch(() => {});
       };
       socket.onclose = event => { setConnected(false); if (event.code === 1008) window.dispatchEvent(new Event('mappt.auth.expired')); if (!stopped) timer = setTimeout(connect, 1500); };
@@ -169,7 +173,7 @@ export function useWorkspace(session: Session) {
     const online = () => { void retryRef.current(); void refreshRef.current().catch(() => {}); };
     window.addEventListener('online', online);
     return () => { stopped = true; clearTimeout(timer); socket?.close(); window.removeEventListener('online', online); };
-  }, [installDeck, refreshProposals, catalog, recoverAccess]);
+  }, [installDeck, refreshProposals, catalog, recoverAccess, refreshComments]);
   const decide = useCallback(async (proposal: Proposal, action: 'apply' | 'reject') => {
     try {
       const result = await api(`/api/proposals/${proposal.id}/${action}`, { method: 'POST', body: JSON.stringify({ idempotencyKey: `decision_${proposal.id}_${action}` }) });
@@ -197,11 +201,11 @@ export function useWorkspace(session: Session) {
     } catch (error) { notify(error instanceof Error ? error.message : '新建失败'); }
   }, [openCreatedDeck, notify, userId]);
   const selectWorkspace = useCallback(async (id: string) => {
-    rememberWorkspace(id); activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);
+    rememberWorkspace(id); activeId.current = null; deckRef.current = null; setDeck(null); setAccess(null); setPresence([]); setProposals([]); setEvents([]);setCommentSummary({total:0,open:0,pages:{}});
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ kind: 'presence', deckId: null }));
     const list = await catalog(), first = list.find(d => d.workspace_id === id); if (first) await loadDeck(first.id); else setLoading(false);
   }, [rememberWorkspace, catalog, loadDeck]);
-  return { deck, deckRef, deckList, workspaceId, selectWorkspace, access, presence, proposals, events, connected, loading, message, notify,
+  return { deck, deckRef, deckList, workspaceId, selectWorkspace, access, presence, proposals, events, commentSummary, refreshComments, connected, loading, message, notify,
     pending, submit, retry, decide, undoOperation, create, openCreatedDeck, loadDeck, refresh,
     discardPending: (key: string) => savePending(pendingRef.current.filter(item => item.batch.idempotencyKey !== key)) };
 }
