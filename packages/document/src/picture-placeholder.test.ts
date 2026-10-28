@@ -7,9 +7,9 @@ function fixture() {
   return apply(deck, [{ type: 'applyLayout', slideId: 'slide', layout: { type: 'picture', slots: { title: 'title', body: 'body', picture: 'picture' } } },
     { type: 'addElement', slideId: 'slide', element: makeElement({ id: 'line', type: 'line', connector: { start: { objectId: 'picture', anchor: 'right' }, end: { x: 1200, y: 600 }, endArrow: true } }) }]).deck;
 }
-test('七种内容版式与空白共用正式角色，图文版式新建空图框而非伪造图片', () => {
-  assert.deepEqual(Object.keys(layoutSlots), ['blank', 'title', 'content', 'columns', 'agenda', 'section', 'picture', 'closing']);
-  for (const [type, slots] of Object.entries(layoutSlots)) { assert.ok(slots.every(s => s.kind === (s.role === 'picture' ? 'image' : 'text'))); assert.ok(slots.every(s => s.geometry.x >= 0 && s.geometry.x + s.geometry.width <= 1280)); }
+test('八种内容版式与空白共用正式角色，图文版式新建空图框而非伪造图片', () => {
+  assert.deepEqual(Object.keys(layoutSlots), ['blank', 'title', 'content', 'columns', 'agenda', 'section', 'picture', 'closing', 'data']);
+  for (const [type, slots] of Object.entries(layoutSlots)) { assert.ok(slots.every(s => s.kind === (s.role === 'data' ? 'data' : s.role === 'picture' ? 'image' : 'text'))); assert.ok(slots.every(s => s.geometry.x >= 0 && s.geometry.x + s.geometry.width <= 1280)); }
   const e = fixture().slides[0].elements[2]; assert.equal(e.emptyImage, true); assert.equal(e.assetId, undefined); assert.equal(e.image!.fit, 'cover');
   assert.equal(elementInputSchema.safeParse(makeElement({ id: 'invalid', type: 'image' })).success, false);
   assert.equal(elementInputSchema.safeParse(makeElement({ id: 'invalid', type: 'image', emptyImage: true, assetId: 'asset' })).success, false);

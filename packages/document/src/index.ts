@@ -5,8 +5,8 @@ import { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSche
 export { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableGrid, tableMinimumGrid, tableContentHeights, tableGeometry, resolvedTable, tableMinimumHeightForDisplay, tableCellStyle, tableLayout, createTable, tableMetricOperations, tableEditOperations, copyTable, themedTableOptions, parseTableTsv, defaultTableOptions, type Table, type TableCell, type TableCellStyle, type TableOptions } from './table.ts';
 import { logoSchema, type Logo } from './logo.ts';
 export { logoSchema, logoElements, defaultLogoBox, type Logo } from './logo.ts';
-import { slideLayoutSchema, layoutOperations, layoutLabels, layoutSlots, layoutChangedObjectIds, placeholderRole, type SlideLayout } from './layouts.ts';
-export { slideLayoutSchema, layoutNameSchema, placeholderRoleSchema, layoutOperations, layoutLabels, placeholderLabels, layoutSlots, placeholderRole, detachPlaceholders, copySlideLayout, type SlideLayout, type LayoutName, type PlaceholderRole } from './layouts.ts';
+import { slideLayoutSchema, layoutOperations, layoutLabels, layoutSlots, layoutChangedObjectIds, placeholderKindMatches, placeholderRole, type SlideLayout } from './layouts.ts';
+export { slideLayoutSchema, layoutNameSchema, placeholderRoleSchema, layoutOperations, layoutAdditions, placeholderKindMatches, layoutLabels, placeholderLabels, layoutSlots, placeholderRole, detachPlaceholders, copySlideLayout, type SlideLayout, type LayoutName, type PlaceholderRole } from './layouts.ts';
 import { themeSchema, themeBindingsSchema, themeBindings, themeOperations, themedStyle, type Theme } from './theme.ts';
 export { themeSchema, themeBindingsSchema, themeBindings, defaultThemeBindings, themedStyle, themeOperations, themeOptions, themes, defaultTheme, type Theme, type ThemeBindings } from './theme.ts';
 import { footerSchema, footerOptions, type Footer } from './footer.ts';
@@ -705,7 +705,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
     }
     if (slide.layout) for (const [role, id] of Object.entries(slide.layout.slots)) {
       const element = slide.elements.find(e => e.id === id), spec = layoutSlots[slide.layout.type].find(s => s.role === role);
-      if (!element || element.type !== spec?.kind || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
+      if (!element || !spec || !placeholderKindMatches(spec.kind, element.type) || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
     }
     for (const element of slide.elements) if (element.connector) {
       for (const endpoint of [element.connector.start, element.connector.end]) if ('objectId' in endpoint) {

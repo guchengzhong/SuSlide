@@ -1,6 +1,6 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
@@ -171,6 +171,12 @@ export function App() {
     if (!deck || !slide || readOnly) return;
     const id = uid('slide');
     const newLayout = { type: layout, slots: Object.fromEntries(layoutSlots[layout].map(spec => [spec.role, uid('object')])) };
+    if (!duplicate && layout === 'data') {
+      const empty = { ...slide, id, elements: [], groups: [], layout: undefined };
+      const result = await edit([{ type: 'addSlide', slideId: id, name: `第 ${deck.slides.length + 1} 页`, background: deck.theme?.colors.background ?? '#FFFFFF', themeBackground: deck.theme ? true : undefined, index: deck.slides.findIndex(s => s.id === slide.id) + 1 },
+        ...layoutAdditions(empty, newLayout, () => uid('series')), { type: 'applyLayout', slideId: id, layout: newLayout }]);
+      if (result) { setSlideId(id); setSelectedId(null); } return;
+    }
     const template = layoutOperations(deck, { ...slide, id, elements: [], groups: [], layout: undefined }, newLayout)
       .flatMap(op => op.type === 'addElement' ? [op.element] : []);
     const copied = duplicate ? (sourceSlide?.elements ?? slide.elements).map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), ...(item.chart ? { chart: copyChart(item.chart, () => uid('series')) } : {}), id: uid('object') })) : template;
@@ -431,7 +437,7 @@ export function App() {
     if (action === 'editLogo') { if (deck && !readOnly) setLogoBase(structuredClone(deck)); return; }
     if (action === 'editLayout') { if (deck && slide && !readOnly) setLayoutBase({ deck: structuredClone(deck), slideId: slide.id }); return; }
     if (action === 'resetLayout') {
-      if (deck && slide?.layout && !readOnly) { const layout = { type: slide.layout.type, slots: Object.fromEntries(layoutSlots[slide.layout.type].map(spec => [spec.role, slide.layout?.slots[spec.role] ?? uid('object')])) }; void edit([{ type: 'applyLayout', slideId: slide.id, layout }]); } return;
+      if (deck && slide?.layout && !readOnly) { const layout = { type: slide.layout.type, slots: Object.fromEntries(layoutSlots[slide.layout.type].map(spec => [spec.role, slide.layout?.slots[spec.role] ?? uid('object')])) }; void edit([...layoutAdditions(slide, layout, () => uid('series')), { type: 'applyLayout', slideId: slide.id, layout }]); } return;
     }
     if (action === 'detachPlaceholder') { if (slide && element && !readOnly && !element.locked) void edit(detachPlaceholders(slide, [element.id])); return; }
     if (action === 'restoreThemeStyle') {
@@ -586,7 +592,7 @@ export function App() {
     {tableEdit && <TableDialog deck={tableEdit.deck} slideId={tableEdit.slideId} element={tableEdit.element} initialCellId={tableEdit.cellId} onClose={() => { setTableEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
     {chartEdit && <ChartDialog deck={chartEdit.deck} slideId={chartEdit.slideId} element={chartEdit.element} onClose={() => { setChartEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
     {logoBase && <LogoDialog deck={logoBase} onClose={() => { setLogoBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async logo => Boolean(await edit([{ type: 'setLogo', logo }], logoBase))} />}
-    {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async layout => Boolean(await edit([{ type: 'applyLayout', slideId: layoutBase.slideId, layout }], layoutBase.deck))} />}
+    {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async ops => Boolean(await edit(ops, layoutBase.deck))} />}
     {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
     {footerBase && <FooterDialog deck={footerBase} onClose={() => { setFooterBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async footer => Boolean(await edit([{ type: 'setFooter', footer }], footerBase))} />}
     {imageEdit && <ImageCropDialog key={imageEdit.element.id} deck={imageEdit.base} element={imageEdit.element}

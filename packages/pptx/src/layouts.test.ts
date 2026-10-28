@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, dependenciesFor, layoutSlots, makeElement, newDeck, type LayoutName, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, layoutAdditions, layoutSlots, makeElement, newDeck, type LayoutName, type Operation } from '@mappt/document';
 import { exportPptx } from './index.ts';
 test('PPTX 版式有完整母版/版式/页面关系，真正占位符角色与索引对应，提示不进入页面文字', async () => {
   const deck = newDeck('native_layouts', '占位符', 'blank');
@@ -9,7 +9,7 @@ test('PPTX 版式有完整母版/版式/页面关系，真正占位符角色与�
   const ops: Operation[] = [{ type: 'setLayout', slideId: 'blank', layout: { type: 'blank', slots: {} } }];
   for (const type of names.slice(1)) {
     const slots = Object.fromEntries(layoutSlots[type].map(s => [s.role, `${type}_${s.role}`]));
-    ops.push({ type: 'addSlide', slideId: type, name: type }, { type: 'applyLayout', slideId: type, layout: { type, slots } });
+    ops.push({ type: 'addSlide', slideId: type, name: type }, ...layoutAdditions({ id: type, elements: [] }, { type, slots }, () => `${type}_series`), { type: 'applyLayout', slideId: type, layout: { type, slots } });
   }
   ops.push({ type: 'setText', slideId: 'content', objectId: 'content_title', text: '可编辑的真实标题' });
   const result = applyBatch(deck, { idempotencyKey: 'layouts_export', readSet: dependenciesFor(deck, ops), ops }).deck;

@@ -38,8 +38,8 @@ with sync_playwright() as pw:
     def new_layout(name):
         p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='更多版式',exact=True).click();p.get_by_role('menuitem',name=name,exact=True).click()
     p.get_by_role('tab',name='插入',exact=True).click();p.get_by_role('button',name='更多版式',exact=True).click()
-    for name in ['空白','标题页','标题与正文','双栏内容','目录','章节页','图文介绍','结束页']:expect(p.get_by_role('menuitem',name=name,exact=True)).to_be_visible()
-    p.keyboard.press('Escape');passed('新建菜单提供八种受控版式')
+    for name in ['空白','标题页','标题与正文','双栏内容','目录','章节页','图文介绍','结束页','数据汇报']:expect(p.get_by_role('menuitem',name=name,exact=True)).to_be_visible()
+    p.keyboard.press('Escape');passed('新建菜单提供九种受控版式')
     new_layout('图文介绍');until(lambda:len(current()['slides'])==2,'新建图文页与正式图片占位符');target_id=current()['slides'][1]['id'];pid=picture()['id'];frame=picture()['geometry'];assert picture().get('emptyImage') and not picture().get('assetId')
     p.locator('.layer-row').filter(has_text='图片').first.click();expect(p.locator('.image-panel').get_by_role('button',name='裁剪图片',exact=True)).to_be_disabled();expect(p.locator('.image-panel').get_by_role('button',name='添加图片',exact=True)).to_be_enabled();passed('空图框显示添加图片，裁剪尚不可用')
     preview=request('/api/decks/'+deck_id+'/slides/'+target_id+'/preview',binary=True)

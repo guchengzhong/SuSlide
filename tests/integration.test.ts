@@ -117,6 +117,15 @@ test('MCP 图表按系列并发修改，分类变化与同系列后续修改阻�
   const data = find(applied.deck); await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'setChartData', slideId, objectId, categories: [...data.categories].reverse(), series: data.series }]));
   const rejected = await request(`/api/proposals/${old.proposalId}/apply`, { idempotencyKey: 'chart_stale' }, 409); assert.equal(rejected.proposal.status, 'conflict'); assert.deepEqual(find(rejected.deck).series[0].values, [5, 6, 7, 8]);
 });
+test('MCP 同批新建原生图表并绑定数据页，保留调用方系列 ID，批准与撤销保持原有内容', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id, objectId = `data_${deck.id}`, seriesId = `series_${deck.id}`, c = createChart(objectId, 'bar', () => seriesId);
+  const inspect = await tool('presentation_inspect', { deckId: deck.id, slideId }), ops: Operation[] = [{ type: 'addElement', slideId, element: c }, { type: 'applyLayout', slideId, layout: { type: 'data', slots: { title: titleId, body: `body_${deck.id}`, data: objectId } } }, { type: 'setChartSeries', slideId, objectId, seriesId, values: [1, 4, 9, 16] }];
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '建立数据汇报页', idempotencyKey: `data_layout_${crypto.randomUUID()}`, readSet: inspect.slides[0].layoutDependencies, ops });
+  assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements.length, 1);
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'data_layout_apply' });
+  const slide = applied.deck.slides[0]; assert.equal(slide.layout.slots.data, objectId); assert.equal(slide.elements.find((e: any) => e.id === objectId).chart.series[0].id, seriesId); assert.deepEqual(slide.elements.find((e: any) => e.id === objectId).chart.series[0].values, [1, 4, 9, 16]);
+  const undone = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'data_layout_undo' }); assert.equal(undone.deck.slides[0].elements.length, 1); assert.equal(undone.deck.slides[0].elements[0].text, deck.slides[0].elements[0].text);
+});
 test('图表系列可连续撤销/重做并保留后来其他系列，结构撤销不删除后填的系列', async () => {
   const base = await fixture(), slideId = base.slides[0].id, c = createChart(`chart_${base.id}`, 'bar', () => `s1_${base.id}`), objectId = c.id;
   const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: c }]))).deck as Deck, find = (d: Deck) => d.slides[0].elements.find(e => e.id === objectId)!.chart!;
