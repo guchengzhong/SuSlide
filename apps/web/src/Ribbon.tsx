@@ -1,0 +1,206 @@
+import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 'react';
+import {
+  AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowDownToLine, ArrowLeftToLine,
+  ArrowRightToLine, ArrowUp, ArrowUpToLine, Bold, BringToFront, Check,
+  ChevronDown, Circle, ClipboardPaste, Copy, Download, FilePlus2, FileText,
+  FolderOpen, Grid2X2, ImagePlus, Italic, Layers, Maximize2, Minus, MousePointer2,
+  PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
+  SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
+  ZoomOut, type LucideIcon,
+} from 'lucide-react';
+import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
+import { CommitField, IconButton } from './ui.tsx';
+import './Ribbon.css';
+
+export type RibbonAction =
+  | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
+  | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject'
+  | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse'
+  | 'front' | 'back' | 'forward' | 'backward'
+  | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
+  | 'rotateLeft' | 'rotateRight' | 'resetRotation'
+  | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
+  | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
+export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
+export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; thumbnails: boolean; inspector: boolean };
+export type PagePalette = { name: string; background: string; heading: string; text: string; accent: string };
+export const pagePalettes: PagePalette[] = [
+  { name: '清透蓝', background: '#FFFFFF', heading: '#17213B', text: '#68748D', accent: '#536FE7' },
+  { name: '暖纸色', background: '#FBF7EF', heading: '#453E35', text: '#81776A', accent: '#C68D55' },
+  { name: '森林绿', background: '#F1F7F4', heading: '#234C3B', text: '#658173', accent: '#4D9577' },
+  { name: '午夜蓝', background: '#19243B', heading: '#F5F7FC', text: '#B6C4DE', accent: '#8AA5FF' },
+];
+type Props = {
+  deck: Deck; slide: Slide; element?: Element; readOnly: boolean; editingText: boolean;
+  canPaste: boolean; processing: boolean;
+  onAction: (action: RibbonAction) => void;
+  onStyle: (patch: Partial<Style>, base?: Deck) => void;
+  onGeometry: (patch: Partial<Geometry>, base?: Deck) => void;
+  onNewSlide: (layout: SlideLayout) => void;
+  onPalette: (palette: PagePalette) => void;
+  onBackground: (color: string) => void;
+  zoom: 'fit' | number; fitPercent: number; onZoom: (zoom: 'fit' | number) => void;
+  view: ViewOptions; onView: (name: keyof ViewOptions, value: boolean) => void;
+  pendingCount: number; follow: boolean; onFollow: (value: boolean) => void; inPreview: boolean;
+};
+const tabs = [
+  ['home', '开始'], ['insert', '插入'], ['design', '设计'], ['arrange', '排列'],
+  ['slideshow', '放映'], ['view', '视图'], ['agent', 'Agent'],
+] as const;
+type Tab = typeof tabs[number][0];
+function Group({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
+  return <section className={`ribbon-group ${className}`} aria-label={title}>
+    <div className="ribbon-group-controls">{children}</div><div className="ribbon-group-title">{title}</div>
+  </section>;
+}
+function Button({ icon: Icon, children, large = false, active = false, className = '', ...props }: {
+  icon: LucideIcon; children: ReactNode; large?: boolean; active?: boolean;
+} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button type="button" className={`ribbon-button ${large ? 'large' : ''} ${active ? 'active' : ''} ${className}`}
+    title={props.title ?? (typeof children === 'string' ? children : undefined)} {...props}>
+    <Icon size={large ? 27 : 15} strokeWidth={1.65} /><span>{children}</span>
+  </button>;
+}
+function Toggle({ icon, label, checked, onClick }: { icon: LucideIcon; label: string; checked: boolean; onClick: () => void }) {
+  return <Button icon={icon} aria-pressed={checked} onClick={onClick} className="ribbon-toggle"><span className={`ribbon-checkbox ${checked ? 'checked' : ''}`}>{checked && <Check size={10} />}</span>{label}</Button>;
+}
+export function Ribbon(p: Props) {
+  const [tab, setTab] = useState<Tab>('home');
+  const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const textDisabled = p.readOnly || p.element?.type !== 'text';
+  const objectDisabled = p.readOnly || !p.element;
+  const clipboardDisabled = objectDisabled || p.editingText;
+  const shapeDisabled = p.readOnly || !p.element || !['rect', 'ellipse'].includes(p.element.type);
+  const style = p.element?.style;
+  const fontSize = style?.fontSizePt ?? 24;
+  const currentZoom = p.zoom === 'fit' ? p.fitPercent : p.zoom;
+  const zoom = (delta: number) => p.onZoom(Math.max(25, Math.min(200, currentZoom + delta)));
+  function act(action: RibbonAction) { setMenu(null); p.onAction(action); }
+  function toggleMenu(id: string, event: MouseEvent<HTMLElement>) {
+    if (menu?.id === id) { setMenu(null); return; }
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const parent = root.current!.getBoundingClientRect();
+    trigger.current = event.currentTarget;
+    setMenu({ id, left: Math.min(bounds.left - parent.left, parent.width - 280), top: bounds.bottom - parent.top + 4 });
+  }
+  useEffect(() => {
+    if (!menu) return;
+    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setMenu(null); };
+    const keyboard = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setMenu(null); trigger.current?.focus(); }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const items = Array.from(root.current!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'));
+        if (!items.length) return;
+        event.preventDefault();
+        const current = items.indexOf(document.activeElement as HTMLButtonElement);
+        items[(current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+      }
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', keyboard);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboard); };
+  }, [menu]);
+  const action = (name: RibbonAction) => () => act(name);
+  const layoutLabels: Record<SlideLayout, string> = { blank: '空白', title: '标题页', content: '标题与正文', columns: '双栏内容' };
+  const menuItem = (label: string, Icon: LucideIcon, name: RibbonAction, disabled = false, shortcut?: string) =>
+    <button role="menuitem" disabled={disabled} onClick={action(name)}><Icon size={16} /><span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}</button>;
+  const slideControls = <>
+    <div className="ribbon-split">
+      <Button icon={FilePlus2} large disabled={p.readOnly} onClick={action('addSlide')}>新建页面</Button>
+      <button className="ribbon-split-arrow" aria-label="选择新建页面版式" aria-haspopup="menu" aria-expanded={menu?.id === 'layouts'} disabled={p.readOnly} onClick={event => toggleMenu('layouts', event)}><ChevronDown size={12} /></button>
+    </div>
+    <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2} onClick={action('deleteSlide')}>删除当前页</Button></div>
+  </>;
+  const textControls = <div className="ribbon-font-controls">
+    <div className="ribbon-font-row"><select aria-label="功能区字体" disabled={textDisabled} value={style?.fontFamily ?? 'Noto Sans CJK SC'} onChange={event => p.onStyle({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option></select>
+      <CommitField label="功能区字号" type="number" className="ribbon-font-size" value={fontSize} min={6} max={144} deck={p.deck} disabled={textDisabled} onCommit={(value, base) => p.onStyle({ fontSizePt: Number(value) }, base)} />
+      <IconButton label="增大字号" disabled={textDisabled || fontSize >= 144} onClick={() => p.onStyle({ fontSizePt: Math.min(144, fontSize + 2) })}><span className="font-grow">A<sup>+</sup></span></IconButton>
+      <IconButton label="减小字号" disabled={textDisabled || fontSize <= 6} onClick={() => p.onStyle({ fontSizePt: Math.max(6, fontSize - 2) })}><span className="font-grow small">A<sup>−</sup></span></IconButton>
+    </div>
+    <div className="ribbon-font-row"><IconButton label="加粗" active={style?.bold} aria-pressed={Boolean(style?.bold)} disabled={textDisabled} onClick={() => p.onStyle({ bold: !style?.bold })}><Bold size={16} /></IconButton><IconButton label="斜体" active={style?.italic} aria-pressed={Boolean(style?.italic)} disabled={textDisabled} onClick={() => p.onStyle({ italic: !style?.italic })}><Italic size={16} /></IconButton><IconButton label="下划线" active={style?.underline} aria-pressed={Boolean(style?.underline)} disabled={textDisabled} onClick={() => p.onStyle({ underline: !style?.underline })}><Underline size={16} /></IconButton>
+      <div className="ribbon-inline-divider" /><label className={`ribbon-color ${textDisabled ? 'disabled' : ''}`} title="文字颜色"><span style={{ borderBottomColor: style?.color ?? '#17213B' }}>A</span><input type="color" aria-label="功能区文字颜色" disabled={textDisabled} value={style?.color ?? '#17213B'} onChange={event => p.onStyle({ color: event.target.value })} /></label>
+      <Button icon={TextCursorInput} disabled={textDisabled} onClick={action('openProperties')}>文字属性</Button>
+    </div>
+  </div>;
+  const alignControls = <div className="ribbon-stack">
+    <div className="ribbon-font-row">{(['left', 'center', 'right'] as const).map((align, i) => {
+      const Icon = [AlignLeft, AlignCenter, AlignRight][i];
+      return <IconButton key={align} label={['文字左对齐', '文字居中', '文字右对齐'][i]} active={style?.align === align} disabled={textDisabled} onClick={() => p.onStyle({ align })}><Icon size={16} /></IconButton>;
+    })}</div>
+    <label className="ribbon-spacing"><span>行距</span><select aria-label="功能区行距" disabled={textDisabled} value={style?.lineHeight ?? 1.2} onChange={event => p.onStyle({ lineHeight: Number(event.target.value) })}>{[...new Set([1, 1.2, 1.5, 2, style?.lineHeight ?? 1.2])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value} 倍</option>)}</select></label>
+  </div>;
+  const shapeControls = <div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} aria-haspopup="menu" aria-expanded={menu?.id === 'shapes'} onClick={event => toggleMenu('shapes', event)}>形状 <ChevronDown size={11} /></Button>
+    <div className="ribbon-font-row"><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状填充"><span style={{ background: style?.fill ?? '#E7EEFF' }} /><input type="color" aria-label="功能区形状填充" disabled={shapeDisabled} value={style?.fill ?? '#E7EEFF'} onChange={event => p.onStyle({ fill: event.target.value })} /></label><span className="ribbon-small-label">填充</span><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状描边"><span style={{ border: `2px solid ${style?.stroke ?? '#536FE7'}`, background: '#FFFFFF' }} /><input type="color" aria-label="功能区形状描边" disabled={shapeDisabled} value={style?.stroke ?? '#536FE7'} onChange={event => p.onStyle({ stroke: event.target.value, strokeWidth: Math.max(1, style?.strokeWidth ?? 0) })} /></label><span className="ribbon-small-label">描边</span></div>
+  </div>;
+  return <div className="office-ribbon" ref={root}>
+    <nav className="ribbon-navigation" aria-label="演示文稿菜单">
+      <button className={`ribbon-file-tab ${menu?.id === 'file' ? 'selected' : ''}`} aria-haspopup="menu" aria-expanded={menu?.id === 'file'} onClick={event => toggleMenu('file', event)}>文件</button>
+      <div className="ribbon-tablist" role="tablist" aria-label="功能区选项卡" onKeyDown={event => {
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const focused = (event.target as HTMLElement).closest('[role="tab"]')?.id;
+        const focusedIndex = tabs.findIndex(item => `ribbon-tab-${item[0]}` === focused);
+        const current = focusedIndex >= 0 ? focusedIndex : tabs.findIndex(item => item[0] === tab);
+        const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+        setTab(tabs[index][0]); setMenu(null);
+        if (tabs[index][0] === 'agent') p.onAction('openAgent');
+        root.current?.querySelector<HTMLButtonElement>(`#ribbon-tab-${tabs[index][0]}`)?.focus();
+      }}>
+        {tabs.map(([id, label]) => <button key={id} id={`ribbon-tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="ribbon-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? 'selected' : ''} onClick={() => { setTab(id); setMenu(null); if (id === 'agent') p.onAction('openAgent'); }}>{id === 'agent' && <Sparkles size={13} />}{label}{id === 'agent' && p.pendingCount > 0 && <span className="ribbon-tab-count">{p.pendingCount}</span>}</button>)}
+      </div>
+      <div className="ribbon-context-label">{p.inPreview ? '正在审阅 Agent 草稿' : p.element ? `已选择 · ${p.element.name}` : '选择对象以使用格式工具'}</div>
+    </nav>
+    <div className="ribbon-panel" id="ribbon-panel" role="tabpanel" aria-labelledby={`ribbon-tab-${tab}`}>
+      {tab === 'home' && <>
+        <Group title="剪贴板"><Button icon={ClipboardPaste} large disabled={p.readOnly || !p.canPaste} onClick={action('paste')}>粘贴</Button><div className="ribbon-stack"><Button icon={Scissors} disabled={clipboardDisabled} onClick={action('cut')}>剪切</Button><Button icon={Copy} disabled={clipboardDisabled} onClick={action('copy')}>复制对象</Button></div></Group>
+        <Group title="幻灯片">{slideControls}</Group>
+        <Group title="字体">{textControls}</Group>
+        <Group title="段落">{alignControls}</Group>
+        <Group title="绘图">{shapeControls}</Group>
+        <Group title="编辑"><div className="ribbon-stack"><Button icon={Copy} disabled={clipboardDisabled} onClick={action('duplicateObject')}>创建副本</Button><Button icon={Trash2} disabled={objectDisabled} onClick={action('deleteObject')}>删除对象</Button></div></Group>
+      </>}
+      {tab === 'insert' && <>
+        <Group title="页面">{slideControls}</Group>
+        <Group title="文字与图片"><Button icon={Type} large disabled={p.readOnly} onClick={action('addText')}>文本</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('addImage')}>图片</Button></Group>
+        <Group title="基础形状"><Button icon={Square} large disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={Circle} large disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button></Group>
+        <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}</Group>
+      </>}
+      {tab === 'design' && <>
+        <Group title="当前页配色" className="palette-gallery">{pagePalettes.map(palette => <button key={palette.name} aria-label={palette.name} disabled={p.readOnly} className="palette-choice" onClick={() => p.onPalette(palette)} title={`应用${palette.name}到当前页，保留内容与位置`}><span className="palette-mini" aria-hidden="true" style={{ background: palette.background }}><b style={{ color: palette.heading }}>Aa</b><i style={{ background: palette.accent }} /><i style={{ background: palette.text }} /></span><span>{palette.name}</span></button>)}</Group>
+        <Group title="背景"><div className="ribbon-stack"><label className={`ribbon-background-control ${p.readOnly ? 'disabled' : ''}`}><span style={{ background: p.slide.background }} /><span>背景颜色</span><input aria-label="功能区页面背景" type="color" disabled={p.readOnly} value={p.slide.background} onChange={event => p.onBackground(event.target.value)} /></label><Button icon={Square} disabled={p.readOnly} onClick={() => p.onBackground('#FFFFFF')}>恢复白色</Button></div></Group>
+        <Group title="页面"><div className="ribbon-page-ratio"><span /><div>宽屏<br /><strong>16:9</strong></div></div></Group>
+      </>}
+      {tab === 'arrange' && <>
+        <Group title="对象层级"><div className="ribbon-stack"><Button icon={BringToFront} disabled={objectDisabled} onClick={action('front')}>置于顶层</Button><Button icon={SendToBack} disabled={objectDisabled} onClick={action('back')}>置于底层</Button></div><div className="ribbon-stack"><Button icon={ArrowUp} disabled={objectDisabled} onClick={action('forward')}>上移一层</Button><Button icon={ArrowDown} disabled={objectDisabled} onClick={action('backward')}>下移一层</Button></div></Group>
+        <Group title="对齐到幻灯片"><div className="ribbon-alignment-grid">{([
+          ['alignLeft', '页面左对齐', ArrowLeftToLine], ['alignCenter', '页面水平居中', AlignCenter], ['alignRight', '页面右对齐', ArrowRightToLine],
+          ['alignTop', '页面顶端对齐', ArrowUpToLine], ['alignMiddle', '页面垂直居中', Minus], ['alignBottom', '页面底端对齐', ArrowDownToLine],
+        ] as [RibbonAction, string, LucideIcon][]).map(([name, label, Icon]) => <IconButton key={name} label={label} disabled={objectDisabled} onClick={action(name)}><Icon size={17} /></IconButton>)}</div></Group>
+        <Group title="旋转"><div className="ribbon-stack"><Button icon={RotateCcw} disabled={objectDisabled} onClick={action('rotateLeft')}>向左旋转 90°</Button><Button icon={RotateCw} disabled={objectDisabled} onClick={action('rotateRight')}>向右旋转 90°</Button></div><Button icon={MousePointer2} disabled={objectDisabled} onClick={action('resetRotation')}>重置角度</Button></Group>
+        <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={Math.round(p.element?.geometry[field] ?? 0)} className="ribbon-geometry-input" deck={p.deck} disabled={objectDisabled} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
+      </>}
+      {tab === 'slideshow' && <>
+        <Group title="开始放映"><Button icon={Play} large onClick={action('presentStart')}>从头开始</Button><Button icon={Play} large onClick={action('presentCurrent')}>从当前页开始</Button></Group>
+        <Group title="放映提示"><div className="ribbon-shortcut-guide"><span><kbd>←</kbd><kbd>→</kbd> 切换页面</span><span><kbd>Esc</kbd> 退出放映</span></div></Group>
+        <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button></Group>
+      </>}
+      {tab === 'view' && <>
+        <Group title="显示辅助"><div className="ribbon-stack"><Toggle icon={Grid2X2} label="页面网格" checked={p.view.grid} onClick={() => p.onView('grid', !p.view.grid)} /><Toggle icon={Ruler} label="像素标尺" checked={p.view.rulers} onClick={() => p.onView('rulers', !p.view.rulers)} /></div><div className="ribbon-stack"><Toggle icon={Plus} label="中心参考线" checked={p.view.guides} onClick={() => p.onView('guides', !p.view.guides)} /><Toggle icon={PanelLeft} label="页面缩略图" checked={p.view.thumbnails} onClick={() => p.onView('thumbnails', !p.view.thumbnails)} /></div></Group>
+        <Group title="显示比例"><Button icon={Maximize2} large active={p.zoom === 'fit'} onClick={() => p.onZoom('fit')}>适应窗口</Button><Button icon={ZoomIn} large active={p.zoom === 100} onClick={() => p.onZoom(100)}>100%</Button><div className="ribbon-stack"><Button icon={ZoomIn} disabled={currentZoom >= 200} onClick={() => zoom(10)}>放大</Button><Button icon={ZoomOut} disabled={currentZoom <= 25} onClick={() => zoom(-10)}>缩小</Button></div></Group>
+        <Group title="工作面板"><div className="ribbon-stack"><Toggle icon={PanelRight} label="右侧面板" checked={p.view.inspector} onClick={() => p.onView('inspector', !p.view.inspector)} /><Button icon={Sparkles} onClick={action('openAgent')}>Agent 工作区</Button></div></Group>
+      </>}
+      {tab === 'agent' && <>
+        <Group title="Codex 创作"><Button icon={Copy} large onClick={action('copyAgentPrompt')}>复制创作指令</Button><Button icon={Sparkles} large onClick={action('openAgent')}>操作记录</Button></Group>
+        <Group title="修改审阅"><Button icon={Layers} large onClick={action('reviewProposal')}>查看修改{p.pendingCount > 0 && `（${p.pendingCount}）`}</Button><Button icon={FileText} large disabled={!p.inPreview} onClick={action('returnFormal')}>返回正式稿</Button></Group>
+        <Group title="跟随与接管"><div className="ribbon-agent-follow"><Toggle icon={MousePointer2} label="跟随 Agent" checked={p.follow} onClick={() => p.onFollow(!p.follow)} /><span>手工编辑时停止跟随</span></div></Group>
+      </>}
+    </div>
+    {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
+      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
+      {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(['blank', 'title', 'content', 'columns'] as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
+      {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}</>}
+    </div>}
+  </div>;
+}

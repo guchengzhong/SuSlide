@@ -20,7 +20,8 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
         rotate: ((g.rotation % 360) + 360) % 360, objectName: element.id };
       if (element.type === 'text') {
         slide.addText(element.text, { ...position, fontFace: style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : style.fontFamily, fontSize: style.fontSizePt,
-          bold: style.bold, color: style.color.slice(1), align: style.align, valign: 'top',
+          bold: style.bold, italic: Boolean(style.italic), underline: style.underline ? { style: 'sng' } : undefined,
+          lineSpacingMultiple: style.lineHeight ?? 1.2, color: style.color.slice(1), align: style.align, valign: 'top',
           margin: 0, breakLine: false, paraSpaceAfter: 0, transparency: (1 - style.opacity) * 100, lang: 'zh-CN' });
       } else if (element.type === 'image') {
         const asset = assets.get(element.assetId!);

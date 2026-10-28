@@ -8,21 +8,21 @@ const toolLabels: Record<string, string> = {
   object_get: '读取对象', slide_preview: '查看页面预览', proposal_create: '提交修改提案', proposal_status: '查看审阅状态', proposal_validate: '检查修改',
 };
 const statusLabels = { pending: '待审阅', applied: '已应用', rejected: '已拒绝', conflict: '内容冲突' };
+export async function copyCodexInstruction(deck: Deck, notify: (text: string) => void) {
+  const prompt = `请通过 Mappt MCP 操作文稿《${deck.title}》（deckId: ${deck.id}）。先读取页面结构和目标对象版本，把第一页标题改为“和 Agent 一起，让想法成为演示”。只改标题，保留其他对象。通过 proposal_create 提交提案并查看预览，等待我在网页批准。`;
+  try { await navigator.clipboard.writeText(prompt); notify('已复制 Codex 指令，粘贴到连接 Mappt 的 Codex 会话即可'); }
+  catch { notify('剪贴板不可用，请在 Codex 中要求读取当前文稿并提交局部修改提案'); }
+}
 type Props = { deck: Deck; proposals: Proposal[]; events: EventRecord[]; follow: boolean; previewId: string | null;
   processing: string | null; onFollow: (value: boolean) => void; onPreview: (proposal: Proposal, target?: OperationDetail) => void;
   onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
 export function AgentPanel({ deck, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
   const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
-  async function copyPrompt() {
-    const prompt = `请通过 Mappt MCP 操作文稿《${deck.title}》（deckId: ${deck.id}）。先读取页面结构和目标对象版本，把第一页标题改为“和 Agent 一起，让想法成为演示”。只改标题，保留其他对象。通过 proposal_create 提交提案并查看预览，等待我在网页批准。`;
-    try { await navigator.clipboard.writeText(prompt); notify('已复制 Codex 指令，粘贴到连接 Mappt 的 Codex 会话即可'); }
-    catch { notify('剪贴板不可用，请在 Codex 中要求读取当前文稿并提交局部修改提案'); }
-  }
   return <div className="agent-panel">
     <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Codex 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
       <p className="agent-explanation">让 Agent 改写、排版或创建页面。具体修改会实时出现在这里，由你决定是否应用。</p>
-      <button className="copy-prompt" onClick={copyPrompt}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
+      <button className="copy-prompt" onClick={() => { void copyCodexInstruction(deck, notify); }}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
     </section>
     <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
     <div className="panel-section proposal-section"><div className="section-title"><span>修改提案</span><span className="count-badge">{pendingCount}</span></div>

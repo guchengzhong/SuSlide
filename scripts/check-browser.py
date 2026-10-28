@@ -116,6 +116,7 @@ with sync_playwright() as pw:
     checks.append('两个浏览器会话同字段冲突，保留新内容与本地候选')
     page2_context.close()
 
+    page.get_by_role('tab', name='插入', exact=True).click()
     page.get_by_role('button', name='矩形', exact=True).click()
     wait_for(lambda d: any(e['type'] == 'rect' for s in d['slides'] for e in s['elements']), '插入原生矩形')
     page.get_by_label('对象width').fill('330')
@@ -151,7 +152,8 @@ with sync_playwright() as pw:
         assert len(pictures) == 1
         assert pictures[0].find('.//a:alphaModFix', ns).attrib['amt'] == '50000'
     checks.append('PPTX 保留原生图片对象及透明度')
-    page.get_by_role('button', name='删除选中对象', exact=True).click()
+    page.get_by_role('tab', name='开始', exact=True).click()
+    page.get_by_role('button', name='删除对象', exact=True).click()
     wait_for(lambda d: not any(e['type'] == 'image' for s in d['slides'] for e in s['elements']), '删除图片对象')
 
     page.get_by_role('button', name='新建页面', exact=True).click()

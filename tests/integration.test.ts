@@ -124,3 +124,13 @@ test('导出 PPTX 含真实文本框和形状，保留中文文字；旧版本�
   assert.equal(check.status, 0, check.stderr);
   await request(`/api/decks/${deck.id}/export.pptx?revision=1`, undefined, 409);
 });
+test('文字斜体、下划线和行距可保存，并导出为原生文本格式', async () => {
+  const deck = await fixture();
+  const slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const current = (await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setStyle', slideId, objectId, style: { italic: true, underline: true, lineHeight: 1.5 } }]))).deck;
+  assert.equal(current.slides[0].elements[0].style.lineHeight, 1.5);
+  const response = await fetch(`${base}/api/decks/${deck.id}/export.pptx`, { headers: { Authorization: `Bearer ${editor}` } });
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const check = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));r=E.fromstring(z.read("ppt/slides/slide1.xml"));ns={"a":"http://schemas.openxmlformats.org/drawingml/2006/main"};p=r.find(".//a:rPr",ns);assert p.get("i") in ("1","true");assert p.get("u")=="sng";assert r.find(".//a:lnSpc/a:spcPct",ns).get("val")=="150000"'], { input: bytes, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+});

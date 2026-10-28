@@ -17,6 +17,9 @@ export const styleSchema = z.object({
   fontFamily: z.string().min(1).max(100),
   fontSizePt: z.number().min(6).max(144),
   bold: z.boolean(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  lineHeight: z.number().min(0.8).max(3).optional(),
   align: z.enum(['left', 'center', 'right']),
   opacity: z.number().min(0).max(1),
 });
@@ -71,6 +74,7 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
+  z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
   z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
@@ -98,7 +102,7 @@ export class DocumentError extends Error {
 export const defaultStyle: Style = {
   fill: '#E7EEFF', stroke: '#4F6FE8', strokeWidth: 0,
   color: '#17213B', fontFamily: 'Noto Sans CJK SC', fontSizePt: 24,
-  bold: false, align: 'left', opacity: 1,
+  bold: false, italic: false, underline: false, lineHeight: 1.2, align: 'left', opacity: 1,
 };
 export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'id' | 'type'>): ElementInput {
   return {
@@ -163,6 +167,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); break;
       case 'deleteSlide': add(deck.id, 'slides'); add(op.slideId, 'all'); break;
       case 'reorderSlides': add(deck.id, 'slides'); break;
+      case 'reorderElements': add(op.slideId, 'elements'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
       case 'renameDeck': add(deck.id, 'title'); break;
@@ -238,7 +243,15 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       details.push({ type: op.type, label: '调整页面顺序' });
     } else {
       const slide = slideOf(deck, op.slideId);
-      if (op.type === 'renameSlide') {
+      if (op.type === 'reorderElements') {
+        if (op.objectIds.length !== slide.elements.length || new Set(op.objectIds).size !== slide.elements.length || op.objectIds.some(id => !slide.elements.some(element => element.id === id))) {
+          throw new DocumentError(422, 'INVALID_ELEMENT_ORDER', '层级顺序必须包含当前页全部对象且不能重复');
+        }
+        inverse.unshift({ type: 'reorderElements', slideId: slide.id, objectIds: slide.elements.map(element => element.id) });
+        slide.elements = op.objectIds.map(id => slide.elements.find(element => element.id === id)!);
+        slide.fieldVersions.elements++;
+        details.push({ type: op.type, slideId: slide.id, label: '调整对象层级' });
+      } else if (op.type === 'renameSlide') {
         inverse.unshift({ type: op.type, slideId: slide.id, name: slide.name });
         details.push({ type: op.type, slideId: slide.id, label: '重命名页面', before: slide.name, after: op.name });
         slide.name = op.name; slide.fieldVersions.name++;
@@ -274,9 +287,10 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
             after: `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}` });
           element.fieldVersions.geometry++; element.version++;
         } else if (op.type === 'setStyle') {
-          inverse.unshift({ ...op, style: { ...element.style } });
+          const previous = { italic: false, underline: false, lineHeight: 1.2, ...element.style };
+          inverse.unshift({ ...op, style: previous });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).join('、') });
-          element.style = styleSchema.parse({ ...element.style, ...op.style }); element.fieldVersions.style++; element.version++;
+          element.style = styleSchema.parse({ ...previous, ...op.style }); element.fieldVersions.style++; element.version++;
         }
       }
       slide.version++;
@@ -289,7 +303,11 @@ export function layoutWarnings(deck: Deck) {
   return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
     const g = element.geometry;
     const warnings: { slideId: string; objectId: string; message: string }[] = [];
-    if (g.x < 0 || g.y < 0 || g.x + g.width > 1280 || g.y + g.height > 720) {
+    const angle = g.rotation * Math.PI / 180;
+    const width = Math.abs(g.width * Math.cos(angle)) + Math.abs(g.height * Math.sin(angle));
+    const height = Math.abs(g.width * Math.sin(angle)) + Math.abs(g.height * Math.cos(angle));
+    const left = g.x + (g.width - width) / 2, top = g.y + (g.height - height) / 2;
+    if (left < -0.01 || top < -0.01 || left + width > 1280.01 || top + height > 720.01) {
       warnings.push({ slideId: slide.id, objectId: element.id, message: '对象超出页面边界' });
     }
     return warnings;

@@ -27,9 +27,9 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       const fontSize = s.fontSizePt * 96 / 72;
       const anchor = s.align === 'center' ? 'middle' : s.align === 'right' ? 'end' : 'start';
       const x = s.align === 'center' ? g.width / 2 : s.align === 'right' ? g.width : 0;
-      const text = lines(element.text, g.width, fontSize).map((line, i) => `<tspan x="${x}" y="${fontSize * (0.94 + i * 1.2)}">${escape(line)}</tspan>`).join('');
+      const text = lines(element.text, g.width, fontSize).map((line, i) => `<tspan x="${x}" y="${fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
       const family = s.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : s.fontFamily;
-      content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" text-anchor="${anchor}">${text}</text>`;
+      content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
     } else if (element.type === 'image') {
       const asset = await getAsset(element.assetId!);
       content = `<image href="data:${asset.mime};base64,${asset.data.toString('base64')}" width="${g.width}" height="${g.height}" preserveAspectRatio="none"/>`;

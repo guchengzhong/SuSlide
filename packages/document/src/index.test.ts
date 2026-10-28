@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, dependenciesFor, DocumentError, makeElement, newDeck, type Deck, type Operation } from './index.ts';
+import { applyBatch, dependenciesFor, DocumentError, layoutWarnings, makeElement, newDeck, type Deck, type Operation } from './index.ts';
 
 function apply(deck: Deck, ops: Operation[], key = 'request') {
   return applyBatch(deck, { idempotencyKey: key, readSet: dependenciesFor(deck, ops), ops });
@@ -83,4 +83,34 @@ test('重复对象 ID、无效坐标和最后一页删除均被拒绝', () => {
   assert.throws(() => apply(base, [{ type: 'setGeometry', slideId: 'slide_a', objectId: 'title', geometry: { width: -5 } }]));
   const one = newDeck('one', '一页', 'only');
   assert.throws(() => apply(one, [{ type: 'deleteSlide', slideId: 'only' }]));
+});
+test('旧文稿新增文字样式后，撤销正确恢复未声明的默认样式', () => {
+  const base = sample();
+  delete base.slides[0].elements[0].style.italic;
+  delete base.slides[0].elements[0].style.underline;
+  delete base.slides[0].elements[0].style.lineHeight;
+  const changed = apply(base, [{ type: 'setStyle', slideId: 'slide_a', objectId: 'title', style: { italic: true, underline: true, lineHeight: 1.5 } }]);
+  const colorChanged = apply(changed.deck, [{ type: 'setStyle', slideId: 'slide_a', objectId: 'title', style: { color: '#FF0000' } }]).deck;
+  assert.equal(colorChanged.slides[0].elements[0].style.italic, true);
+  assert.equal(colorChanged.slides[0].elements[0].style.lineHeight, 1.5);
+  const restored = applyBatch(changed.deck, { idempotencyKey: 'undo_format', readSet: changed.undoReadSet, ops: changed.inverse }).deck;
+  assert.equal(restored.slides[0].elements[0].style.italic, false);
+  assert.equal(restored.slides[0].elements[0].style.underline, false);
+  assert.equal(restored.slides[0].elements[0].style.lineHeight, 1.2);
+});
+test('调整层级后撤销，保留之后发生的文字修改', () => {
+  const base = apply(sample(), [{ type: 'addElement', slideId: 'slide_a', element: makeElement({ id: 'box', type: 'rect' }) }]).deck;
+  const ordered = apply(base, [{ type: 'reorderElements', slideId: 'slide_a', objectIds: ['box', 'title'] }]);
+  assert.deepEqual(ordered.deck.slides[0].elements.map(e => e.id), ['box', 'title']);
+  const edited = apply(ordered.deck, [{ type: 'setText', slideId: 'slide_a', objectId: 'title', text: '层级调整后的新内容' }]).deck;
+  const restored = applyBatch(edited, { idempotencyKey: 'undo_order', readSet: ordered.undoReadSet, ops: ordered.inverse }).deck;
+  assert.deepEqual(restored.slides[0].elements.map(e => e.id), ['title', 'box']);
+  assert.equal(restored.slides[0].elements[0].text, '层级调整后的新内容');
+  assert.throws(() => apply(base, [{ type: 'reorderElements', slideId: 'slide_a', objectIds: ['title'] }]));
+});
+test('旋转对象按可见边界检查越界，不因未旋转框为负坐标误报', () => {
+  const inside = apply(sample(), [{ type: 'setGeometry', slideId: 'slide_a', objectId: 'title', geometry: { x: -125, y: 285, width: 400, height: 150, rotation: 90 } }]).deck;
+  assert.equal(layoutWarnings(inside).length, 0);
+  const outside = apply(inside, [{ type: 'setGeometry', slideId: 'slide_a', objectId: 'title', geometry: { x: -130 } }]).deck;
+  assert.equal(layoutWarnings(outside).length, 1);
 });
