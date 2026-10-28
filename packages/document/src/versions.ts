@@ -1,6 +1,6 @@
 import { dependencyValue, resolveGeometry, type Deck, type Element, type Slide } from './index.ts';
 
-export const versionFieldLabels = { title: '文稿名称', theme: '整稿主题', footer: '页码页脚', logo: '统一 Logo', name: '名称', background: '背景', layout: '版式', groups: '组合', elements: '图层顺序', text: '文字/段落', style: '外观', geometry: '位置/尺寸', state: '锁定/隐藏', image: '图片', connector: '连接线', table: '表格数据', chart: '图表数据' };
+export const versionFieldLabels = { title: '文稿名称', theme: '整稿主题', footer: '页码页脚', logo: '统一 Logo', name: '名称', notes: '演讲者备注', background: '背景', layout: '版式', groups: '组合', elements: '图层顺序', text: '文字/段落', style: '外观', geometry: '位置/尺寸', state: '锁定/隐藏', image: '图片', connector: '连接线', table: '表格数据', chart: '图表数据' };
 export type VersionField = keyof typeof versionFieldLabels;
 export type ObjectChange = { id: string; name: string; type: string; status: 'added' | 'removed' | 'changed'; fields: VersionField[] };
 export type SlideChange = { id: string; name: string; beforeIndex: number | null; afterIndex: number | null; status: 'added' | 'removed' | 'changed' | 'moved' | 'unchanged'; fields: VersionField[]; objects: ObjectChange[] };
@@ -31,7 +31,7 @@ export function compareDecks(before: Deck, after: Deck): DeckComparison {
       const av = elementValues(before, old!, a), bv = elementValues(after, next!, b), keys = Object.keys(av) as VersionField[], fields = keys.filter(k => different(av[k], bv[k]));
       if (fields.length || a.type !== b.type) changes.push({ id: objectId, name: b.name, type: b.type, status: 'changed', fields });
     }
-    const fields = old && next ? (['name', 'background', 'layout', 'groups', 'elements'] as const).filter(field => different(dependencyValue(before, { targetId: id, field }), dependencyValue(after, { targetId: id, field }))) : [];
+    const fields = old && next ? (['name', 'notes', 'background', 'layout', 'groups', 'elements'] as const).filter(field => different(dependencyValue(before, { targetId: id, field }), dependencyValue(after, { targetId: id, field }))) : [];
     return { id, name: (next ?? old)!.name, beforeIndex, afterIndex, fields, objects: changes,
       status: !old ? 'added' : !next ? 'removed' : fields.length || changes.length ? 'changed' : beforeIndex !== afterIndex ? 'moved' : 'unchanged' };
   });

@@ -15,6 +15,8 @@ import { FooterDialog } from './FooterDialog.tsx';
 import { VersionDialog } from './VersionDialog.tsx';
 import { CollaborationDialog } from './CollaborationDialog.tsx';
 import { CommentsPanel } from './CommentsPanel.tsx';
+import { NotesPanel } from './NotesPanel.tsx';
+import { PresenterView } from './PresenterView.tsx';
 import { roleLabels } from './AuthShell.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
@@ -51,11 +53,12 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
-  const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true });
+  const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true, notes: false });
   const [alignmentTarget, setAlignmentTarget] = useState<'slide' | 'selection'>('selection');
   const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
   const [presenting, setPresenting] = useState(false);
+  const [presenter,setPresenter] = useState<{deck:Deck;index:number}|null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   const area = useRef<HTMLDivElement>(null);
@@ -115,15 +118,16 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       const { width, height } = entries[0].contentRect;
       setFitWidth(Math.max(240, Math.floor(Math.min(width - 72, (height - 130) * 16 / 9))));
     });
-    observer.observe(area.current);
+    observer.observe(area.current.querySelector('.canvas-scroll-area') ?? area.current);
     return () => observer.disconnect();
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setCommentContext(null); setCollaborationOpen(false); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setCommentContext(null); setCollaborationOpen(false); setPresenter(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
+    if (target?.type === 'setNotes' || !target && value.details.some(d => d.type === 'setNotes')) setView(v => ({...v,notes:true}));
     setSlideId(target?.slideId ?? value.details.find(d => d.slideId)?.slideId ?? value.draft.slides[0]?.id ?? null);
     const detail = target ?? value.details.find(d => d.objectId);
     setAgentCellFocus(detail?.cellId ?? detail?.seriesId ?? null);
@@ -134,12 +138,12 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (!follow || !proposals[0] || proposals[0].status !== 'pending' || latestFollowed.current === proposals[0].id) return;
     latestFollowed.current = proposals[0].id; showProposal(proposals[0]);
   }, [proposals, follow]);
-  async function edit(ops: Operation[], base?: Deck) {
+  async function edit(ops: Operation[], base?: Deck, idempotencyKey?: string) {
     if (readOnly) { if (workspace.access && !workspace.access.canEdit) notify('当前没有编辑权限，候选内容仍保留。'); return null; }
     setFollow(false);
     activeEdits.current++;
     try {
-      const operationId = await workspace.submit(ops, base);
+      const operationId = await workspace.submit(ops, base, idempotencyKey);
       if (operationId) { setUndoStack(list => [...list, operationId]); setRedoStack([]); }
       return operationId;
     } finally { activeEdits.current--; }
@@ -193,6 +197,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (duplicate) copied.forEach((item, i) => { item.connector = copyConnector(slide, slide.elements[i], idMap as Map<string, string>); });
     const groups = duplicate ? slide.groups?.map(group => ({ id: uid('group'), name: group.name, objectIds: group.objectIds.map(old => idMap.get(old)!) })) : undefined;
     const result = await edit([{ type: 'addSlide', slideId: id, name: duplicate ? `${slide.name} 副本` : `第 ${deck.slides.length + 1} 页`,
+      ...(duplicate && slide.notes !== undefined ? {notes:slide.notes} : {}),
       background: duplicate ? slide.background : deck.theme?.colors.background ?? '#FFFFFF',
       themeBackground: duplicate ? slide.themeBackground : deck.theme ? true : undefined,
       elements: copied, groups, layout: duplicate ? copySlideLayout(slide, idMap as Map<string, string>) : newLayout,
@@ -499,6 +504,8 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       const current = deckRef.current?.slides.find(s => s.id === slide?.id)?.elements.find(e => e.id === element?.id);
       if (current) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (current.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return;
     }
+    if (action === 'toggleNotes') { setView(v => ({...v,notes:!v.notes})); return; }
+    if (action === 'presenter') { if (deck && !proposal) { setFollow(false); setPresenter({deck:structuredClone(deck),index:Math.max(0,deck.slides.findIndex(s => s.id === slide?.id))}); } return; }
     if (action === 'presentStart' || action === 'presentCurrent') { if (action === 'presentStart' && viewDeck) setSlideId(viewDeck.slides[0].id); setPresenting(true); return; }
     if (action === 'openProperties' || action === 'openAgent') { openPanel(action === 'openAgent' ? 'agent' : 'properties'); return; }
     if (action === 'copyAgentPrompt') { if (deck) void copyCodexInstruction(deck, notify); return; }
@@ -516,7 +523,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (event.defaultPrevented || event.isComposing) return;
-      if (versionsOpen || collaborationOpen) return;
+      if (versionsOpen || collaborationOpen || presenter) return;
       if (presenting) {
         if (event.key === 'Escape') setPresenting(false);
         const index = viewDeck?.slides.findIndex(s => s.id === slide?.id) ?? 0;
@@ -593,6 +600,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
             onFinish={save => { void finishText(save); }} onSelectionStyle={style => setTextSelectionStyle(previous => JSON.stringify(previous) === JSON.stringify(style) ? previous : style)} />}
         </div>}
         <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : singleGroup ? `${singleGroup.name} · ${selection.length} 个对象 · Ctrl＋Shift＋G 取消组合` : selection.length > 1 ? `已选择 ${selection.length} 个对象 · 拖动整体移动 · 方向键微调` : 'Shift 多选 · 空白处拖动框选 · Alt 拖动暂不吸附'}</div></div></div>
+        {view.notes && deck && slide && <NotesPanel key={`${session.user.id}:${deck.id}`} deck={deck} slideId={slide.id} userId={session.user.id} readOnly={readOnly} preview={proposal ? sourceSlide : undefined} onSave={async (id,notes,version,key) => Boolean(await edit([{type:'setNotes',slideId:id,notes}],{...deck,slides:deck.slides.map(s => s.id===id ? {...s,fieldVersions:{...s.fieldVersions,notes:version}} : s)},key))} onDiscard={workspace.discardPending} onClose={() => setView(v => ({...v,notes:false}))} notify={notify}/>}
       </div>
       {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : tab === 'comments' ? 'comments-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button><button aria-label="评论面板" className={tab === 'comments' ? 'selected' : ''} onClick={openComments}><MessageSquare size={13}/> 评论{workspace.commentSummary.open>0&&<span>{workspace.commentSummary.open}</span>}</button></div>
         <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly} readOnlyLabel={!workspace.access?.canEdit && workspace.access ? `当前为${roleLabels[workspace.access.role]}，可以查看与导出文稿。` : proposal ? '正在查看 Agent 草稿，返回正式稿后可编辑。' : processing === 'undo' ? '正在撤销或重做，完成后即可编辑。' : '正在打开文稿…'}
@@ -601,7 +609,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
-    <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><button className="status-version" aria-label="查看版本记录" disabled={loading || Boolean(processing)} onClick={() => perform('versionHistory')}>版本 {deck?.revision ?? '—'}</button><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
+    <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><button className="status-notes" aria-label="显示演讲者备注" aria-pressed={view.notes} disabled={!deck} onClick={() => perform('toggleNotes')}><FileText size={12}/>备注</button><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><button className="status-version" aria-label="查看版本记录" disabled={loading || Boolean(processing)} onClick={() => perform('versionHistory')}>版本 {deck?.revision ?? '—'}</button><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {tableEdit && <TableDialog deck={tableEdit.deck} slideId={tableEdit.slideId} element={tableEdit.element} initialCellId={tableEdit.cellId} onClose={() => { setTableEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
@@ -618,5 +626,6 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     {workspace.message && <div className="toast" role="status"><AlertCircle size={17} /><span>{workspace.message}</span><button aria-label="关闭提示" onClick={() => notify('')}><X size={14} /></button></div>}
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}
     {presenting && slide && <div className="presentation-overlay"><div className="presentation-top"><span>{deck?.title}</span><button onClick={() => setPresenting(false)}><X size={18} /> 退出演示</button></div><div className="presentation-slide"><SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={Math.min(innerWidth - 100, (innerHeight - 150) * 16 / 9)} /></div><div className="presentation-controls"><IconButton label="上一页" disabled={viewDeck?.slides[0]?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (index > 0) setSlideId(viewDeck!.slides[index - 1].id); }}><ChevronLeft size={20} /></IconButton><span>{viewDeck!.slides.findIndex(s => s.id === slide.id) + 1} / {viewDeck!.slides.length}</span><IconButton label="下一页" disabled={viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (viewDeck!.slides[index + 1]) setSlideId(viewDeck!.slides[index + 1].id); }}><ChevronRight size={20} /></IconButton></div></div>}
+    {presenter && <PresenterView deck={presenter.deck} initialIndex={presenter.index} onClose={() => {setPresenter(null);area.current?.focus({preventScroll:true});}}/>}
   </div>;
 }

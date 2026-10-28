@@ -88,13 +88,14 @@ export type ElementGroup = GroupInput & { version: number };
 export type Slide = {
   id: string;
   name: string;
+  notes?: string;
   background: string;
   themeBackground?: boolean;
   layout?: SlideLayout;
   elements: Element[];
   groups?: ElementGroup[];
   version: number;
-  fieldVersions: { name: number; background: number; elements: number; groups?: number; layout?: number };
+  fieldVersions: { name: number; background: number; elements: number; groups?: number; layout?: number; notes?: number };
 };
 export type Deck = {
   id: string;
@@ -111,7 +112,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'footer', 'logo', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector', 'table', 'chart', 'data']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'logo', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'notes', 'text', 'geometry', 'style', 'state', 'image', 'connector', 'table', 'chart', 'data']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -121,7 +122,9 @@ export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidd
 export type ObjectState = z.infer<typeof objectStateSchema>;
 const imagePatchSchema = z.object({ assetId: idSchema.nullable().optional(), crop: cropSchema.optional(), fit: imageFitSchema.optional() }).refine(p => Object.keys(p).length > 0, '缺少图片修改');
 export type ImagePatch = z.infer<typeof imagePatchSchema>;
+const notesSchema = z.string().max(20000, '每页备注最多 20,000 字').refine(t => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(t), '备注包含不支持的控制字符');
 export const operationSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('setNotes'), slideId: idSchema, notes: notesSchema }),
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
   z.object({ type: z.literal('setConnector'), slideId: idSchema, objectId: idSchema, connector: connectorSchema }),
@@ -142,7 +145,7 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
-  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), notes: notesSchema.optional(), background: color.optional(), themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
   z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
@@ -235,6 +238,7 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
   for (const slide of deck.slides) {
     if (slide.id === targetId) {
       if (field === 'all') return slide.version;
+      if (field === 'notes') return slide.fieldVersions.notes ?? 1;
       if (field === 'name' || field === 'background' || field === 'elements') return slide.fieldVersions[field];
       if (field === 'layout') return slide.fieldVersions.layout ?? 1;
       if (field === 'groups') return slide.fieldVersions.groups ?? 1;
@@ -316,6 +320,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'groupElements': add(op.slideId, 'groups'); add(op.slideId, 'elements'); created.add(op.groupId); break;
       case 'ungroupElements': add(op.slideId, 'groups'); add(op.groupId, 'all'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
+      case 'setNotes': add(op.slideId, 'notes'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
       case 'setTheme': add(deck.id, op.applyToContent === false ? 'theme' : 'all'); break;
       case 'setLogo': add(deck.id, 'logo'); break;
@@ -431,7 +436,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (deck.slides.length >= 100) throw new DocumentError(422, 'SLIDE_LIMIT', '原型最多支持 100 页');
       const version = assertAvailableId(deck, op.slideId, Boolean(options.restore));
       const slide: Slide = { id: op.slideId, name: op.name, background: op.themeBackground && deck.theme && !options.restore ? deck.theme.colors.background : op.background ?? deck.theme?.colors.background ?? '#FFFFFF',
-        ...(op.themeBackground !== undefined ? { themeBackground: op.themeBackground } : op.background === undefined && deck.theme ? { themeBackground: true } : {}), ...(op.layout ? { layout: structuredClone(op.layout) } : {}), elements: [], version, fieldVersions: { name: version, background: version, elements: version, layout: version } };
+        ...(op.themeBackground !== undefined ? { themeBackground: op.themeBackground } : op.background === undefined && deck.theme ? { themeBackground: true } : {}), ...(op.notes !== undefined ? { notes: op.notes } : {}), ...(op.layout ? { layout: structuredClone(op.layout) } : {}), elements: [], version, fieldVersions: { name: version, background: version, elements: version, layout: version, notes: version } };
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
@@ -450,7 +455,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (!options.restore) slide.elements.forEach(editable);
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
-      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, themeBackground: slide.themeBackground, layout: slide.layout, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
+      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, notes: slide.notes, background: slide.background, themeBackground: slide.themeBackground, layout: slide.layout, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
       deck.deletedIds[slide.id] = slide.version + 1;
       slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; if (e.table) retireTable(deck, e.table); if (e.chart) retireChart(deck, e.chart); });
       slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
@@ -507,6 +512,10 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         slide.elements = op.objectIds.map(id => slide.elements.find(element => element.id === id)!);
         slide.fieldVersions.elements++;
         details.push({ type: op.type, slideId: slide.id, label: '调整对象层级' });
+      } else if (op.type === 'setNotes') {
+        inverse.unshift({ type: 'setNotes', slideId: slide.id, notes: slide.notes ?? '' });
+        details.push({ type: op.type, slideId: slide.id, label: '修改演讲者备注', before: slide.notes ?? '', after: op.notes });
+        slide.notes = op.notes; slide.fieldVersions.notes = (slide.fieldVersions.notes ?? 1) + 1;
       } else if (op.type === 'renameSlide') {
         inverse.unshift({ type: op.type, slideId: slide.id, name: slide.name });
         details.push({ type: op.type, slideId: slide.id, label: '重命名页面', before: slide.name, after: op.name });

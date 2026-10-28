@@ -4,7 +4,7 @@ import {
   ArrowRightToLine, ArrowUp, ArrowUpToLine, ArrowLeftRight, ArrowUpDown, Bold, BringToFront, Check,
   ChevronDown, Circle, ClipboardPaste, Copy, Crop, Download, FilePlus2, FileText, RefreshCw,
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
-  PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
+  PanelLeft, PanelRight, Monitor, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, Users, MessageSquare, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
@@ -24,10 +24,10 @@ export type RibbonAction =
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'clearImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
   | 'restoreThemeStyle' | 'themeBackground' | 'editLogo' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
-  | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent' | 'openComments' | 'openCollaboration'
+  | 'presentStart' | 'presentCurrent' | 'presenter' | 'toggleNotes' | 'openProperties' | 'openAgent' | 'openComments' | 'openCollaboration'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = import('@mappt/document').LayoutName;
-export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; snap: boolean; thumbnails: boolean; inspector: boolean };
+export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; snap: boolean; thumbnails: boolean; inspector: boolean; notes: boolean };
 export type PagePalette = { name: string; background: string; heading: string; text: string; accent: string };
 export const pagePalettes: PagePalette[] = [
   { name: '清透蓝', background: '#FFFFFF', heading: '#17213B', text: '#68748D', accent: '#536FE7' },
@@ -209,11 +209,13 @@ export function Ribbon(p: Props) {
       </>}
       {tab === 'slideshow' && <>
         <Group title="开始放映"><Button icon={Play} large onClick={action('presentStart')}>从头开始</Button><Button icon={Play} large onClick={action('presentCurrent')}>从当前页开始</Button></Group>
+        <Group title="演讲准备"><Button icon={Monitor} large disabled={p.inPreview} onClick={action('presenter')}>演讲者视图</Button><Button icon={FileText} large active={p.view.notes} onClick={action('toggleNotes')}>演讲者备注</Button></Group>
         <Group title="放映提示"><div className="ribbon-shortcut-guide"><span><kbd>←</kbd><kbd>→</kbd> 切换页面</span><span><kbd>Esc</kbd> 退出放映</span></div></Group>
         <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button></Group>
       </>}
       {tab === 'review' && <><Group title="页面讨论"><Button icon={MessageSquare} large onClick={action('openComments')}>页面评论</Button></Group><Group title="成员与权限"><Button icon={Users} large onClick={action('openCollaboration')}>协作与权限</Button></Group><Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group></>}
       {tab === 'view' && <>
+        <Group title="演讲准备"><Button icon={FileText} large active={p.view.notes} onClick={action('toggleNotes')}>演讲者备注</Button><Button icon={Monitor} large disabled={p.inPreview} onClick={action('presenter')}>演讲者视图</Button></Group>
         <Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group>
         <Group title="显示辅助"><div className="ribbon-stack"><Toggle icon={Grid2X2} label="页面网格" checked={p.view.grid} onClick={() => p.onView('grid', !p.view.grid)} /><Toggle icon={Ruler} label="像素标尺" checked={p.view.rulers} onClick={() => p.onView('rulers', !p.view.rulers)} /></div><div className="ribbon-stack"><Toggle icon={Plus} label="中心参考线" checked={p.view.guides} onClick={() => p.onView('guides', !p.view.guides)} /><Toggle icon={PanelLeft} label="页面缩略图" checked={p.view.thumbnails} onClick={() => p.onView('thumbnails', !p.view.thumbnails)} /></div><div className="ribbon-stack"><Toggle icon={Magnet} label="智能吸附" checked={p.view.snap} onClick={() => p.onView('snap', !p.view.snap)} /></div></Group>
         <Group title="显示比例"><Button icon={Maximize2} large active={p.zoom === 'fit'} onClick={() => p.onZoom('fit')}>适应窗口</Button><Button icon={ZoomIn} large active={p.zoom === 100} onClick={() => p.onZoom(100)}>100%</Button><div className="ribbon-stack"><Button icon={ZoomIn} disabled={currentZoom >= 200} onClick={() => zoom(10)}>放大</Button><Button icon={ZoomOut} disabled={currentZoom <= 25} onClick={() => zoom(-10)}>缩小</Button></div></Group>

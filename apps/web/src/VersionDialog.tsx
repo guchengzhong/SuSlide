@@ -10,7 +10,7 @@ import { uid } from './useWorkspace.ts';
 function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Slide; label: string; targetIds: string[] }) {
   const frame = useRef<HTMLDivElement>(null), [width, setWidth] = useState(320);
   useEffect(() => { const observer = new ResizeObserver(([entry]) => setWidth(Math.max(120, Math.floor(entry.contentRect.width)))); if (frame.current) observer.observe(frame.current); return () => observer.disconnect(); }, []);
-  return <section className="version-preview" aria-label={label}><div className="version-preview-heading"><strong>{label}</strong><span>{slide?.name ?? '此版本中没有这一页'}</span></div><div ref={frame} className="version-preview-paper">{slide ? <SlideCanvas deck={deck} slide={slide} width={width} agentTargetIds={targetIds} /> : <div className="version-page-absent">此版本中没有这一页</div>}</div></section>;
+  return <section className="version-preview" aria-label={label}><div className="version-preview-heading"><strong>{label}</strong><span>{slide?.name ?? '此版本中没有这一页'}</span></div><div ref={frame} className="version-preview-paper">{slide ? <SlideCanvas deck={deck} slide={slide} width={width} agentTargetIds={targetIds} /> : <div className="version-page-absent">此版本中没有这一页</div>}</div>{slide && <details className="version-notes"><summary>演讲者备注</summary><pre>{slide.notes || '（空备注）'}</pre></details>}</section>;
 }
 const statusLabels = { added: '新增', removed: '已删除', changed: '已修改', moved: '顺序变化', unchanged: '内容一致' };
 const kindLabels = { created: '新建', edit: '修改', undo: '撤销/重做', baseline: '已有文稿', fork: '恢复副本' };

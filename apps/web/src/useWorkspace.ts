@@ -120,12 +120,14 @@ export function useWorkspace(session: Session) {
       return null;
     } finally { inFlight.current.delete(key); }
   }, [installDeck, savePending, notify, refresh, userId]);
-  const submit = useCallback(async (ops: Operation[], base?: Deck) => {
+  const submit = useCallback(async (ops: Operation[], base?: Deck, idempotencyKey = uid('edit')) => {
     const snapshot = base ?? deckRef.current;
     if (!snapshot || snapshot.id !== activeId.current) return null;
     try {
+      const existing = pendingRef.current.find(p => p.batch.idempotencyKey === idempotencyKey && p.deckId === snapshot.id);
+      if (existing) return await sendPending(existing);
       const item: Pending = { deckId: snapshot.id, status: 'sending', batch: {
-        idempotencyKey: uid('edit'), readSet: dependenciesFor(snapshot, ops), ops,
+        idempotencyKey, readSet: dependenciesFor(snapshot, ops), ops,
       } };
       savePending([...pendingRef.current, item]);
       return await sendPending(item);

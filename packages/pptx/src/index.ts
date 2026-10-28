@@ -66,7 +66,7 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>, co
             line: { color: style.stroke.slice(1), width: style.strokeWidth * 0.75, transparency: style.strokeWidth === 0 ? 100 : (1 - style.opacity) * 100 } });
       }
     }
-    slide.addNotes(`Mappt · ${page.name} · revision ${deck.revision}`);
+    if (page.notes) slide.addNotes(page.notes);
   }
   const bytes = await pptx.write({ outputType: 'nodebuffer' }) as Buffer;
   return addPresentationComments(await addNativeObjectMetadata(bytes, deck, imageLayouts), deck, comments);

@@ -470,3 +470,24 @@ test('MCP 统一 Logo 有独立资源/版本保护，批准与撤销保留其他
   await request(`/api/decks/${deck.id}/operations`, batch(removed, [{ type: 'setLogo', logo: { ...logo, assetId: 'missing_logo_asset' } }]), 422);
   assert.equal((await request(`/api/decks/${deck.id}`)).revision, removed.revision);
 });
+
+test('MCP 演讲者备注有独立基线，草稿可审阅；批准/撤销保留并发正文，旧备注提案拒绝覆盖', async () => {
+  let deck = await fixture(); const page=deck.slides[0],objectId=page.elements[0].id;
+  const notes=await tool('slide_notes_get',{deckId:deck.id,slideId:page.id});assert.equal(notes.notes,'');
+  const proposed=await tool('proposal_create',{deckId:deck.id,title:'补充演讲者备注',idempotencyKey:'notes_proposal',readSet:[notes.notesDependency],ops:[{type:'setNotes',slideId:page.id,notes:'开场讲稿\n不要投屏的补充说明'}]});
+  const draft=(await request(`/api/decks/${deck.id}/proposals`)).proposals.find((p:any)=>p.id===proposed.proposalId);assert.equal(draft.details[0].label,'修改演讲者备注');assert.equal(draft.draft.slides[0].notes,'开场讲稿\n不要投屏的补充说明');assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].notes,undefined);
+  deck=(await request(`/api/decks/${deck.id}/operations`,batch(deck,[{type:'setText',slideId:page.id,objectId,text:'人工并发正文'}]))).deck;
+  const applied=await request(`/api/proposals/${proposed.proposalId}/apply`,{idempotencyKey:'approve_notes'});deck=applied.deck;assert.equal(deck.slides[0].elements[0].text,'人工并发正文');assert.equal(deck.slides[0].notes,notes.notes+'开场讲稿\n不要投屏的补充说明');
+  const newest=await tool('slide_notes_get',{deckId:deck.id,slideId:page.id}),stale=await tool('proposal_create',{deckId:deck.id,title:'旧备注候选',idempotencyKey:'stale_notes_proposal',readSet:[newest.notesDependency],ops:[{type:'setNotes',slideId:page.id,notes:'旧候选'}]});
+  const undo=await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`,{idempotencyKey:'undo_notes'});deck=undo.deck;assert.equal(deck.slides[0].notes,'');assert.equal(deck.slides[0].elements[0].text,'人工并发正文');
+  await request(`/api/proposals/${stale.proposalId}/apply`,{idempotencyKey:'deny_stale_notes'},409);assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].notes,'');
+  const redone=await request(`/api/decks/${deck.id}/undo/${undo.operation.id}`,{idempotencyKey:'redo_notes'});assert.equal(redone.deck.slides[0].notes,'开场讲稿\n不要投屏的补充说明');
+});
+test('备注进入不可变快照/比较/恢复副本和原生导出，历史导出不会采用后来的备注',async()=>{
+  let deck=await fixture();const pageId=deck.slides[0].id;
+  deck=(await request(`/api/decks/${deck.id}/operations`,batch(deck,[{type:'setNotes',slideId:pageId,notes:'历史讲稿 & <保留>'}]))).deck;const old=(await request(`/api/decks/${deck.id}/versions`)).versions[0];
+  deck=(await request(`/api/decks/${deck.id}/operations`,batch(deck,[{type:'setNotes',slideId:pageId,notes:'当前讲稿'}]))).deck;
+  const compared=await tool('version_compare',{deckId:deck.id,versionId:old.id});assert.deepEqual(compared.slides[0].fields,['notes']);assert.equal(compared.changedObjects,0);
+  const fork=await request(`/api/decks/${deck.id}/versions/${old.id}/fork`,{idempotencyKey:'fork_notes',title:'讲稿恢复副本'});created.push(fork.deck.id);assert.equal(fork.deck.slides[0].notes,'历史讲稿 & <保留>');assert.equal(fork.deck.slides[0].fieldVersions.notes,1);
+  for(const [suffix,text] of [[`?versionId=${old.id}`,'历史讲稿 &amp; &lt;保留&gt;'],['','当前讲稿']]){const r=await fetch(`${base}/api/decks/${deck.id}/export.pptx${suffix}`,{headers:{Authorization:`Bearer ${editor}`}});assert.equal(r.status,200);const zip=await JSZip.loadAsync(await r.arrayBuffer()),notes=await zip.file('ppt/notesSlides/notesSlide1.xml')!.async('string');assert.ok(notes.includes(text));assert.ok(!(await zip.file('ppt/slides/slide1.xml')!.async('string')).includes('讲稿'));}
+});

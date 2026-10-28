@@ -65,7 +65,7 @@ test('MCP 凭证严格限制文稿/页面，历史与图片读取、校验和提
   const history=await tool(c,'presentation_versions',{deckId:doc.id,limit:1});assert.ok(!JSON.stringify(history).includes('仅第二页可见的敏感对象'));
   const version=(await request(owner,`/api/decks/${doc.id}/versions`)).body.versions[0],old=await tool(c,'version_inspect',{deckId:doc.id,versionId:version.id});assert.deepEqual(old.slides.map((s:any)=>s.id),[p1.id]);
   assert.equal((await tool(c,'presentation_create',{title:'越出授权的新文稿'},true)).code,'AGENT_SCOPE');
-  for(const name of ['object_get','slide_preview']){const denied=await tool(c,name,{deckId:doc.id,slideId:p2.id,objectId:p2.elements[0].id},true);assert.equal(denied.code,'AGENT_SCOPE')}
+  for(const name of ['object_get','slide_preview','slide_notes_get']){const denied=await tool(c,name,{deckId:doc.id,slideId:p2.id,objectId:p2.elements[0].id},true);assert.equal(denied.code,'AGENT_SCOPE')}
   assert.equal((await tool(c,'presentation_inspect',{deckId:privateDoc.id},true)).code,'AGENT_SCOPE');
   assert.equal((await tool(c,'proposal_validate',{deckId:doc.id,readSet:[],ops:[{type:'setGeometry',slideId:p1.id,objectId:p2.elements[0].id,geometry:{x:100}}]},true)).code,'AGENT_SCOPE');
   const object=await tool(c,'object_get',{deckId:doc.id,slideId:p1.id,objectId:p1.elements[0].id}),ops:Operation[]=[{type:'setText',slideId:p2.id,objectId:p2.elements[0].id,text:'越权页'}];
