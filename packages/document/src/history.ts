@@ -1,13 +1,14 @@
 import type { Deck, Dependency, Element, Operation, Slide } from './index.ts';
 import { footerOptions, defaultFooter } from './footer.ts';
 import { imageOptions } from './image.ts';
+import { tableGeometry } from './table.ts';
 
 function elementValue(element: Element) {
-  const { version, fieldVersions, image, ...value } = element;
+  const { version, fieldVersions, image, table, ...value } = element;
   const options = imageOptions(element);
   const customImage = element.type === 'image' && (options.fit !== 'stretch' || options.crop.x !== 0 || options.crop.y !== 0 || options.crop.width !== 1 || options.crop.height !== 1);
-  return { ...value, locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null, ...(customImage ? { image: options } : {}),
-    style: { italic: false, underline: false, lineHeight: 1.2, valign: 'top', ...element.style } };
+  return { ...value, ...(table ? { table: { ...table, rows: table.rows.map(r => ({ ...r, cells: r.cells.map(({ version, fieldVersions, ...cell }) => ({ ...cell, style: cell.style ?? {} })) })) } } : {}), locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null, ...(customImage ? { image: options } : {}),
+    style: { italic: false, underline: false, lineHeight: 1.2, valign: element.type === 'table' ? 'middle' : 'top', ...element.style } };
 }
 const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
 const groupsValue = (slide: Slide) => (slide.groups ?? []).map(groupValue).sort((a, b) => a.id.localeCompare(b.id));
@@ -38,12 +39,21 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     const group = slide.groups?.find(g => g.id === targetId);
     if (group && field === 'all') return groupValue(group);
     const element = slide.elements.find(e => e.id === targetId);
-    if (!element) continue;
+    if (!element) {
+      for (const table of slide.elements) for (const row of table.table?.rows ?? []) {
+        const cell = row.cells.find(c => c.id === targetId); if (!cell) continue;
+        if (field === 'text') return cell.text;
+        if (field === 'style') return cell.style ?? {};
+        if (field === 'all') return { id: cell.id, text: cell.text, style: cell.style ?? {} };
+      }
+      continue;
+    }
     if (field === 'all') return elementValue(element);
     if (field === 'text') return { text: element.text, paragraphs: element.paragraphs ?? null };
     if (field === 'style') return elementValue(element).style;
+    if (field === 'table' && element.table) return { columns: element.table.columns, rows: element.table.rows.map(r => ({ id: r.id, height: r.height, cells: r.cells.map(c => c.id) })), options: element.table.options };
     if (field === 'connector') return element.connector;
-    if (field === 'geometry') return element.geometry;
+    if (field === 'geometry') return element.table ? { ...element.geometry, displayHeight: tableGeometry(element).height } : element.geometry;
     if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
     if (field === 'image') return { assetId: element.assetId ?? null, ...(element.emptyImage ? { emptyImage: true } : {}), ...imageOptions(element) };
   }
@@ -52,10 +62,21 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
 
 export function operationAffectsDependency(deck: Deck, op: Operation, dependency: Dependency): boolean {
   const { targetId, field } = dependency;
-  const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId) || s.groups?.some(g => g.id === targetId));
+  const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId || e.table?.rows.some(r => r.cells.some(c => c.id === targetId))) || s.groups?.some(g => g.id === targetId));
   if (field === 'all' && targetId === deck.id) return true;
   if (op.type === 'applyLayout') return Boolean(slide && slide.id === op.slideId) && ['all', 'layout', 'geometry', 'style', 'elements'].includes(field);
-  if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'background', 'all'].includes(field));
+  if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'table', 'background', 'all'].includes(field));
+  if (op.type === 'setTableCells') { const cell = op.cells.find(c => c.cellId === targetId); if (cell) return field === 'all' || field === 'text' && cell.text !== undefined || field === 'style' && cell.style !== undefined; }
+  if (op.type === 'setTableCell' && op.cellId === targetId) return field === 'all' || field === 'text' && op.text !== undefined || field === 'style' && op.style !== undefined;
+  if (op.type === 'deleteTableRow' || op.type === 'deleteTableColumn' || op.type === 'insertTableRow' || op.type === 'insertTableColumn') {
+    const element = slide?.elements.find(e => e.id === op.objectId), t = element?.table;
+    if (field === 'table' && targetId === op.objectId) return true;
+    if (targetId !== op.objectId) {
+      if (op.type === 'insertTableRow' && op.row.cells.some(c => c.id === targetId) || op.type === 'insertTableColumn' && op.cells.some(c => c.id === targetId)) return true;
+      if (op.type === 'deleteTableRow' && t?.rows.find(r => r.id === op.rowId)?.cells.some(c => c.id === targetId) || op.type === 'deleteTableColumn' && t?.rows.some(r => r.cells[t.columns.findIndex(c => c.id === op.columnId)]?.id === targetId)) return true;
+    }
+  }
+  if ((op.type === 'deleteElement' || op.type === 'addElement') && slide?.elements.find(e => e.id === ('objectId' in op ? op.objectId : op.element.id))?.table?.rows.some(r => r.cells.some(c => c.id === targetId))) return true;
   if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
   if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
   if (field === 'logo') return targetId === deck.id && op.type === 'setLogo';
@@ -76,6 +97,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (op.type === 'addElement' && op.element.id === targetId) return true;
   if (!('objectId' in op) || op.objectId !== targetId) return false;
   if (op.type === 'deleteElement') return true;
+  if (field === 'geometry' && slide?.elements.find(e => e.id === targetId)?.table && ['setTableCell', 'setTableCells', 'setTableOptions', 'setTableGrid', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn', 'setStyle'].includes(op.type)) return true;
   return field === 'text' ? op.type === 'setText' || op.type === 'setRichText'
-    : field === 'connector' ? op.type === 'setConnector' : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';
+    : field === 'table' ? ['setTableOptions', 'setTableGrid', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(op.type) : field === 'connector' ? op.type === 'setConnector' : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';
 }

@@ -1,5 +1,5 @@
 import type JSZip from 'jszip';
-import { type Deck, type Element, type ThemeBindings } from '@mappt/document';
+import { tableCellStyle, type Theme, type Deck, type Element, type ThemeBindings } from '@mappt/document';
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const font = (value: string) => value === 'Noto Sans CJK SC' ? 'Noto Sans SC' : value;
 const scheme = { heading: 'dk1', text: 'dk2', background: 'lt1', accent: 'accent1', softAccent: 'accent2' };
@@ -9,7 +9,8 @@ function colorReference(xml: string, role: keyof typeof scheme): string {
     return `<a:schemeClr val="${scheme[role]}">${children}</a:schemeClr>`;
   });
 }
-function textProperties(xml: string, bindings: ThemeBindings) {
+type NativeTextBindings = { color?: keyof typeof scheme; fontFamily?: ThemeBindings['fontFamily'] };
+function textProperties(xml: string, bindings: NativeTextBindings) {
   if (bindings.color) xml = colorReference(xml, bindings.color);
   if (bindings.fontFamily) {
     const prefix = bindings.fontFamily === 'heading' ? '+mj' : '+mn';
@@ -17,9 +18,27 @@ function textProperties(xml: string, bindings: ThemeBindings) {
   }
   return xml;
 }
-function objectTheme(xml: string, element: Element): string {
-  const bindings = element.style.theme;
-  if (!bindings || element.locked) return xml;
+function tableTheme(xml: string, element: Element, theme: Theme, bindings: ThemeBindings): string {
+  const table = element.table!, o = table.options; let index = 0;
+  const role = (value: string, token?: keyof typeof scheme) => token && value.toUpperCase() === theme.colors[token].toUpperCase() ? token : undefined;
+  return xml.replace(/<a:tc>[\s\S]*?<\/a:tc>/g, node => {
+    const r = Math.floor(index / table.columns.length), cell = table.rows[r].cells[index++ % table.columns.length], s = tableCellStyle(element, r, cell), header = r < o.headerRows;
+    const band = !header && o.bandedRows && (r - o.headerRows) % 2 === 1;
+    const text: NativeTextBindings = { color: bindings.color, fontFamily: bindings.fontFamily };
+    if (cell.style?.color !== undefined) delete text.color; else text.color = role(s.color, header ? o.theme?.headerColor : bindings.color);
+    if (cell.style?.fontFamily !== undefined) delete text.fontFamily;
+    const fill = cell.style?.fill !== undefined ? undefined : role(s.fill, header ? o.theme?.headerFill : band ? o.theme?.bandFill : bindings.fill), border = role(o.borderColor, o.theme?.borderColor);
+    node = node.replace(/<a:txBody>[\s\S]*?<\/a:txBody>/, body => textProperties(body, text));
+    return node.replace(/<a:tcPr\b[^>]*>[\s\S]*?<\/a:tcPr>/, properties => properties.replace(/<a:(lnL|lnR|lnT|lnB|lnTlToBr|lnBlToTr)\b[^>]*>[\s\S]*?<\/a:\1>|<a:solidFill>[\s\S]*?<\/a:solidFill>/g, (tag, line) => line ? border ? colorReference(tag, border) : tag : fill ? colorReference(tag, fill) : tag));
+  });
+}
+function objectTheme(xml: string, element: Element, theme: Theme): string {
+  if (element.locked) return xml;
+  const bindings = { ...element.style.theme };
+  for (const key of ['color', 'fill', 'stroke'] as const) if (bindings[key] && element.style[key].toUpperCase() !== theme.colors[bindings[key]!].toUpperCase()) delete bindings[key];
+  if (bindings.fontFamily && element.style.fontFamily !== theme.fonts[bindings.fontFamily]) delete bindings.fontFamily;
+  if (element.table) return tableTheme(xml, element, theme, bindings);
+  if (!Object.keys(bindings).length) return xml;
   if (element.type === 'text') {
     if (!element.paragraphs) return xml.replace(/<p:txBody>[\s\S]*?<\/p:txBody>/, body => textProperties(body, bindings));
     const runs = element.paragraphs.flatMap(p => p.runs), generated = [...xml.matchAll(/<a:r>[\s\S]*?<\/a:r>/g)];
@@ -59,10 +78,10 @@ export async function addThemeMetadata(zip: JSZip, deck: Deck) {
     const name = `ppt/slides/slide${index + 1}.xml`, entry = zip.file(name);
     if (!entry) throw new Error(`Missing generated theme slide ${name}`);
     let xml = await entry.async('string');
-    if (slide.themeBackground) xml = xml.replace(/<p:bg>[\s\S]*?<\/p:bg>/, bg => colorReference(bg, 'background'));
-    xml = xml.replace(/<p:(sp|cxnSp)\b[\s\S]*?<\/p:\1>/g, node => {
+    if (slide.themeBackground && slide.background.toUpperCase() === t.colors.background.toUpperCase()) xml = xml.replace(/<p:bg>[\s\S]*?<\/p:bg>/, bg => colorReference(bg, 'background'));
+    xml = xml.replace(/<p:(sp|cxnSp|graphicFrame)\b[\s\S]*?<\/p:\1>/g, node => {
       const id = /<p:cNvPr\b[^>]*name="([^"]*)"/.exec(node)?.[1], element = slide.elements.find(e => e.id === id);
-      return element ? objectTheme(node, element) : node;
+      return element ? objectTheme(node, element, t) : node;
     });
     zip.file(name, xml);
   }

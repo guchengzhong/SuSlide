@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableLayout, tableGrid, themedTableOptions, type Table } from './table.ts';
+export { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableGrid, tableMinimumGrid, tableContentHeights, tableGeometry, resolvedTable, tableMinimumHeightForDisplay, tableCellStyle, tableLayout, createTable, tableMetricOperations, tableEditOperations, copyTable, themedTableOptions, parseTableTsv, defaultTableOptions, type Table, type TableCell, type TableCellStyle, type TableOptions } from './table.ts';
 import { logoSchema, type Logo } from './logo.ts';
 export { logoSchema, logoElements, defaultLogoBox, type Logo } from './logo.ts';
 import { slideLayoutSchema, layoutOperations, layoutLabels, layoutSlots, layoutChangedObjectIds, placeholderRole, type SlideLayout } from './layouts.ts';
@@ -45,19 +47,22 @@ export const styleSchema = z.object({
 });
 export const elementInputSchema = z.object({
   id: idSchema,
-  type: z.enum(['text', 'rect', 'roundRect', 'triangle', 'ellipse', 'image', 'line']),
+  type: z.enum(['text', 'rect', 'roundRect', 'triangle', 'ellipse', 'image', 'line', 'table']),
   name: z.string().min(1).max(100),
   text: z.string().max(10000),
   paragraphs: richTextSchema.optional(),
   assetId: idSchema.optional(),
   emptyImage: z.literal(true).optional(),
   image: imageOptionsSchema.optional(),
+  table: tableSchema.optional(),
   connector: connectorSchema.optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
 }).refine(e => e.type !== 'image' || (Boolean(e.assetId) !== Boolean(e.emptyImage)), '图片必须引用资源，或显式声明为空图框')
+  .refine(e => (e.type === 'table') === Boolean(e.table), '表格必须提供 table 数据，其他对象不使用 table')
+  .refine(e => e.type !== 'table' || e.geometry.rotation === 0, '原生表格暂不支持旋转')
   .refine(e => !e.emptyImage || e.type === 'image', '空图框仅用于图片对象')
   .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致')
   .refine(e => !e.image || e.type === 'image', '裁剪和适应方式只用于图片')
@@ -67,7 +72,7 @@ export type Geometry = z.infer<typeof geometrySchema>;
 export type Style = z.infer<typeof styleSchema>;
 export type Element = ElementInput & {
   version: number;
-  fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number; connector?: number };
+  fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number; connector?: number; table?: number };
 };
 export const groupInputSchema = z.object({
   id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
@@ -100,7 +105,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'footer', 'logo', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'logo', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector', 'table']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -114,6 +119,14 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
   z.object({ type: z.literal('setConnector'), slideId: idSchema, objectId: idSchema, connector: connectorSchema }),
+  z.object({ type: z.literal('setTableCells'), slideId: idSchema, objectId: idSchema, cells: z.array(tableCellUpdateSchema).min(1).max(1000).refine(cells => new Set(cells.map(c => c.cellId)).size === cells.length, '批量单元格 ID 不能重复') }),
+  z.object({ type: z.literal('setTableCell'), slideId: idSchema, objectId: idSchema, cellId: idSchema, text: z.string().max(2000).optional(), style: tableCellStyleSchema.optional() }).refine(p => p.text !== undefined || p.style !== undefined, '缺少单元格修改'),
+  z.object({ type: z.literal('setTableOptions'), slideId: idSchema, objectId: idSchema, options: tableOptionsSchema.partial().refine(p => Object.keys(p).length > 0, '缺少表格样式修改') }),
+  z.object({ type: z.literal('setTableGrid'), slideId: idSchema, objectId: idSchema, columnWidths: z.array(z.number().finite().min(.001).max(2560)).min(1).max(20).optional(), rowHeights: z.array(z.number().finite().min(.001).max(1440)).min(1).max(50).optional() }).refine(p => p.columnWidths !== undefined || p.rowHeights !== undefined, '缺少行高或列宽'),
+  z.object({ type: z.literal('insertTableRow'), slideId: idSchema, objectId: idSchema, index: z.number().int().min(0), row: tableRowSchema }),
+  z.object({ type: z.literal('deleteTableRow'), slideId: idSchema, objectId: idSchema, rowId: idSchema }),
+  z.object({ type: z.literal('insertTableColumn'), slideId: idSchema, objectId: idSchema, index: z.number().int().min(0), column: tableColumnSchema, cells: z.array(tableCellSchema).min(1).max(50) }),
+  z.object({ type: z.literal('deleteTableColumn'), slideId: idSchema, objectId: idSchema, columnId: idSchema }),
   z.object({ type: z.literal('setImage'), slideId: idSchema, objectId: idSchema, image: imagePatchSchema }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
@@ -138,7 +151,7 @@ export const operationSchema = z.discriminatedUnion('type', [
 export type Operation = z.infer<typeof operationSchema>;
 export const batchSchema = z.object({
   idempotencyKey: idSchema,
-  readSet: z.array(dependencySchema).max(1000),
+  readSet: z.array(dependencySchema).max(5000),
   ops: z.array(operationSchema).min(1).max(200),
 });
 export type Batch = z.infer<typeof batchSchema>;
@@ -147,6 +160,7 @@ export type OperationDetail = {
   slideId?: string;
   objectId?: string;
   objectIds?: string[];
+  cellId?: string;
   label: string;
   before?: string;
   after?: string;
@@ -173,6 +187,7 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
     ...(input.emptyImage ? { emptyImage: true } : {}),
     ...(input.paragraphs ? { paragraphs: structuredClone(input.paragraphs) } : {}),
     ...(input.type === 'line' ? { connector: input.connector ? structuredClone(input.connector) : { start, end, endArrow: false } } : {}),
+    ...(input.table ? { table: structuredClone(input.table) } : {}),
     ...(input.image ? { image: structuredClone(input.image) } : {}),
     ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
     geometry: g,
@@ -220,8 +235,14 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
       if (field === 'all') return element.version;
       if (field === 'text' || field === 'geometry' || field === 'style') return element.fieldVersions[field];
       if (field === 'state') return element.fieldVersions.state ?? 1;
+      if (field === 'table' && element.type === 'table') return element.fieldVersions.table ?? 1;
       if (field === 'connector' && element.type === 'line') return element.fieldVersions.connector ?? 1;
       if (field === 'image' && element.type === 'image') return element.fieldVersions.image ?? 1;
+    }
+    for (const table of slide.elements) for (const row of table.table?.rows ?? []) {
+      const cell = row.cells.find(c => c.id === targetId);
+      if (cell && field === 'all') return cell.version ?? 1;
+      if (cell && (field === 'text' || field === 'style')) return cell.fieldVersions?.[field] ?? cell.version ?? 1;
     }
   }
   throw new DocumentError(410, 'TARGET_DELETED', '依赖字段或对象已不存在', { targetId, field });
@@ -233,7 +254,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     if (created.has(targetId)) return;
     dependencies.set(`${targetId}:${field}`, { targetId, field, version: fieldVersion(deck, targetId, field) });
   };
-  const inBatch = new Set(ops.flatMap(item => item.type === 'addElement' ? [item.element.id] : item.type === 'addSlide' ? [item.slideId, ...(item.elements ?? []).map(e => e.id)] : item.type === 'applyLayout' ? Object.values(item.layout.slots).filter((id): id is string => Boolean(id && !deck.slides.some(s => s.elements.some(e => e.id === id)))) : []));
+  const inBatch = new Set(ops.flatMap(item => item.type === 'addElement' ? [item.element.id] : item.type === 'addSlide' ? [item.slideId, ...(item.elements ?? []).map(e => e.id)] : item.type === 'applyLayout' ? Object.values(item.layout.slots).filter((id): id is string => Boolean(id && !deck.slides.some(s => s.elements.some(e => e.id === id || e.table && tableIds(e.table).some(item => item.id === id))))) : []));
   for (const op of ops) {
     const connectors: (Connector | undefined)[] = op.type === 'setConnector' ? [op.connector, deck.slides.find(s => s.id === op.slideId)?.elements.find(e => e.id === op.objectId)?.connector]
       : op.type === 'addElement' ? [op.element.connector] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.connector) : [];
@@ -247,6 +268,18 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
         for (const objectId of layoutChangedObjectIds(previous, op.layout)) if (!inBatch.has(objectId)) add(objectId, 'state');
         break;
       }
+      case 'setTableCells': for (const cell of op.cells) { if (cell.text !== undefined) add(cell.cellId, 'text'); if (cell.style !== undefined) add(cell.cellId, 'style'); } break;
+      case 'setTableCell': if (op.text !== undefined) add(op.cellId, 'text'); if (op.style !== undefined) add(op.cellId, 'style'); break;
+      case 'setTableOptions': case 'setTableGrid': add(op.objectId, 'table'); break;
+      case 'insertTableRow': add(op.objectId, 'table'); created.add(op.row.id); op.row.cells.forEach(c => created.add(c.id)); break;
+      case 'insertTableColumn': add(op.objectId, 'table'); created.add(op.column.id); op.cells.forEach(c => created.add(c.id)); break;
+      case 'deleteTableRow': case 'deleteTableColumn': {
+        add(op.objectId, 'table');
+        const table = deck.slides.find(s => s.id === op.slideId)?.elements.find(e => e.id === op.objectId)?.table;
+        if (op.type === 'deleteTableRow') table?.rows.find(r => r.id === op.rowId)?.cells.forEach(c => add(c.id, 'all'));
+        else { const index = table?.columns.findIndex(c => c.id === op.columnId) ?? -1; if (index >= 0) table?.rows.forEach(r => add(r.cells[index].id, 'all')); }
+        break;
+      }
       case 'setText': add(op.objectId, 'text'); break;
       case 'setRichText': add(op.objectId, 'text'); break;
       case 'setConnector': add(op.objectId, 'connector'); break;
@@ -255,8 +288,8 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'setStyle': add(op.objectId, 'style'); break;
       case 'setObjectState': add(op.objectId, 'state'); break;
       case 'deleteElement': add(op.objectId, 'all'); break;
-      case 'addElement': add(op.slideId, 'elements'); created.add(op.element.id); break;
-      case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); op.groups?.forEach(g => created.add(g.id)); break;
+      case 'addElement': add(op.slideId, 'elements'); created.add(op.element.id); if (op.element.table) tableIds(op.element.table).forEach(item => created.add(item.id)); break;
+      case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => { created.add(e.id); if (e.table) tableIds(e.table).forEach(item => created.add(item.id)); }); op.groups?.forEach(g => created.add(g.id)); break;
       case 'deleteSlide': add(deck.id, 'slides'); add(op.slideId, 'all'); break;
       case 'reorderSlides': add(deck.id, 'slides'); break;
       case 'reorderElements': add(op.slideId, 'elements'); if (deck.slides.find(s => s.id === op.slideId)?.groups?.length) add(op.slideId, 'groups'); break;
@@ -290,7 +323,7 @@ function inputOf(element: Element): ElementInput {
   return input;
 }
 function assertAvailableId(deck: Deck, id: string, restore: boolean): number {
-  if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id) || s.groups?.some(g => g.id === id))) {
+  if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id || e.table && tableIds(e.table).some(item => item.id === id)) || s.groups?.some(g => g.id === id))) {
     throw new DocumentError(409, 'ID_EXISTS', '对象 ID 已存在', { id });
   }
   const deletedVersion = deck.deletedIds[id];
@@ -298,6 +331,18 @@ function assertAvailableId(deck: Deck, id: string, restore: boolean): number {
   if (deletedVersion) delete deck.deletedIds[id];
   return deletedVersion ? deletedVersion + 1 : 1;
 }
+function initializeTable(deck: Deck, table: Table, parentId: string, restore: boolean): Table {
+  const result = structuredClone(table);
+  if (deck.theme && !restore) result.options = themedTableOptions(result.options, deck.theme.colors);
+  if (tableIds(result).some(item => item.id === parentId)) throw new DocumentError(409, 'ID_EXISTS', '表格子对象不能与表格使用同一 ID');
+  for (const column of result.columns) assertAvailableId(deck, column.id, restore);
+  for (const row of result.rows) {
+    assertAvailableId(deck, row.id, restore);
+    for (const cell of row.cells) { const v = assertAvailableId(deck, cell.id, restore); cell.version = v; cell.fieldVersions = { text: v, style: v }; }
+  }
+  return result;
+}
+function retireTable(deck: Deck, table: Table) { for (const item of tableIds(table)) deck.deletedIds[item.id] = item.version + 1; }
 function checkGroups(slide: Slide) {
   const grouped = new Set<string>();
   for (const group of slide.groups ?? []) {
@@ -325,6 +370,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   const pending = [...batch.ops];
   while (pending.length) {
     const op = pending.shift()!;
+    if (op.type === 'setTableCells') { pending.unshift(...op.cells.map(cell => ({ type: 'setTableCell' as const, slideId: op.slideId, objectId: op.objectId, ...cell }))); continue; }
     if (op.type === 'applyLayout') {
       pending.unshift(...layoutOperations(deck, slideOf(deck, op.slideId), op.layout));
       continue;
@@ -363,7 +409,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
-        slide.elements.push({ ...structuredClone(elementInput), ...(deck.theme && elementInput.style.theme && !options.restore && !elementInput.locked ? { style: themedStyle(elementInput, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}), ...(elementInput.type === 'line' ? { connector: v } : {}) } });
+        slide.elements.push({ ...structuredClone(elementInput), ...(elementInput.table ? { table: initializeTable(deck, elementInput.table, elementInput.id, Boolean(options.restore)) } : {}), ...(deck.theme && elementInput.style.theme && !options.restore && !elementInput.locked ? { style: themedStyle(elementInput, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}), ...(elementInput.type === 'line' ? { connector: v } : {}), ...(elementInput.type === 'table' ? { table: v } : {}) } });
       }
       if (op.groups?.length) {
         slide.groups = [];
@@ -380,7 +426,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       const index = deck.slides.indexOf(slide);
       inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, themeBackground: slide.themeBackground, layout: slide.layout, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
       deck.deletedIds[slide.id] = slide.version + 1;
-      slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; });
+      slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; if (e.table) retireTable(deck, e.table); });
       slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
       deck.slides.splice(index, 1); deck.fieldVersions.slides++;
       details.push({ type: op.type, slideId: slide.id, label: '删除页面', before: slide.name });
@@ -449,7 +495,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
         const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
         slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
-          { ...structuredClone(op.element), ...(deck.theme && op.element.style.theme && !options.restore && !op.element.locked ? { style: themedStyle(op.element, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}) } });
+          { ...structuredClone(op.element), ...(op.element.table ? { table: initializeTable(deck, op.element.table, op.element.id, Boolean(options.restore)) } : {}), ...(deck.theme && op.element.style.theme && !options.restore && !op.element.locked ? { style: themedStyle(op.element, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}), ...(op.element.type === 'table' ? { table: v } : {}) } });
         slide.fieldVersions.elements++;
         inverse.unshift({ type: 'deleteElement', slideId: slide.id, objectId: op.element.id });
         details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
@@ -467,9 +513,66 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           if (!options.restore) editable(element);
           if (slide.groups?.some(g => g.objectIds.includes(element.id))) throw new DocumentError(422, 'GROUPED_OBJECT', '请先解组，再删除组内对象；两步可在同一修改组提交');
           inverse.unshift({ type: 'addElement', slideId: slide.id, element: inputOf(element), index: slide.elements.indexOf(element) });
-          deck.deletedIds[element.id] = element.version + 1;
+          deck.deletedIds[element.id] = element.version + 1; if (element.table) retireTable(deck, element.table);
           slide.elements = slide.elements.filter(e => e.id !== element.id); slide.fieldVersions.elements++;
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `删除${element.name}`, before: element.text || element.name });
+        } else if (op.type === 'setTableCell' || op.type === 'setTableOptions' || op.type === 'setTableGrid' || op.type === 'insertTableRow' || op.type === 'deleteTableRow' || op.type === 'insertTableColumn' || op.type === 'deleteTableColumn') {
+          editable(element);
+          const table = element.table;
+          if (element.type !== 'table' || !table) throw new DocumentError(422, 'NOT_TABLE', '该对象不是表格');
+          const freshCell = (input: Table['rows'][number]['cells'][number]) => { const v = assertAvailableId(deck, input.id, Boolean(options.restore)); return { ...structuredClone(input), version: v, fieldVersions: { text: v, style: v } }; };
+          if (op.type === 'setTableCell') {
+            const rowIndex = table.rows.findIndex(r => r.cells.some(c => c.id === op.cellId));
+            const columnIndex = rowIndex < 0 ? -1 : table.rows[rowIndex].cells.findIndex(c => c.id === op.cellId);
+            if (rowIndex < 0) throw new DocumentError(410, 'TARGET_DELETED', '目标单元格已不存在', { cellId: op.cellId });
+            const cell = table.rows[rowIndex].cells[columnIndex];
+            inverse.unshift({ type: 'setTableCell', slideId: slide.id, objectId: element.id, cellId: cell.id, ...(op.text !== undefined ? { text: cell.text } : {}), ...(op.style !== undefined ? { style: structuredClone(cell.style ?? {}) } : {}) });
+            const before = cell.text, version = cell.version ?? 1, fields = cell.fieldVersions ?? { text: version, style: version };
+            if (op.text !== undefined) { cell.text = op.text; fields.text++; }
+            if (op.style !== undefined) { if (Object.keys(op.style).length) cell.style = structuredClone(op.style); else delete cell.style; fields.style++; }
+            cell.version = version + 1; cell.fieldVersions = fields;
+            details.push({ type: op.type, slideId: slide.id, objectId: element.id, cellId: cell.id, label: `修改${element.name}第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`, before, after: op.text ?? '已更新单元格样式' });
+          } else {
+            if (op.type === 'setTableOptions') {
+              inverse.unshift({ ...op, options: { ...structuredClone(table.options), theme: table.options.theme ?? null } });
+              const theme = { ...table.options.theme };
+              for (const key of ['headerFill', 'headerColor', 'bandFill', 'borderColor'] as const) if (key in op.options) delete theme[key];
+              table.options = tableOptionsSchema.parse({ ...table.options, ...op.options, theme: op.options.theme === undefined ? theme : op.options.theme });
+              if (table.options.theme === null) delete table.options.theme;
+              if (op.options.theme && deck.theme && !options.restore) table.options = themedTableOptions(table.options, deck.theme.colors);
+            } else if (op.type === 'setTableGrid') {
+              if (op.columnWidths && op.columnWidths.length !== table.columns.length || op.rowHeights && op.rowHeights.length !== table.rows.length) throw new DocumentError(422, 'TABLE_DIMENSIONS', '列宽/行高数量必须与当前行列匹配');
+              inverse.unshift({ ...op, columnWidths: table.columns.map(c => c.width), rowHeights: table.rows.map(r => r.height) });
+              op.columnWidths?.forEach((width, i) => { table.columns[i].width = width; }); op.rowHeights?.forEach((height, i) => { table.rows[i].height = height; });
+            } else if (op.type === 'insertTableRow') {
+              if (op.row.cells.length !== table.columns.length) throw new DocumentError(422, 'TABLE_DIMENSIONS', '新行必须包含每一列的单元格');
+              assertAvailableId(deck, op.row.id, Boolean(options.restore));
+              const row = { ...structuredClone(op.row), cells: op.row.cells.map(freshCell) };
+              table.rows.splice(Math.min(op.index, table.rows.length), 0, row);
+              inverse.unshift({ type: 'deleteTableRow', slideId: slide.id, objectId: element.id, rowId: row.id });
+            } else if (op.type === 'deleteTableRow') {
+              const index = table.rows.findIndex(r => r.id === op.rowId);
+              if (index < 0) throw new DocumentError(410, 'TARGET_DELETED', '目标行已不存在');
+              if (table.rows.length === 1) throw new DocumentError(422, 'TABLE_LAST_ROW', '至少保留一行');
+              const row = table.rows[index]; inverse.unshift({ type: 'insertTableRow', slideId: slide.id, objectId: element.id, index, row: structuredClone(row) });
+              deck.deletedIds[row.id] = 2; row.cells.forEach(c => { deck.deletedIds[c.id] = (c.version ?? 1) + 1; }); table.rows.splice(index, 1);
+            } else if (op.type === 'insertTableColumn') {
+              if (op.cells.length !== table.rows.length) throw new DocumentError(422, 'TABLE_DIMENSIONS', '新列必须为每一行提供单元格');
+              assertAvailableId(deck, op.column.id, Boolean(options.restore)); const index = Math.min(op.index, table.columns.length);
+              const cells = op.cells.map(freshCell); table.columns.splice(index, 0, structuredClone(op.column)); table.rows.forEach((r, i) => r.cells.splice(index, 0, cells[i]));
+              inverse.unshift({ type: 'deleteTableColumn', slideId: slide.id, objectId: element.id, columnId: op.column.id });
+            } else if (op.type === 'deleteTableColumn') {
+              const index = table.columns.findIndex(c => c.id === op.columnId);
+              if (index < 0) throw new DocumentError(410, 'TARGET_DELETED', '目标列已不存在');
+              if (table.columns.length === 1) throw new DocumentError(422, 'TABLE_LAST_COLUMN', '至少保留一列');
+              const column = table.columns[index], cells = table.rows.map(r => structuredClone(r.cells[index]));
+              inverse.unshift({ type: 'insertTableColumn', slideId: slide.id, objectId: element.id, index, column: structuredClone(column), cells });
+              deck.deletedIds[column.id] = 2; cells.forEach(c => { deck.deletedIds[c.id] = (c.version ?? 1) + 1; }); table.columns.splice(index, 1); table.rows.forEach(r => r.cells.splice(index, 1));
+            }
+            element.fieldVersions.table = (element.fieldVersions.table ?? 1) + 1;
+            details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.type === 'setTableOptions' ? '设置表格样式' : op.type === 'setTableGrid' ? '调整行高与列宽' : op.type === 'insertTableRow' ? '插入表格行' : op.type === 'deleteTableRow' ? '删除表格行' : op.type === 'insertTableColumn' ? '插入表格列' : '删除表格列'} · ${element.name}`, after: `${table.rows.length} 行 × ${table.columns.length} 列` });
+          }
+          element.version++;
         } else if (op.type === 'setText') {
           editable(element);
           if (element.type !== 'text') throw new DocumentError(422, 'NOT_TEXT', '该对象不是文本框');
@@ -513,12 +616,13 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           inverse.unshift({ ...op, geometry: { ...element.geometry } });
           const previous = `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}`;
           element.geometry = geometrySchema.parse({ ...element.geometry, ...op.geometry });
+          if (element.type === 'table' && element.geometry.rotation !== 0) throw new DocumentError(422, 'TABLE_ROTATION', '原生表格暂不支持旋转');
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `移动或调整${element.name}`, before: previous,
             after: `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}` });
           element.fieldVersions.geometry++; element.version++;
         } else if (op.type === 'setStyle') {
           editable(element);
-          const previous = { italic: false, underline: false, lineHeight: 1.2, valign: 'top' as const, ...element.style };
+          const previous = { italic: false, underline: false, lineHeight: 1.2, valign: element.type === 'table' ? 'middle' as const : 'top' as const, ...element.style };
           inverse.unshift({ ...op, style: { ...previous, theme: previous.theme ?? null } });
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).map(key => ({ theme: '主题继承', fill: '填充色', stroke: '描边色', strokeWidth: '描边宽度', color: '文字颜色', fontFamily: '字体', fontSizePt: '字号', bold: '粗体', italic: '斜体', underline: '下划线', lineHeight: '行距', align: '段落对齐', valign: '垂直对齐', opacity: '不透明度' } as Record<string, string>)[key] ?? key).join('、') });
           const bindings = { ...themeBindings(element) };
@@ -534,6 +638,15 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   }
   deck.slides.forEach(slide => {
     checkGroups(slide);
+    for (const element of slide.elements) if (element.table) {
+      element.table = tableSchema.parse(element.table);
+      const grid = tableGrid(element);
+      if (grid.rowHeights.reduce((s, h) => s + h, 0) > 1440) throw new DocumentError(422, 'TABLE_TOO_TALL', '表格内容过高，请增宽列、缩小字号或拆分到多页');
+      if ([...grid.columnWidths, ...grid.rowHeights].some(value => value < 7.999)) throw new DocumentError(422, 'TABLE_TOO_SMALL', '表格过小，每行每列至少需要 8 px');
+      const previous = source.slides.find(s => s.id === slide.id)?.elements.find(e => e.id === element.id);
+      // Geometry versions include content-driven growth so stale alignment/glue reads cannot use an old frame.
+      if (previous?.table && element.fieldVersions.geometry === previous.fieldVersions.geometry && Math.abs(grid.rowHeights.reduce((s, h) => s + h, 0) - tableGrid(previous).rowHeights.reduce((s, h) => s + h, 0)) > .001) element.fieldVersions.geometry++;
+    }
     if (slide.layout) for (const [role, id] of Object.entries(slide.layout.slots)) {
       const element = slide.elements.find(e => e.id === id), spec = layoutSlots[slide.layout.type].find(s => s.role === role);
       if (!element || element.type !== spec?.kind || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
@@ -552,7 +665,8 @@ export function layoutWarnings(deck: Deck) {
   return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
     if (element.hidden) return [];
     const g = resolveGeometry(slide, element);
-    const warnings: { slideId: string; objectId: string; message: string }[] = [];
+    const warnings: { slideId: string; objectId: string; cellId?: string; message: string }[] = [];
+    if (element.table) for (const cell of tableLayout(element)) if (cell.text.overflow) warnings.push({ slideId: slide.id, objectId: element.id, cellId: cell.cell.id, message: `第 ${cell.rowIndex + 1} 行第 ${cell.columnIndex + 1} 列文字超出单元格，请增大行高/列宽或缩小字号` });
     if (element.type === 'text' && layoutText(element).overflow) warnings.push({ slideId: slide.id, objectId: element.id, message: '文字超出文本框，请增大文本框或调整字号与行距' });
     const angle = g.rotation * Math.PI / 180;
     const width = Math.abs(g.width * Math.cos(angle)) + Math.abs(g.height * Math.sin(angle));

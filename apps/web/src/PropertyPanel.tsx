@@ -31,7 +31,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
     {readOnly && <div className="notice purple">{readOnlyLabel ?? '正在查看 Agent 草稿，返回正式稿后可编辑。'}</div>}
     {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，解锁后可编辑或删除。</div>}
     <section className="panel-section">
-      <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? role ? `${placeholderLabels[role]}占位符` : ({ text: '文本', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', image: '图片', line: '直线 / 连接线' })[element.type] : '16:9'}</span></div>
+      <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? role ? `${placeholderLabels[role]}占位符` : ({ text: '文本', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', image: '图片', line: '直线 / 连接线', table: '表格' })[element.type] : '16:9'}</span></div>
       {multiple && <div className="multi-selection-help">{selectionLocked ? <p>点击下方的锁图标或“排列”中的“解锁对象”恢复编辑。复制会创建可独立编辑的副本。</p> : <><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></>}</div>}
       {!element && !multiple && <>
         <label className="field-label">页面名称</label>
@@ -51,10 +51,11 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
           </label>)}
         </div>
         <label className="field-label">旋转角度</label>
-        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly || attachedLine(element)} onCommit={(value, base) => geometry('rotation', value, base)} />
+        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly || attachedLine(element) || element.type === 'table'} onCommit={(value, base) => geometry('rotation', value, base)} />
       </>}
     </section>
     {role && element && <section className="panel-section"><div className="section-title">{placeholderLabels[role]}占位符</div><p className="rich-text-help">{element.type === 'image' ? '重置版式可恢复图框位置和尺寸，保留原图与裁剪。' : '切换版式时按此角色排版，重置版式可恢复位置和字号。'}转为普通对象后可自由组合。</p><button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('detachPlaceholder')}>{element.type === 'image' ? element.assetId ? '转为普通图片' : '转为普通图框' : '转为普通文本框'}</button></section>}
+    {element?.table && <section className="panel-section"><div className="section-title">表格 · {element.table.rows.length} 行 × {element.table.columns.length} 列</div><button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('editTable')}>编辑表格数据与样式</button><label className="field-label">默认字体</label><select className="field-input" aria-label="表格默认字体" value={element.style.fontFamily} disabled={fieldReadOnly} onChange={event => style({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>{!['Noto Sans CJK SC', 'Arial'].includes(element.style.fontFamily) && <option value={element.style.fontFamily}>{element.style.fontFamily}</option>}</select><label className="field-label">默认字号（pt）</label><CommitField label="表格默认字号" deck={deck} type="number" min={6} max={144} value={element.style.fontSizePt} disabled={fieldReadOnly} onCommit={(value, base) => style({ fontSizePt: Number(value) }, base)} /><div className="table-colors"><label>默认文字<ColorInput key={element.id} aria-label="表格默认文字颜色" value={element.style.color} disabled={fieldReadOnly} onChange={event => style({ color: event.target.value })} /></label><label>默认填充<ColorInput key={element.id} aria-label="表格默认填充颜色" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /></label></div><p className="rich-text-help">显式设置过样式的单元格保留自身格式。双击画布表格可编辑对应格子。</p></section>}
     {element?.connector && <section className="panel-section connector-panel"><div className="section-title">连接与箭头</div>
       <p className="rich-text-help">拖动线两端的圆点，可吸附到对象边缘。连接后随目标移动。</p>
       {(['start', 'end'] as const).map(which => {
@@ -94,7 +95,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
     </section>}
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>
-      {element.type !== 'image' && <>
+      {element.type !== 'image' && element.type !== 'table' && <>
         {element.type !== 'line' && <><label className="field-label">填充颜色</label><div className="color-field"><ColorInput key={element.id} aria-label="填充颜色" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div></>}
         <label className="field-label">描边</label><div className="stroke-row"><ColorInput key={element.id} aria-label="描边颜色" value={element.style.stroke} disabled={fieldReadOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
       </>}

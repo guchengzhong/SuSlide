@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import WebSocket from 'ws';
-import { dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
+import { createTable, dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
 import { pool } from '../apps/api/src/store.ts';
 
 const base = 'http://127.0.0.1:3001';
@@ -57,6 +57,51 @@ test('Agent 凭证无法通过人工接口直接改稿，未认证请求被拒�
   const deck = await fixture();
   await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'renameDeck', title: '越权' }]), 403, agent);
   await request(`/api/decks/${deck.id}`, undefined, 401, 'invalid');
+});
+test('真实 MCP 按格子读写，插行后定位稳定、不同格可并发，同格过期提案被拒绝', async () => {
+  const base = await fixture(), slideId = base.slides[0].id; let n = 0;
+  const table = createTable(`table_${base.id}`, 3, 2, () => `part_${base.id}_${++n}`, [['项目', '数量'], ['A', '001'], ['B', '20']]);
+  const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: table }]))).deck as Deck, objectId = table.id;
+  const cells = await tool('table_cells_get', { deckId: deck.id, slideId, objectId, rowOffset: 1, rowLimit: 1 }); assert.equal(cells.cells.length, 2);
+  const target = cells.cells[0], other = cells.cells[1];
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '稳定单元格更新', idempotencyKey: `table_${crypto.randomUUID()}`, readSet: [target.textDependency], ops: [{ type: 'setTableCell', slideId, objectId, cellId: target.id, text: 'Agent A' }] });
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setTableCell', slideId, objectId, cellId: other.id, text: '002' }, { type: 'insertTableRow', slideId, objectId, index: 1, row: { id: `row_${base.id}`, height: 60, cells: [{ id: `new_a_${base.id}`, text: '' }, { id: `new_b_${base.id}`, text: '' }] } }]));
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'stable_table_apply' });
+  let formal = applied.deck.slides[0].elements.find((e: any) => e.id === objectId); assert.equal(formal.table.rows[2].cells[0].id, target.id); assert.equal(formal.table.rows[2].cells[0].text, 'Agent A'); assert.equal(formal.table.rows[2].cells[1].text, '002');
+  const stale = await tool('proposal_create', { deckId: deck.id, title: '同格过期', ...batch(applied.deck, [{ type: 'setTableCell', slideId, objectId, cellId: target.id, text: '过期值' }]) });
+  await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'setTableCell', slideId, objectId, cellId: target.id, text: '人工最新值' }]));
+  const rejected = await request(`/api/proposals/${stale.proposalId}/apply`, { idempotencyKey: 'stale_table_apply' }, 409); assert.equal(rejected.proposal.status, 'conflict');
+  formal = rejected.deck.slides[0].elements.find((e: any) => e.id === objectId); assert.equal(formal.table.rows[2].cells[0].text, '人工最新值');
+  const search = await tool('table_cells_get', { deckId: deck.id, slideId, objectId, search: '人工最新值' }); assert.equal(search.cells.length, 1); assert.equal(search.cells[0].id, target.id);
+});
+test('表格结构连续撤销保留其他格文字，禁止删除后来填入的新格；删除/恢复使旧单元格依赖失效', async () => {
+  const base = await fixture(), slideId = base.slides[0].id; let n = 0;
+  const t = createTable(`table_${base.id}`, 2, 2, () => `part_${base.id}_${++n}`), objectId = t.id, cellId = t.table!.rows[1].cells[0].id;
+  const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: t }]))).deck as Deck;
+  const added = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'insertTableColumn', slideId, objectId, index: 1, column: { id: `extra_${base.id}`, width: 100 }, cells: [{ id: `extra_a_${base.id}`, text: '' }, { id: `extra_b_${base.id}`, text: '' }] }]));
+  await request(`/api/decks/${deck.id}/operations`, batch(added.deck, [{ type: 'setTableCell', slideId, objectId, cellId, text: '保留的文字' }]));
+  const undone = await request(`/api/decks/${deck.id}/undo/${added.operation.id}`, { idempotencyKey: 'undo_table_column' });
+  let current = undone.deck.slides[0].elements.find((e: any) => e.id === objectId); assert.equal(current.table.columns.length, 2); assert.equal(current.table.rows[1].cells[0].text, '保留的文字');
+  const redone = await request(`/api/decks/${deck.id}/undo/${undone.operation.id}`, { idempotencyKey: 'redo_table_column' });
+  await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setTableCell', slideId, objectId, cellId: `extra_b_${base.id}`, text: '新格内容' }]));
+  await request(`/api/decks/${deck.id}/undo/${added.operation.id}`, { idempotencyKey: 'block_table_column_undo' }, 409);
+  const fresh = await request(`/api/decks/${deck.id}`) as Deck, old = batch(fresh, [{ type: 'setTableCell', slideId, objectId, cellId, text: '不能覆盖恢复格子' }]);
+  const removed = await request(`/api/decks/${deck.id}/operations`, batch(fresh, [{ type: 'deleteElement', slideId, objectId }]));
+  const restored = await request(`/api/decks/${deck.id}/undo/${removed.operation.id}`, { idempotencyKey: 'restore_table' });
+  await request(`/api/decks/${deck.id}/operations`, old, 409);
+  current = restored.deck.slides[0].elements.find((e: any) => e.id === objectId); assert.equal(current.table.rows[1].cells[0].text, '保留的文字'); assert.ok(current.table.rows[1].cells[0].fieldVersions.text > old.readSet[0].version);
+});
+test('1000 格批量修改通过公共接口，连续撤销/重做保留全部数据和独立版本', async () => {
+  const base = await fixture(), slideId = base.slides[0].id; let n = 0;
+  const t = createTable(`large_${base.id}`, 50, 20, () => `part_${base.id}_${++n}`); t.style.fontSizePt = 6; t.table!.options.padding = 0;
+  const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: t }]))).deck as Deck, objectId = t.id;
+  const cells = t.table!.rows.flatMap(r => r.cells).map((c, i) => ({ cellId: c.id, text: String(i).padStart(4, '0'), style: { bold: true } }));
+  const changed = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setTableCells', slideId, objectId, cells }]));
+  const undo = await request(`/api/decks/${deck.id}/undo/${changed.operation.id}`, { idempotencyKey: 'undo_thousand_cells' });
+  const read = (d: Deck) => d.slides[0].elements.find(e => e.id === objectId)!.table!.rows.flatMap(r => r.cells);
+  assert.equal(read(undo.deck).every(c => c.text === ''), true);
+  const redo = await request(`/api/decks/${deck.id}/undo/${undo.operation.id}`, { idempotencyKey: 'redo_thousand_cells' });
+  assert.deepEqual(read(redo.deck).map(c => c.text), cells.map(c => c.text)); assert.ok(read(redo.deck).every(c => c.style?.bold));
 });
 test('幂等重试只生效一次，相同键不同内容被拒绝', async () => {
   const deck = await fixture();

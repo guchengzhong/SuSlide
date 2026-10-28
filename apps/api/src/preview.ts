@@ -1,7 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
 import { imageSize } from 'image-size';
-import { logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
+import { tableLayout, logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -43,6 +43,13 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       const text = wrapped.map((line, i) => `<tspan x="${x}" y="${offset + fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
       const family = s.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : s.fontFamily;
       content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
+    } else if (element.type === 'table') {
+      const o = element.table!.options, alpha = s.opacity;
+      content = tableLayout(element).map((cell, i) => {
+        const clip = `table-${element.id}-${i}`, p = o.padding;
+        const text = cell.text.fragments.map(f => `<text x="${cell.x + p + f.x}" y="${cell.y + p + f.y}" fill="${f.style.color}" opacity="${alpha}" font-family="${escape(f.style.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : f.style.fontFamily)}" font-size="${f.style.fontSizePt * 96 / 72}" font-weight="${f.style.bold ? 700 : 400}" font-style="${f.style.italic ? 'italic' : 'normal'}" text-decoration="${f.style.underline ? 'underline' : 'none'}">${escape(f.text)}</text>`).join('');
+        return `<rect x="${cell.x}" y="${cell.y}" width="${cell.width}" height="${cell.height}" fill="${cell.style.fill}" fill-opacity="${alpha}" stroke="${o.borderColor}" stroke-opacity="${alpha}" stroke-width="${o.borderWidth}"/><defs><clipPath id="${clip}"><rect x="${cell.x + p}" y="${cell.y + p}" width="${Math.max(0, cell.width - p * 2)}" height="${Math.max(0, cell.height - p * 2)}"/></clipPath></defs><g clip-path="url(#${clip})">${text}</g>`;
+      }).join('');
     } else if (element.type === 'image' && !element.assetId) {
       content = '';
     } else if (element.type === 'image') {
@@ -59,7 +66,7 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
     } else {
       content = `<rect rx="${element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0}" width="${g.width}" height="${g.height}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
     }
-    body.push(`<g transform="${transform}" opacity="${s.opacity}">${content}</g>`);
+    body.push(`<g transform="${transform}" opacity="${element.type === 'table' ? 1 : s.opacity}">${content}</g>`);
   }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">${body.join('')}</svg>`;
   const fontDirectory = path.resolve(import.meta.dirname, '../../web/public/fonts');

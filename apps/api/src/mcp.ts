@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { tableGrid, tableLayout, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, pool, getAsset, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';
 import { renderSlidePng } from './preview.ts';
@@ -45,15 +45,21 @@ export function createMcpServer() {
   }, async ({ deckId, slideId, search, offset, limit }) => {
     const deck = await getDeck(deckId);
     const selected = deck.slides.filter(s => !slideId || s.id === slideId);
-    const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
-      slideId: slide.id, objectId: e.id, placeholderRole: placeholderRole(slide, e.id), name: e.name, type: e.type, assetId: e.assetId, emptyImage: Boolean(e.emptyImage), image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
+    const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text} ${e.table ? e.table.rows.map(r => r.cells.map(c => c.text).join(' ')).join(' ') : ''}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
+      slideId: slide.id, objectId: e.id, placeholderRole: placeholderRole(slide, e.id), name: e.name, type: e.type, assetId: e.assetId, emptyImage: Boolean(e.emptyImage), image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), tableSummary: e.table ? { rows: e.table.rows.length, columns: e.table.columns.length } : undefined, textPreview: e.table ? e.table.rows.map(r => r.cells.map(c => c.text).join(' · ')).join('\n').slice(0, 240) : e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
     })));
     return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, layoutSlots, fieldVersions: deck.fieldVersions, logo: deck.logo ?? null, logoDependency: { targetId: deckId, field: 'logo', version: deck.fieldVersions.logo ?? 1 }, theme: themeOptions(deck), themeDependency: { targetId: deckId, field: 'all', version: deck.revision }, footer: footerOptions(deck), footerDependency: { targetId: deckId, field: 'footer', version: deck.fieldVersions.footer ?? 1 },
       slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
         layout: s.layout ?? null, layoutBindingDependencies: dependenciesFor(deck, [{ type: 'setLayout', slideId: s.id, layout: null }]), layoutDependencies: [{ targetId: s.id, field: 'all', version: s.version }, { targetId: deckId, field: 'theme', version: deck.fieldVersions.theme ?? 1 }], groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
-  register('object_get', '读取对象或组合。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 endArrow，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。图片与空图框用 setImage 和 imageDependency，assetId 填入已上传资源，设为 null 可清空并保留图框；emptyImage=true 表示待填图框。crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
+  register('table_cells_get', '按行列范围或关键词读取表格单元格和独立 text/style 版本。文字/样式用 setTableCell 或 setTableCells 提案，稳定 cellId 不随插入行列改变。结构、选项和尺寸权重依赖 tableDependency，像素宽高变化还需 geometryDependency；geometry.height 是最小高度，文字会撑高显示行高；style 是完整单元格覆盖，{} 恢复继承。', { deckId: idSchema, slideId: idSchema, objectId: idSchema, rowOffset: z.number().int().min(0).default(0), rowLimit: z.number().int().min(1).max(50).default(20), columnOffset: z.number().int().min(0).default(0), columnLimit: z.number().int().min(1).max(20).default(20), search: z.string().max(200).optional() }, async ({ deckId, slideId, objectId, rowOffset, rowLimit, columnOffset, columnLimit, search }) => {
+    const deck = await getDeck(deckId), slide = deck.slides.find(s => s.id === slideId), element = slide?.elements.find(e => e.id === objectId);
+    if (!element?.table) throw new DocumentError(410, 'TARGET_DELETED', '目标表格不存在');
+    const cells = element.table.rows.flatMap((r, ri) => r.cells.map((c, ci) => ({ ...c, rowId: r.id, columnId: element.table!.columns[ci].id, rowIndex: ri, columnIndex: ci, textDependency: { targetId: c.id, field: 'text', version: c.fieldVersions?.text ?? c.version ?? 1 }, styleDependency: { targetId: c.id, field: 'style', version: c.fieldVersions?.style ?? c.version ?? 1 } }))).filter(c => search ? c.text.toLowerCase().includes(search.toLowerCase()) : c.rowIndex >= rowOffset && c.rowIndex < rowOffset + rowLimit && c.columnIndex >= columnOffset && c.columnIndex < columnOffset + columnLimit);
+    return text({ deckId, slideId, objectId, rows: element.table.rows.map(r => r.id), columns: element.table.columns, options: element.table.options, grid: tableGrid(element), tableDependency: { targetId: objectId, field: 'table', version: element.fieldVersions.table ?? 1 }, geometryDependency: { targetId: objectId, field: 'geometry', version: element.fieldVersions.geometry }, groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 }, groupId: slide!.groups?.find(g => g.objectIds.includes(objectId))?.id, cells });
+  });
+  register('object_get', '读取对象或组合。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 endArrow，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。表格用 table_cells_get 读取 cellId 与版本，改单格用 setTableCell，批量用 setTableCells；行列结构、setTableGrid 和 setTableOptions 依赖 table 字段，单元格文字和样式各自依赖 cellId 的 text/style。图片与空图框用 setImage 和 imageDependency，assetId 填入已上传资源，设为 null 可清空并保留图框；emptyImage=true 表示待填图框。crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
     deckId: idSchema, slideId: idSchema, objectId: idSchema,
   }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId);
@@ -72,6 +78,7 @@ export function createMcpServer() {
     return text({ deckId, slideId, revision: deck.revision, placeholderRole: placeholderRole(slide!, objectId), layout: slide!.layout ?? null, layoutBindingDependencies: dependenciesFor(deck, [{ type: 'setLayout', slideId, layout: null }]), stateDependency: { targetId: objectId, field: 'state', version: element.fieldVersions.state ?? 1 }, layoutDependency: { targetId: slideId, field: 'layout', version: slide!.fieldVersions.layout ?? 1 }, object: { ...element, geometry: resolveGeometry(slide!, element) },
       ...(element.connector ? { connectorDependencies: dependenciesFor(deck, [{ type: 'setConnector', slideId, objectId, connector: element.connector }]) } : {}),
       ...(asset ? { asset: { id: asset.id, name: asset.name, mime: asset.mime, width: size!.width, height: size!.height } } : {}),
+      ...(element.table ? { minimumGeometry: element.geometry, tableGrid: tableGrid(element), tableDependency: { targetId: objectId, field: 'table', version: element.fieldVersions.table ?? 1 }, geometryDependency: { targetId: objectId, field: 'geometry', version: element.fieldVersions.geometry } } : {}),
       ...(element.type === 'image' ? { imageDependency: { targetId: objectId, field: 'image', version: element.fieldVersions.image ?? 1 } } : {}),
       groupId: slide?.groups?.find(g => g.objectIds.includes(objectId))?.id,
       groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 },
@@ -91,7 +98,7 @@ export function createMcpServer() {
   });
   register('proposal_create', '提交一组 PPT 修改作为待审阅提案。前端会立即展示具体操作与草稿；不会改正式稿，也不会自动批准。每个被修改字段必须有 readSet 依赖。', {
     deckId: idSchema, title: z.string().min(1).max(200), idempotencyKey: idSchema,
-    readSet: z.array(dependencySchema).max(1000), ops: z.array(operationSchema).min(1).max(200),
+    readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
   }, async ({ deckId, title, idempotencyKey, readSet, ops }) => {
     const proposal = await createProposal(deckId, title, { idempotencyKey, readSet, ops }, actor);
     return text({ proposalId: proposal.id, status: proposal.status, details: proposal.details, warnings: proposal.warnings,
@@ -102,7 +109,7 @@ export function createMcpServer() {
     return text({ proposalId: p.id, deckId: p.deckId, status: p.status, details: p.details, error: p.error, operationId: p.operationId });
   });
   register('proposal_validate', '对尚未执行的操作检查当前版本依赖、结构与越界情况，不写入文稿。', {
-    deckId: idSchema, readSet: z.array(dependencySchema).max(1000), ops: z.array(operationSchema).min(1).max(200),
+    deckId: idSchema, readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
   }, async ({ deckId, readSet, ops }) => {
     const result = applyBatch(await getDeck(deckId), { idempotencyKey: 'validate', readSet, ops }, { actorRole: 'agent' });
     return text({ valid: true, details: result.details, warnings: layoutWarnings(result.deck) });

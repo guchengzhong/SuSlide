@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { tableMetadata } from './table.ts';
 import { addLayoutMetadata } from './layouts.ts';
 import { addThemeMetadata } from './theme.ts';
 import { randomUUID } from 'node:crypto';
@@ -24,8 +25,8 @@ function paragraphMetadata(xml: string, element?: Element): string {
 function objectState(xml: string, element?: Element): string {
   if (element?.hidden) xml = xml.replace(/<p:cNvPr\b[^>]*>/, tag => tag.replace(/\/?\>$/, ending => ` hidden="1"${ending}`));
   if (element?.locked) {
-    const kind = element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = kind.toLowerCase();
-    const lockAttrs = 'noMove="1" noResize="1" noRot="1"';
+    const kind = element.type === 'table' ? 'GraphicFrame' : element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = element.type === 'table' ? 'graphicFrame' : kind.toLowerCase();
+    const lockAttrs = element.type === 'table' ? 'noMove="1" noResize="1"' : 'noMove="1" noResize="1" noRot="1"';
     const tagPattern = new RegExp(`<p:cNv${kind}Pr\\b[^>]*(?:/>|>[\\s\\S]*?</p:cNv${kind}Pr>)`);
     xml = xml.replace(tagPattern, tag => {
       const lockPattern = new RegExp(`<a:${lockKind}Locks\\b[^>]*/>`);
@@ -86,14 +87,14 @@ function nativeConnector(xml: string, element: Element, slide: Slide, targets: M
 
 function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, ImageLayout>): string {
   slide = resolvedSlide(slide);
-  // PptxGenJS emits our supported object types as flat p:sp/p:pic nodes.
+  // PptxGenJS emits our supported object types as flat p:sp/p:pic/p:graphicFrame nodes.
   // Only these generated nodes are wrapped; user text is XML-escaped by the exporter.
-  const objectPattern = /<p:(sp|pic)\b[\s\S]*?<\/p:\1>/g;
+  const objectPattern = /<p:(sp|pic|graphicFrame)\b[\s\S]*?<\/p:\1>/g;
   let nextId = Math.max(0, ...[...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)].map(match => Number(match[1]))) + 1;
   const nodes = [...xml.matchAll(objectPattern)].map(match => {
     const id = /<p:cNvPr\b[^>]*\bname="([^"]*)"/.exec(match[0])?.[1];
     const element = slide.elements.find(e => e.id === id);
-    return { xml: imageMetadata(paragraphMetadata(objectState(match[0], element), element), () => nextId++, element, imageLayouts.get(id ?? ''), Boolean(id && placeholderRole(slide, id) === 'picture')), id };
+    return { xml: imageMetadata(tableMetadata(paragraphMetadata(objectState(match[0], element), element), element), () => nextId++, element, imageLayouts.get(id ?? ''), Boolean(id && placeholderRole(slide, id) === 'picture')), id };
   });
   const targets = new Map<string, number>();
   for (const node of nodes) if (node.id) {
@@ -128,7 +129,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
+  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector || e.table));
   if (!deck.theme && !deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {

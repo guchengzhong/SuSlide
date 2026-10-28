@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
@@ -16,7 +16,7 @@ import './Ribbon.css';
 export type RibbonAction =
   | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
   | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup' | 'toggleLock' | 'toggleVisibility'
-  | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse' | 'addRoundRect' | 'addTriangle' | 'addLine' | 'addArrow' | 'connectObjects'
+  | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addTable' | 'editTable' | 'addText' | 'addImage' | 'addRect' | 'addEllipse' | 'addRoundRect' | 'addTriangle' | 'addLine' | 'addArrow' | 'connectObjects'
   | 'front' | 'back' | 'forward' | 'backward'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
   | 'distributeHorizontal' | 'distributeVertical'
@@ -54,7 +54,7 @@ const tabs = [
   ['home', '开始'], ['insert', '插入'], ['design', '设计'], ['arrange', '排列'],
   ['slideshow', '放映'], ['view', '视图'], ['agent', 'Agent'],
 ] as const;
-type Tab = typeof tabs[number][0] | 'picture';
+type Tab = typeof tabs[number][0] | 'picture' | 'table';
 function Group({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
   return <section className={`ribbon-group ${className}`} aria-label={title}>
     <div className="ribbon-group-controls">{children}</div><div className="ribbon-group-title">{title}</div>
@@ -75,12 +75,12 @@ export function Ribbon(p: Props) {
   const [tab, setTab] = useState<Tab>('home');
   const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const visibleTabs: readonly (readonly [Tab, string])[] = p.element?.type === 'image' ? [...tabs.slice(0, 3), ['picture', '图片格式'], ...tabs.slice(3)] : tabs;
-  useEffect(() => { if (p.element?.type === 'image') setTab('picture'); else if (tab === 'picture') setTab('home'); }, [p.element?.id, p.element?.type]);
+  const visibleTabs: readonly (readonly [Tab, string])[] = p.element?.type === 'table' ? [...tabs.slice(0, 3), ['table', '表格工具'], ...tabs.slice(3)] : p.element?.type === 'image' ? [...tabs.slice(0, 3), ['picture', '图片格式'], ...tabs.slice(3)] : tabs;
+  useEffect(() => { if (p.element?.type === 'table') setTab('table'); else if (p.element?.type === 'image') setTab('picture'); else if (tab === 'picture' || tab === 'table') setTab('home'); }, [p.element?.id, p.element?.type]);
   const trigger = useRef<HTMLElement | null>(null);
   const textDisabled = p.readOnly || p.locked || p.element?.type !== 'text';
   const objectDisabled = p.readOnly || !p.selectedCount || p.locked;
-  const singleDisabled = p.readOnly || p.locked || !p.element || Boolean(p.element && attachedLine(p.element));
+  const singleDisabled = p.readOnly || p.locked || !p.element || p.element.type === 'table' || Boolean(p.element && attachedLine(p.element));
   const clipboardDisabled = p.readOnly || !p.selectedCount || p.editingText;
   const shapeDisabled = p.readOnly || p.locked || !p.element || !['rect', 'ellipse', 'roundRect', 'triangle', 'line'].includes(p.element.type);
   const style = p.element?.style;
@@ -173,6 +173,7 @@ export function Ribbon(p: Props) {
       {tab === 'insert' && <>
         <Group title="页面">{slideControls}</Group>
         <Group title="文字与图片"><Button icon={Type} large disabled={p.readOnly} onClick={action('addText')}>文本</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('addImage')}>图片</Button></Group>
+        <Group title="表格"><Button icon={Table2} large disabled={p.readOnly} onClick={action('addTable')}>表格</Button></Group>
         <Group title="基础形状"><div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={RectangleHorizontal} disabled={p.readOnly} onClick={action('addRoundRect')}>圆角矩形</Button></div><div className="ribbon-stack"><Button icon={Circle} disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button><Button icon={Triangle} disabled={p.readOnly} onClick={action('addTriangle')}>三角形</Button></div></Group>
         <Group title="线条与连接"><div className="ribbon-stack"><Button icon={Minus} disabled={p.readOnly} onClick={action('addLine')}>直线</Button><Button icon={MoveUpRight} disabled={p.readOnly} onClick={action('addArrow')}>箭头</Button></div><Button icon={Cable} large disabled={p.readOnly || p.selectedCount !== 2} onClick={action('connectObjects')}>连接所选对象</Button></Group>
         <Group title="页眉与页脚"><Button icon={Hash} large disabled={p.readOnly} onClick={action('editFooter')}>页码与页脚</Button></Group>
@@ -196,6 +197,7 @@ export function Ribbon(p: Props) {
         <Group title="旋转"><div className="ribbon-stack"><Button icon={RotateCcw} disabled={singleDisabled} onClick={action('rotateLeft')}>向左旋转 90°</Button><Button icon={RotateCw} disabled={singleDisabled} onClick={action('rotateRight')}>向右旋转 90°</Button></div><Button icon={MousePointer2} disabled={singleDisabled} onClick={action('resetRotation')}>重置角度</Button></Group>
         <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={p.element ? Math.round(p.element.geometry[field]) : ''} placeholder="—" className="ribbon-geometry-input" deck={p.deck} disabled={singleDisabled || (p.element?.type === 'line' && field === 'height')} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
       </>}
+      {tab === 'table' && <><Group title="表格数据"><Button icon={Table2} large disabled={objectDisabled} onClick={action('editTable')}>编辑表格</Button><Button icon={Table2} large disabled={p.readOnly} onClick={action('addTable')}>插入表格</Button></Group><Group title="表格操作"><div className="ribbon-stack"><Button icon={Copy} disabled={clipboardDisabled} onClick={action('duplicateObject')}>创建副本</Button><Button icon={Trash2} disabled={objectDisabled} onClick={action('deleteObject')}>删除表格</Button></div></Group><Group title="提示"><div className="ribbon-shortcut-guide"><span>双击表格可编辑指定单元格</span><span>在数据编辑器中粘贴 Excel 数据、增删行列</span></div></Group></>}
       {tab === 'picture' && <>
         <Group title="图片调整"><Button icon={Crop} large disabled={objectDisabled || !p.element?.assetId} onClick={action('cropImage')}>裁剪图片</Button><div className="ribbon-stack"><Button icon={ImagePlus} disabled={objectDisabled} onClick={action('replaceImage')}>{p.element?.assetId ? '替换图片' : '添加图片'}</Button><Button icon={RefreshCw} disabled={objectDisabled || !p.element?.assetId} onClick={action('resetImage')}>恢复完整原图</Button></div></Group>
         <Group title="图框内容"><Button icon={Trash2} large disabled={objectDisabled || !p.element?.assetId} onClick={action('clearImage')}>清空图框</Button></Group>

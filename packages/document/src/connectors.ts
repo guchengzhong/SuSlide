@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { tableGeometry, resolvedTable, tableMinimumHeightForDisplay } from './table.ts';
 import type { ElementInput, Geometry, Operation, Slide } from './index.ts';
 
 export const anchorSchema = z.enum(['top', 'left', 'bottom', 'right']);
@@ -25,7 +26,7 @@ export function resolveEndpoint(slide: Pick<Slide, 'elements'>, endpoint: Endpoi
   if (!('objectId' in endpoint)) return endpoint;
   const target = slide.elements.find(e => e.id === endpoint.objectId && e.type !== 'line');
   if (!target) throw new Error(`连接目标不存在: ${endpoint.objectId}`);
-  return anchorPoint(target, endpoint.anchor);
+  return anchorPoint(target.table ? { ...target, geometry: tableGeometry(target) } : target, endpoint.anchor);
 }
 export function lineGeometry(start: Point, end: Point): Geometry {
   const width = Math.max(4, Math.hypot(end.x - start.x, end.y - start.y));
@@ -33,10 +34,11 @@ export function lineGeometry(start: Point, end: Point): Geometry {
     rotation: Math.atan2(end.y - start.y, end.x - start.x) * 180 / Math.PI };
 }
 export function resolveGeometry(slide: Pick<Slide, 'elements'>, element: ElementInput): Geometry {
+  if (element.table) return tableGeometry(element);
   return element.type === 'line' && element.connector ? lineGeometry(resolveEndpoint(slide, element.connector.start), resolveEndpoint(slide, element.connector.end)) : element.geometry;
 }
 export function resolvedSlide(slide: Slide): Slide {
-  return { ...slide, elements: slide.elements.map(e => e.type === 'line' ? { ...e, geometry: resolveGeometry(slide, e) } : e) };
+  return { ...slide, elements: slide.elements.map(e => e.table ? resolvedTable(e) : e.type === 'line' ? { ...e, geometry: resolveGeometry(slide, e) } : e) };
 }
 export function connectorForGeometry(slide: Slide, element: ElementInput, next: Geometry): Connector {
   const previous = resolveGeometry(slide, element);
@@ -49,6 +51,12 @@ export function connectorForGeometry(slide: Slide, element: ElementInput, next: 
   return { ...element.connector!, start: map(element.connector!.start), end: map(element.connector!.end) };
 }
 export function geometryOperation(slide: Slide, element: ElementInput, geometry: Partial<Geometry>): Operation {
+  const stored = slide.elements.find(e => e.id === element.id) ?? element;
+  if (stored.table) {
+    const patch = { ...geometry }, visible = tableGeometry(stored);
+    if (patch.height !== undefined) { if (Math.abs(patch.height - visible.height) < .001) delete patch.height; else patch.height = tableMinimumHeightForDisplay(stored, patch.height, patch.width ?? stored.geometry.width); }
+    return { type: 'setGeometry', slideId: slide.id, objectId: stored.id, geometry: patch };
+  }
   return element.type === 'line' ? { type: 'setConnector', slideId: slide.id, objectId: element.id,
     connector: connectorForGeometry(slide, element, { ...resolveGeometry(slide, element), ...geometry }) }
     : { type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry };

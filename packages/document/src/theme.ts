@@ -22,6 +22,7 @@ export const defaultTheme = themes[0];
 export const themeOptions = (deck: Pick<Deck, 'theme'>): Theme => deck.theme ?? defaultTheme;
 export function defaultThemeBindings(element: ElementInput): ThemeBindings {
   const heading = element.style.bold || element.style.fontSizePt >= 30;
+  if (element.type === 'table') return { fill: 'background', color: 'heading', fontFamily: 'body' };
   if (element.type === 'text') return { color: heading ? 'heading' : 'text', fontFamily: heading ? 'heading' : 'body' };
   return element.type === 'image' ? {} : element.type === 'line' ? { stroke: 'accent' } : { fill: 'softAccent', stroke: 'accent' };
 }
@@ -50,6 +51,10 @@ export function themeOperations(deck: Deck, theme: Theme): Operation[] {
     }
     for (const element of slide.elements) {
       if (element.locked || element.type === 'image') continue;
+      if (element.table && Object.keys(element.table.options.theme ?? {}).length) {
+        const colors = element.table.options.theme!;
+        ops.push({ type: 'setTableOptions', slideId: slide.id, objectId: element.id, options: { ...element.table.options, ...Object.fromEntries(Object.entries(colors).map(([key, role]) => [key, theme.colors[role as keyof Theme['colors']]])), theme: colors } });
+      }
       const bindings = themeBindings(element);
       if (Object.keys(bindings).length) ops.push({ type: 'setStyle', slideId: slide.id, objectId: element.id, style: themedStyle(element, theme, bindings) });
     }
