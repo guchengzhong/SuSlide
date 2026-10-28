@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { themeSchema, themeBindingsSchema, themeBindings, themeOperations, themedStyle, type Theme } from './theme.ts';
+export { themeSchema, themeBindingsSchema, themeBindings, defaultThemeBindings, themedStyle, themeOperations, themeOptions, themes, defaultTheme, type Theme, type ThemeBindings } from './theme.ts';
 import { footerSchema, footerOptions, type Footer } from './footer.ts';
 export { footerSchema, footerOptions, footerElements, defaultFooter, type Footer } from './footer.ts';
 import { anchorLabels, connectorSchema, resolveGeometry, type Connector } from './connectors.ts';
@@ -22,6 +24,7 @@ export const geometrySchema = z.object({
   rotation: z.number().finite().min(-360).max(360),
 });
 export const styleSchema = z.object({
+  theme: themeBindingsSchema.nullable().optional(),
   fill: color,
   stroke: color,
   strokeWidth: z.number().min(0).max(20),
@@ -69,6 +72,7 @@ export type Slide = {
   id: string;
   name: string;
   background: string;
+  themeBackground?: boolean;
   elements: Element[];
   groups?: ElementGroup[];
   version: number;
@@ -82,12 +86,13 @@ export type Deck = {
   pageSize: { width: 1280; height: 720 };
   slides: Slide[];
   footer?: Footer;
-  fieldVersions: { title: number; slides: number; footer?: number };
+  theme?: Theme;
+  fieldVersions: { title: number; slides: number; footer?: number; theme?: number };
   deletedIds: Record<string, number>;
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'footer', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'theme', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -107,14 +112,15 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
-  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), themeBackground: z.boolean().optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
   z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
   z.object({ type: z.literal('groupElements'), slideId: idSchema, groupId: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100) }),
   z.object({ type: z.literal('ungroupElements'), slideId: idSchema, groupId: idSchema }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
-  z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color }),
+  z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color, followTheme: z.boolean().nullable().optional() }),
+  z.object({ type: z.literal('setTheme'), theme: themeSchema.nullable(), applyToContent: z.boolean().optional() }),
   z.object({ type: z.literal('setFooter'), footer: footerSchema }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
 ]);
@@ -183,6 +189,7 @@ function elementOf(deck: Deck, slideId: string, id: string): Element {
 export function fieldVersion(deck: Deck, targetId: string, field: Dependency['field']): number {
   if (targetId === deck.id) {
     if (field === 'all') return deck.revision;
+    if (field === 'theme') return deck.fieldVersions.theme ?? 1;
     if (field === 'footer') return deck.fieldVersions.footer ?? 1;
     if (field === 'title' || field === 'slides') return deck.fieldVersions[field];
   }
@@ -236,6 +243,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'ungroupElements': add(op.slideId, 'groups'); add(op.groupId, 'all'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
+      case 'setTheme': add(deck.id, op.applyToContent === false ? 'theme' : 'all'); break;
       case 'setFooter': add(deck.id, 'footer'); break;
       case 'renameDeck': add(deck.id, 'title'); break;
     }
@@ -281,7 +289,10 @@ function checkGroups(slide: Slide) {
   }
 }
 export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean; actorRole?: 'editor' | 'agent' } = {}) {
-  const batch = batchSchema.parse(input);
+  // Theme undo can restore all styles in a 100 × 100 deck. These limits apply only
+  // to server-owned inverse operations; public requests retain the smaller batch limit.
+  const batch = (options.restore ? batchSchema.extend({ ops: z.array(operationSchema).min(1).max(25000), readSet: z.array(dependencySchema).max(25000) }) : batchSchema).parse(input);
+  if (!options.restore && batch.ops.some(op => op.type === 'setTheme' && op.applyToContent === false)) throw new DocumentError(422, 'THEME_RESTORE_ONLY', 'applyToContent=false 仅供服务端撤销恢复；请省略此字段应用整稿主题');
   checkDependencies(source, batch.readSet, batch.ops);
   const deck = structuredClone(source);
   const inverse: Operation[] = [];
@@ -289,8 +300,20 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   const editable = (element: Element) => {
     if (element.locked) throw new DocumentError(409, 'OBJECT_LOCKED', `“${element.name}”已锁定，请先解锁`, { objectId: element.id });
   };
-  for (const op of batch.ops) {
-    if (op.type === 'setFooter') {
+  const pending = [...batch.ops];
+  while (pending.length) {
+    const op = pending.shift()!;
+    if (op.type === 'setTheme' && op.applyToContent !== false) {
+      pending.unshift({ ...op, applyToContent: false }, ...(op.theme ? themeOperations(deck, op.theme) : []));
+      continue;
+    }
+    if (op.type === 'setTheme') {
+      inverse.unshift({ type: 'setTheme', theme: deck.theme ? structuredClone(deck.theme) : null, applyToContent: false });
+      const before = deck.theme?.name ?? '默认样式';
+      if (op.theme) deck.theme = structuredClone(op.theme); else delete deck.theme;
+      deck.fieldVersions.theme = (deck.fieldVersions.theme ?? 1) + 1;
+      details.push({ type: op.type, slideId: deck.slides[0].id, label: '切换整稿主题', before, after: op.theme?.name ?? '默认样式' });
+    } else if (op.type === 'setFooter') {
       const previous = footerOptions(deck);
       inverse.unshift({ type: 'setFooter', footer: previous });
       deck.footer = structuredClone(op.footer); deck.fieldVersions.footer = (deck.fieldVersions.footer ?? 1) + 1;
@@ -303,12 +326,12 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
     } else if (op.type === 'addSlide') {
       if (deck.slides.length >= 100) throw new DocumentError(422, 'SLIDE_LIMIT', '原型最多支持 100 页');
       const version = assertAvailableId(deck, op.slideId, Boolean(options.restore));
-      const slide: Slide = { id: op.slideId, name: op.name, background: op.background ?? '#FFFFFF',
-        elements: [], version, fieldVersions: { name: version, background: version, elements: version } };
+      const slide: Slide = { id: op.slideId, name: op.name, background: op.themeBackground && deck.theme && !options.restore ? deck.theme.colors.background : op.background ?? deck.theme?.colors.background ?? '#FFFFFF',
+        ...(op.themeBackground !== undefined ? { themeBackground: op.themeBackground } : op.background === undefined && deck.theme ? { themeBackground: true } : {}), elements: [], version, fieldVersions: { name: version, background: version, elements: version } };
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
-        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}), ...(elementInput.type === 'line' ? { connector: v } : {}) } });
+        slide.elements.push({ ...structuredClone(elementInput), ...(deck.theme && elementInput.style.theme && !options.restore && !elementInput.locked ? { style: themedStyle(elementInput, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}), ...(elementInput.type === 'line' ? { connector: v } : {}) } });
       }
       if (op.groups?.length) {
         slide.groups = [];
@@ -323,7 +346,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (!options.restore) slide.elements.forEach(editable);
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
-      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
+      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, themeBackground: slide.themeBackground, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
       deck.deletedIds[slide.id] = slide.version + 1;
       slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; });
       slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
@@ -376,14 +399,16 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         details.push({ type: op.type, slideId: slide.id, label: '重命名页面', before: slide.name, after: op.name });
         slide.name = op.name; slide.fieldVersions.name++;
       } else if (op.type === 'setBackground') {
-        inverse.unshift({ type: op.type, slideId: slide.id, background: slide.background });
+        inverse.unshift({ type: op.type, slideId: slide.id, background: slide.background, followTheme: slide.themeBackground ?? null });
         details.push({ type: op.type, slideId: slide.id, label: '修改页面背景', before: slide.background, after: op.background });
-        slide.background = op.background; slide.fieldVersions.background++;
+        slide.background = op.background;
+        if (op.followTheme === null) delete slide.themeBackground; else slide.themeBackground = op.followTheme ?? false;
+        slide.fieldVersions.background++;
       } else if (op.type === 'addElement') {
         if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
         const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
         slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
-          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}) } });
+          { ...structuredClone(op.element), ...(deck.theme && op.element.style.theme && !options.restore && !op.element.locked ? { style: themedStyle(op.element, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}) } });
         slide.fieldVersions.elements++;
         inverse.unshift({ type: 'deleteElement', slideId: slide.id, objectId: op.element.id });
         details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
@@ -452,9 +477,14 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         } else if (op.type === 'setStyle') {
           editable(element);
           const previous = { italic: false, underline: false, lineHeight: 1.2, valign: 'top' as const, ...element.style };
-          inverse.unshift({ ...op, style: previous });
-          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).join('、') });
-          element.style = styleSchema.parse({ ...previous, ...op.style }); element.fieldVersions.style++; element.version++;
+          inverse.unshift({ ...op, style: { ...previous, theme: previous.theme ?? null } });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).map(key => ({ theme: '主题继承', fill: '填充色', stroke: '描边色', strokeWidth: '描边宽度', color: '文字颜色', fontFamily: '字体', fontSizePt: '字号', bold: '粗体', italic: '斜体', underline: '下划线', lineHeight: '行距', align: '段落对齐', valign: '垂直对齐', opacity: '不透明度' } as Record<string, string>)[key] ?? key).join('、') });
+          const bindings = { ...themeBindings(element) };
+          for (const field of ['fill', 'stroke', 'color', 'fontFamily'] as const) if (field in op.style) delete bindings[field];
+          element.style = styleSchema.parse({ ...previous, ...op.style, theme: op.style.theme === undefined ? bindings : op.style.theme });
+          if (element.style.theme === null) delete element.style.theme;
+          if (op.style.theme && deck.theme && !options.restore) element.style = themedStyle(element, deck.theme);
+          element.fieldVersions.style++; element.version++;
         }
       }
       slide.version++;

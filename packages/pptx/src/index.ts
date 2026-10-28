@@ -25,6 +25,7 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
   pptx.subject = `Mappt revision ${deck.revision}`;
   pptx.title = deck.title;
   pptx.company = 'Mappt';
+  if (deck.theme) pptx.theme = { headFontFace: deck.theme.fonts.heading === 'Noto Sans CJK SC' ? 'Noto Sans SC' : deck.theme.fonts.heading, bodyFontFace: deck.theme.fonts.body === 'Noto Sans CJK SC' ? 'Noto Sans SC' : deck.theme.fonts.body };
   const imageLayouts = new Map<string, ImageLayout>();
   for (const source of deck.slides) {
     const page = resolvedSlide(source);

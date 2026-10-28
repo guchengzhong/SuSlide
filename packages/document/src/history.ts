@@ -12,14 +12,15 @@ function elementValue(element: Element) {
 const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
 const groupsValue = (slide: Slide) => (slide.groups ?? []).map(groupValue).sort((a, b) => a.id.localeCompare(b.id));
 function slideValue(slide: Slide) {
-  return { id: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(elementValue), groups: groupsValue(slide) };
+  return { id: slide.id, name: slide.name, background: slide.background, ...(slide.themeBackground !== undefined ? { themeBackground: slide.themeBackground } : {}), elements: slide.elements.map(elementValue), groups: groupsValue(slide) };
 }
 
 /** Content fingerprints exclude monotonically increasing revision counters. */
 export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'targetId' | 'field'>): unknown {
   const { targetId, field } = dependency;
   if (targetId === deck.id) {
-    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue), ...(JSON.stringify(footerOptions(deck)) !== JSON.stringify(defaultFooter) ? { footer: footerOptions(deck) } : {}) };
+    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue), ...(deck.theme ? { theme: deck.theme } : {}), ...(JSON.stringify(footerOptions(deck)) !== JSON.stringify(defaultFooter) ? { footer: footerOptions(deck) } : {}) };
+    if (field === 'theme') return deck.theme ?? null;
     if (field === 'footer') return footerOptions(deck);
     if (field === 'title') return deck.title;
     if (field === 'slides') return deck.slides.map(slide => slide.id);
@@ -27,7 +28,8 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
   for (const slide of deck.slides) {
     if (slide.id === targetId) {
       if (field === 'all') return slideValue(slide);
-      if (field === 'name' || field === 'background') return slide[field];
+      if (field === 'background') return slide.themeBackground === undefined ? slide.background : { background: slide.background, themeBackground: slide.themeBackground };
+      if (field === 'name') return slide.name;
       if (field === 'elements') return slide.elements.map(e => e.id);
       if (field === 'groups') return groupsValue(slide);
     }
@@ -50,6 +52,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   const { targetId, field } = dependency;
   const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId) || s.groups?.some(g => g.id === targetId));
   if (field === 'all' && targetId === deck.id) return true;
+  if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'background', 'all'].includes(field));
   if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
   if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
   if (field === 'footer') return targetId === deck.id && op.type === 'setFooter';

@@ -6,11 +6,11 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { attachedLine, imageOptions } from '@mappt/document';
-import { CommitField, IconButton } from './ui.tsx';
+import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
 export type RibbonAction =
@@ -23,7 +23,7 @@ export type RibbonAction =
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
-  | 'editFooter'
+  | 'restoreThemeStyle' | 'themeBackground' | 'editTheme' | 'editFooter'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
@@ -124,13 +124,13 @@ export function Ribbon(p: Props) {
     <div className="ribbon-stack"><Button icon={Copy} disabled={p.readOnly} onClick={action('duplicateSlide')}>复制当前页</Button><Button icon={Trash2} disabled={p.readOnly || p.deck.slides.length < 2 || p.slide.elements.some(e => e.locked)} onClick={action('deleteSlide')}>删除当前页</Button></div>
   </>;
   const textControls = <div className="ribbon-font-controls">
-    <div className="ribbon-font-row"><select aria-label="功能区字体" disabled={textDisabled} value={style?.fontFamily ?? 'Noto Sans CJK SC'} onChange={event => p.onStyle({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option></select>
+    <div className="ribbon-font-row"><select aria-label="功能区字体" disabled={textDisabled} value={style?.fontFamily ?? 'Noto Sans CJK SC'} onChange={event => p.onStyle({ fontFamily: event.target.value })}><option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>{style?.fontFamily && !['Arial', 'Noto Sans CJK SC'].includes(style.fontFamily) && <option value={style.fontFamily}>{style.fontFamily}</option>}</select>
       <CommitField label="功能区字号" type="number" className="ribbon-font-size" value={fontSize} min={6} max={144} deck={p.deck} disabled={textDisabled} onCommit={(value, base) => p.onStyle({ fontSizePt: Number(value) }, base)} />
       <IconButton label="增大字号" disabled={textDisabled || fontSize >= 144} onClick={() => p.onStyle({ fontSizePt: Math.min(144, fontSize + 2) })}><span className="font-grow">A<sup>+</sup></span></IconButton>
       <IconButton label="减小字号" disabled={textDisabled || fontSize <= 6} onClick={() => p.onStyle({ fontSizePt: Math.max(6, fontSize - 2) })}><span className="font-grow small">A<sup>−</sup></span></IconButton>
     </div>
     <div className="ribbon-font-row"><IconButton label="加粗" active={style?.bold} aria-pressed={Boolean(style?.bold)} disabled={textDisabled} onClick={() => p.onStyle({ bold: !style?.bold })}><Bold size={16} /></IconButton><IconButton label="斜体" active={style?.italic} aria-pressed={Boolean(style?.italic)} disabled={textDisabled} onClick={() => p.onStyle({ italic: !style?.italic })}><Italic size={16} /></IconButton><IconButton label="下划线" active={style?.underline} aria-pressed={Boolean(style?.underline)} disabled={textDisabled} onClick={() => p.onStyle({ underline: !style?.underline })}><Underline size={16} /></IconButton>
-      <div className="ribbon-inline-divider" /><label className={`ribbon-color ${textDisabled ? 'disabled' : ''}`} title="文字颜色"><span style={{ borderBottomColor: style?.color ?? '#17213B' }}>A</span><input type="color" aria-label="功能区文字颜色" disabled={textDisabled} value={style?.color ?? '#17213B'} onChange={event => p.onStyle({ color: event.target.value })} /></label>
+      <div className="ribbon-inline-divider" /><label className={`ribbon-color ${textDisabled ? 'disabled' : ''}`} title="文字颜色"><span style={{ borderBottomColor: style?.color ?? '#17213B' }}>A</span><ColorInput key={p.element?.id} aria-label="功能区文字颜色" disabled={textDisabled} value={style?.color ?? '#17213B'} onChange={event => p.onStyle({ color: event.target.value })} /></label>
       <Button icon={TextCursorInput} disabled={textDisabled} onClick={action('openProperties')}>文字属性</Button>
     </div>
   </div>;
@@ -142,7 +142,7 @@ export function Ribbon(p: Props) {
     <label className="ribbon-spacing"><span>行距</span><select aria-label="功能区行距" disabled={textDisabled} value={style?.lineHeight ?? 1.2} onChange={event => p.onStyle({ lineHeight: Number(event.target.value) })}>{[...new Set([1, 1.2, 1.5, 2, style?.lineHeight ?? 1.2])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value} 倍</option>)}</select></label>
   </div><div className="ribbon-stack"><div className="ribbon-font-row"><IconButton label="项目符号" disabled={textDisabled} onClick={action('listBullet')}><List size={17} /></IconButton><IconButton label="编号列表" disabled={textDisabled} onClick={action('listNumber')}><ListOrdered size={17} /></IconButton></div><div className="ribbon-font-row"><IconButton label="减少缩进" disabled={textDisabled} onClick={action('outdentText')}><IndentDecrease size={17} /></IconButton><IconButton label="增加缩进" disabled={textDisabled} onClick={action('indentText')}><IndentIncrease size={17} /></IconButton></div></div><label className="ribbon-vertical-align">垂直对齐<select aria-label="文字垂直对齐" disabled={textDisabled} value={style?.valign ?? 'top'} onChange={event => p.onStyle({ valign: event.target.value as Style['valign'] })}><option value="top">顶端对齐</option><option value="middle">垂直居中</option><option value="bottom">底端对齐</option></select></label></>;
   const shapeControls = <div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} aria-haspopup="menu" aria-expanded={menu?.id === 'shapes'} onClick={event => toggleMenu('shapes', event)}>形状 <ChevronDown size={11} /></Button>
-    <div className="ribbon-font-row"><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状填充"><span style={{ background: style?.fill ?? '#E7EEFF' }} /><input type="color" aria-label="功能区形状填充" disabled={shapeDisabled} value={style?.fill ?? '#E7EEFF'} onChange={event => p.onStyle({ fill: event.target.value })} /></label><span className="ribbon-small-label">填充</span><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状描边"><span style={{ border: `2px solid ${style?.stroke ?? '#536FE7'}`, background: '#FFFFFF' }} /><input type="color" aria-label="功能区形状描边" disabled={shapeDisabled} value={style?.stroke ?? '#536FE7'} onChange={event => p.onStyle({ stroke: event.target.value, strokeWidth: Math.max(1, style?.strokeWidth ?? 0) })} /></label><span className="ribbon-small-label">描边</span></div>
+    <div className="ribbon-font-row"><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状填充"><span style={{ background: style?.fill ?? '#E7EEFF' }} /><ColorInput key={p.element?.id} aria-label="功能区形状填充" disabled={shapeDisabled} value={style?.fill ?? '#E7EEFF'} onChange={event => p.onStyle({ fill: event.target.value })} /></label><span className="ribbon-small-label">填充</span><label className={`ribbon-color fill-color ${shapeDisabled ? 'disabled' : ''}`} title="形状描边"><span style={{ border: `2px solid ${style?.stroke ?? '#536FE7'}`, background: '#FFFFFF' }} /><ColorInput key={p.element?.id} aria-label="功能区形状描边" disabled={shapeDisabled} value={style?.stroke ?? '#536FE7'} onChange={event => p.onStyle({ stroke: event.target.value, strokeWidth: Math.max(1, style?.strokeWidth ?? 0) })} /></label><span className="ribbon-small-label">描边</span></div>
   </div>;
   return <div className="office-ribbon" ref={root} onPointerDown={event => { if (p.editingText && (event.target as HTMLElement).closest('button')) event.preventDefault(); }}>
     <nav className="ribbon-navigation" aria-label="演示文稿菜单">
@@ -180,8 +180,9 @@ export function Ribbon(p: Props) {
         <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}</Group>
       </>}
       {tab === 'design' && <>
+        <Group title="整稿样式"><Button icon={Palette} large disabled={p.readOnly} onClick={action('editTheme')}>整稿主题</Button></Group>
         <Group title="当前页配色" className="palette-gallery">{pagePalettes.map(palette => <button key={palette.name} aria-label={palette.name} disabled={p.readOnly} className="palette-choice" onClick={() => p.onPalette(palette)} title={`应用${palette.name}到当前页，保留内容与位置`}><span className="palette-mini" aria-hidden="true" style={{ background: palette.background }}><b style={{ color: palette.heading }}>Aa</b><i style={{ background: palette.accent }} /><i style={{ background: palette.text }} /></span><span>{palette.name}</span></button>)}</Group>
-        <Group title="背景"><div className="ribbon-stack"><label className={`ribbon-background-control ${p.readOnly ? 'disabled' : ''}`}><span style={{ background: p.slide.background }} /><span>背景颜色</span><input aria-label="功能区页面背景" type="color" disabled={p.readOnly} value={p.slide.background} onChange={event => p.onBackground(event.target.value)} /></label><Button icon={Square} disabled={p.readOnly} onClick={() => p.onBackground('#FFFFFF')}>恢复白色</Button></div></Group>
+        <Group title="背景"><div className="ribbon-stack"><label className={`ribbon-background-control ${p.readOnly ? 'disabled' : ''}`}><span style={{ background: p.slide.background }} /><span>背景颜色</span><ColorInput key={p.slide.id} aria-label="功能区页面背景" disabled={p.readOnly} value={p.slide.background} onChange={event => p.onBackground(event.target.value)} /></label><Button icon={Square} disabled={p.readOnly} onClick={() => p.onBackground('#FFFFFF')}>恢复白色</Button><Button icon={Palette} disabled={p.readOnly || !p.deck.theme} onClick={action('themeBackground')}>使用主题背景</Button></div></Group>
         <Group title="页面"><div className="ribbon-page-ratio"><span /><div>宽屏<br /><strong>16:9</strong></div></div></Group>
       </>}
       {tab === 'arrange' && <>

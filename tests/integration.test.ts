@@ -248,3 +248,22 @@ test('MCP 整稿页脚独立于正文，批准/撤销保留并发文字；后续
   await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setFooter', footer: { ...redone.deck.footer, text: '人工最后一次页脚' } }]));
   await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'stale_footer_undo' }, 409);
 });
+
+test('整稿主题超过 200 个对象仍可原子撤销/重做，保留后续正文并保护人工样式', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const additions: Operation[] = Array.from({ length: 3 }, (_, page) => ({ type: 'addSlide', slideId: `large_${page}_${deck.id}`, name: '正文', elements: Array.from({ length: 80 }, (_, i) => makeElement({ id: `large_${page}_${i}_${deck.id}`, type: 'rect' })) }));
+  const seeded = (await request(`/api/decks/${deck.id}/operations`, batch(deck, additions))).deck as Deck;
+  const snapshot = await tool('presentation_inspect', { deckId: deck.id });
+  assert.equal(snapshot.revision, seeded.revision); assert.equal(snapshot.totalObjects, 241);
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '统一整稿主题', idempotencyKey: 'large_theme', readSet: [snapshot.themeDependency],
+    ops: [{ type: 'setTheme', theme: { ...snapshot.theme, name: '集成验证主题', colors: { ...snapshot.theme.colors, background: '#19243B', heading: '#F5F7FC', text: '#B6C4DE', accent: '#8AA5FF', softAccent: '#344A71' } } }] });
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_large_theme' });
+  assert.equal(applied.deck.slides[1].elements[0].style.fill, '#344A71');
+  await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'setText', slideId, objectId, text: '主题应用之后的人工正文' }]));
+  const undone = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_large_theme' });
+  assert.equal(undone.deck.theme, undefined); assert.equal(undone.deck.slides[1].elements[0].style.fill, '#E7EEFF'); assert.equal(undone.deck.slides[0].elements[0].text, '主题应用之后的人工正文');
+  const redone = await request(`/api/decks/${deck.id}/undo/${undone.operation.id}`, { idempotencyKey: 'redo_large_theme' });
+  assert.equal(redone.deck.theme.name, '集成验证主题');
+  await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setStyle', slideId, objectId, style: { color: '#FF0000' } }]));
+  await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'stale_theme_undo' }, 409);
+});

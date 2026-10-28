@@ -1,11 +1,12 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
 import { ImageCropDialog } from './ImageCropDialog.tsx';
+import { ThemeDialog } from './ThemeDialog.tsx';
 import { FooterDialog } from './FooterDialog.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
@@ -29,6 +30,7 @@ export function App() {
   const [processing, setProcessing] = useState<string | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
+  const [themeBase, setThemeBase] = useState<Deck | null>(null);
   const [footerBase, setFooterBase] = useState<Deck | null>(null);
   const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
@@ -94,7 +96,7 @@ export function App() {
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -142,6 +144,7 @@ export function App() {
       text: type === 'text' ? '输入文字' : '',
       geometry: { x: 160, y: Math.min(480, 120 + slide.elements.length * 54), width: type === 'text' ? 600 : 280, height: type === 'text' ? 96 : type === 'line' ? 4 : 180, rotation: 0 } });
     if (item.connector) { item.connector.endArrow = arrow; item.style = { ...item.style, strokeWidth: 2 }; }
+    if (deck.theme) item.style = themedStyle(item, deck.theme);
     const result = await edit([{ type: 'addElement', slideId: slide.id, element: item }]);
     if (result) { setSelectedId(item.id); setTab('properties'); }
   }
@@ -163,12 +166,14 @@ export function App() {
         text('右栏正文', '在这里填写右侧内容。', { x: 675, y: 215, width: 510, height: 420, rotation: 0 }, 25);
       }
     }
+    if (deck.theme) template.forEach(e => { e.style = themedStyle(e, deck.theme!); });
     const copied = duplicate ? slide.elements.map(item => makeElement({ ...structuredClone(item), id: uid('object') })) : template;
     const idMap = new Map(slide.elements.map((item, index) => [item.id, copied[index]?.id]));
     if (duplicate) copied.forEach((item, i) => { item.connector = copyConnector(slide, slide.elements[i], idMap as Map<string, string>); });
     const groups = duplicate ? slide.groups?.map(group => ({ id: uid('group'), name: group.name, objectIds: group.objectIds.map(old => idMap.get(old)!) })) : undefined;
     const result = await edit([{ type: 'addSlide', slideId: id, name: duplicate ? `${slide.name} 副本` : `第 ${deck.slides.length + 1} 页`,
-      background: duplicate ? slide.background : '#FFFFFF',
+      background: duplicate ? slide.background : deck.theme?.colors.background ?? '#FFFFFF',
+      themeBackground: duplicate ? slide.themeBackground : deck.theme ? true : undefined,
       elements: copied, groups,
       index: deck.slides.findIndex(s => s.id === slide.id) + 1 }]);
     if (result) { setSlideId(id); setSelectedId(null); }
@@ -401,6 +406,9 @@ export function App() {
       else notify('所有修改已自动保存');
       return;
     }
+    if (action === 'restoreThemeStyle') { if (deck?.theme && slide && element && !element.locked) void edit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style: themedStyle(element, deck.theme, defaultThemeBindings(element)) }]); return; }
+    if (action === 'themeBackground') { if (deck?.theme && slide && !readOnly) void edit([{ type: 'setBackground', slideId: slide.id, background: deck.theme.colors.background, followTheme: true }]); return; }
+    if (action === 'editTheme') { if (deck && !readOnly) setThemeBase(structuredClone(deck)); return; }
     if (action === 'editFooter') { if (deck && !readOnly) setFooterBase(structuredClone(deck)); return; }
     if (action === 'export') { void download(); return; }
     if (action === 'undo' || action === 'redo') { void undo(action === 'redo'); return; }
@@ -421,6 +429,7 @@ export function App() {
       const horizontal = Math.abs(start.geometry.x - end.geometry.x) >= Math.abs(start.geometry.y - end.geometry.y);
       const forward = horizontal ? start.geometry.x < end.geometry.x : start.geometry.y < end.geometry.y;
       const item = makeElement({ id: uid('object'), type: 'line', name: '连接箭头', connector: { start: { objectId: start.id, anchor: horizontal ? forward ? 'right' : 'left' : forward ? 'bottom' : 'top' }, end: { objectId: end.id, anchor: horizontal ? forward ? 'left' : 'right' : forward ? 'top' : 'bottom' }, endArrow: true }, style: { ...targets[0].style, stroke: '#536FE7', strokeWidth: 2 } });
+      if (deck?.theme) item.style = themedStyle(item, deck.theme);
       void edit([{ type: 'addElement', slideId: slide.id, element: item }]).then(id => { if (id) { setSelectedId(item.id); openPanel('properties'); } }); return;
     }
     const insertion = ({ addText: 'text', addRect: 'rect', addEllipse: 'ellipse', addRoundRect: 'roundRect', addTriangle: 'triangle', addLine: 'line', addArrow: 'line' } as Partial<Record<RibbonAction, ElementInput['type']>>)[action];
@@ -539,6 +548,7 @@ export function App() {
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
+    {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
     {footerBase && <FooterDialog deck={footerBase} onClose={() => { setFooterBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async footer => Boolean(await edit([{ type: 'setFooter', footer }], footerBase))} />}
     {imageEdit && <ImageCropDialog key={imageEdit.element.id} deck={imageEdit.base} element={imageEdit.element}
       onClose={() => { setImageEdit(null); area.current?.focus({ preventScroll: true }); }}

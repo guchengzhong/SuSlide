@@ -6,6 +6,16 @@ export function IconButton({ label, children, active, ...props }: {
 } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" title={label} aria-label={label} className={`icon-button ${active ? 'active' : ''}`} {...props}>{children}</button>;
 }
+export function ColorInput({ value, onChange, onInput, ...props }: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type' | 'value'> & { value: string }) {
+  const [draft, setDraft] = useState(value), submitted = useRef(value.toLowerCase());
+  useEffect(() => { setDraft(value); submitted.current = value.toLowerCase(); }, [value]);
+  return <input {...props} type="color" value={draft} onInput={event => { setDraft(event.currentTarget.value); onInput?.(event); }} onChange={event => {
+    const next = event.currentTarget.value; setDraft(next);
+    // Native color inputs emit input and change; retain the chosen value until its save returns.
+    if (next.toLowerCase() === submitted.current) return;
+    submitted.current = next.toLowerCase(); onChange?.(event);
+  }} />;
+}
 export function CommitField({ value, deck, onCommit, multiline = false, label, ...props }: {
   value: string | number; deck: Deck; onCommit: (value: string, base: Deck) => void;
   multiline?: boolean; label: string;

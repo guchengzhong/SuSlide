@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, pool, getAsset, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { renderSlidePng } from './preview.ts';
 
@@ -37,7 +37,7 @@ export function createMcpServer() {
   register('presentation_create', '新建空白演示文稿。已有文稿的内容修改必须使用提案。', {
     title: z.string().min(1).max(150),
   }, async ({ title }) => text(await createDeck(title, actor)), false);
-  register('presentation_inspect', '读取精简页面/对象快照。返回稳定 ID 和字段版本；可按页、关键词筛选。整稿页码页脚用 setFooter 和 footerDependency 修改；页码按实际页序计算，首页隐藏后第二页仍编号 2。写入按返回的版本构造 readSet。', {
+  register('presentation_inspect', '读取精简页面/对象快照。返回稳定 ID 和字段版本；可按页、关键词筛选。整稿主题用 setTheme 和 themeDependency；不要设置仅供历史恢复的 applyToContent=false。主题更新采用主题样式且未锁定的对象；手工 setStyle 会解除对应字段的主题绑定。新建内容可以声明 style.theme 的 color/fill/stroke/fontFamily 角色，并使用返回的 theme 对应实际值。整稿页码页脚用 setFooter 和 footerDependency 修改；页码按实际页序计算，首页隐藏后第二页仍编号 2。写入按返回的版本构造 readSet。', {
     deckId: idSchema, slideId: idSchema.optional(), search: z.string().max(200).optional(),
     offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(40),
   }, async ({ deckId, slideId, search, offset, limit }) => {
@@ -46,7 +46,7 @@ export function createMcpServer() {
     const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
       slideId: slide.id, objectId: e.id, name: e.name, type: e.type, assetId: e.assetId, image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
     })));
-    return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions, footer: footerOptions(deck), footerDependency: { targetId: deckId, field: 'footer', version: deck.fieldVersions.footer ?? 1 },
+    return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions, theme: themeOptions(deck), themeDependency: { targetId: deckId, field: 'all', version: deck.revision }, footer: footerOptions(deck), footerDependency: { targetId: deckId, field: 'footer', version: deck.fieldVersions.footer ?? 1 },
       slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
         groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });

@@ -1,6 +1,6 @@
 import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Square, Type } from 'lucide-react';
 import { anchorLabels, attachedLine, geometryOperation, resolveEndpoint, type Anchor, type Connector, imageFitLabels, imageOptions, layoutText, selectionUnits, type Deck, type Element, type ImagePatch, type ObjectState, type Operation, type Slide } from '@mappt/document';
-import { CommitField, IconButton } from './ui.tsx';
+import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import { measureText } from './text.ts';
 import type { RibbonAction } from './Ribbon.tsx';
 
@@ -37,7 +37,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
         <CommitField label="页面名称" value={slide.name} deck={deck} disabled={fieldReadOnly}
           onCommit={(name, base) => submit([{ type: 'renameSlide', slideId: slide.id, name }], base)} />
         <label className="field-label">背景颜色</label>
-        <div className="color-field"><input aria-label="页面背景颜色" type="color" value={slide.background} disabled={fieldReadOnly}
+        <div className="color-field"><ColorInput key={slide.id} aria-label="页面背景颜色" value={slide.background} disabled={fieldReadOnly}
           onChange={event => submit([{ type: 'setBackground', slideId: slide.id, background: event.target.value }])} /><span>{slide.background.toUpperCase()}</span></div>
         <div className="selection-help"><MousePointer2 size={24} /><p>选择对象以调整属性</p><span>双击画布中的文字即可编辑</span></div>
       </>}
@@ -67,7 +67,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     {element?.type === 'text' && <section className="panel-section">
       <div className="section-title">文字</div>
       <div className="font-row"><select aria-label="字体" disabled={fieldReadOnly} value={element.style.fontFamily} onChange={event => style({ fontFamily: event.target.value })}>
-        <option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>
+        <option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>{!['Arial', 'Noto Sans CJK SC'].includes(element.style.fontFamily) && <option value={element.style.fontFamily}>{element.style.fontFamily}</option>}
       </select><label className="font-size"><CommitField label="字号" type="number" value={element.style.fontSizePt} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ fontSizePt: Number(value) }, base)} /><span>pt</span></label></div>
       <div className="text-style-row"><IconButton label="粗体" active={element.style.bold} disabled={fieldReadOnly} onClick={() => style({ bold: !element.style.bold })}><Bold size={16} /></IconButton>
         <div className="button-divider" />
@@ -75,7 +75,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
           const Icon = [AlignLeft, AlignCenter, AlignRight][index];
           return <IconButton key={align} label={['左对齐', '居中对齐', '右对齐'][index]} active={element.style.align === align} disabled={fieldReadOnly} onClick={() => style({ align })}><Icon size={16} /></IconButton>;
         })}
-        <input aria-label="文字颜色" className="compact-color" type="color" value={element.style.color} disabled={fieldReadOnly} onChange={event => style({ color: event.target.value })} />
+        <ColorInput key={element.id} aria-label="文字颜色" className="compact-color" value={element.style.color} disabled={fieldReadOnly} onChange={event => style({ color: event.target.value })} />
       </div>
       <label className="field-label">内容</label>
       <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={fieldReadOnly} readOnly={Boolean(element.paragraphs)}
@@ -92,11 +92,12 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>
       {element.type !== 'image' && <>
-        {element.type !== 'line' && <><label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div></>}
-        <label className="field-label">描边</label><div className="stroke-row"><input aria-label="描边颜色" type="color" value={element.style.stroke} disabled={fieldReadOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
+        {element.type !== 'line' && <><label className="field-label">填充颜色</label><div className="color-field"><ColorInput key={element.id} aria-label="填充颜色" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div></>}
+        <label className="field-label">描边</label><div className="stroke-row"><ColorInput key={element.id} aria-label="描边颜色" value={element.style.stroke} disabled={fieldReadOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
       </>}
       <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />
     </section>}
+    {deck.theme && element && element.type !== 'image' && <section className="panel-section"><div className="section-title">主题样式</div><p className="rich-text-help">手工颜色或字体会保留。需要统一外观时可重新采用整稿主题。</p><button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('restoreThemeStyle')}>恢复主题样式</button></section>}
     </div><section className="panel-section layer-section">
       <div className="section-title"><span><Layers size={14} /> 页面对象</span><span className="tiny-label">{slide.elements.length}</span></div>
       {slide.elements.length === 0 && <p className="muted">从工具栏插入第一个对象。</p>}
