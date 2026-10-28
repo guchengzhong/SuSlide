@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
-import { resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
+import { randomUUID } from 'node:crypto';
+import { footerElements, resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
@@ -117,7 +118,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
+  const needsMetadata = (slide: Slide) => Boolean(footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
   if (!deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -125,7 +126,11 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLa
     const filename = `ppt/slides/slide${index + 1}.xml`;
     const entry = zip.file(filename);
     if (!entry) throw new Error(`Missing generated slide ${filename}`);
-    zip.file(filename, finalizeSlide(await entry.async('string'), slide, imageLayouts));
+    let xml = finalizeSlide(await entry.async('string'), slide, imageLayouts);
+    const number = footerElements(deck, slide).find(f => f.kind === 'slideNumber');
+    if (number) xml = xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, node => node.includes(`name="${number.element.id}"`)
+      ? node.replace('<a:r>', `<a:fld id="{${randomUUID().toUpperCase()}}" type="slidenum">`).replace('</a:r>', '</a:fld>') : node);
+    zip.file(filename, xml);
   }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

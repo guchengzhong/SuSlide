@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 import { measureText, textFont } from './text.ts';
 
@@ -21,6 +21,7 @@ function UploadedImage({ assetId, options, ...props }: any) {
 }
 type CanvasProps = {
   slide: Slide;
+  deck?: Deck;
   width: number;
   selectedIds?: string[];
   agentTargetIds?: string[];
@@ -38,7 +39,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[]; desired?: Map<string, Geometry>; transform?: { id: string; matrix: Konva.Transform } };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide: inputSlide, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
   const slide = resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide);
@@ -254,6 +255,7 @@ export function SlideCanvas({ slide: inputSlide, width, selectedIds = [], agentT
           offsetX={0} offsetY={0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
         return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
       })}
+      {deck && footerElements(deck, slide).map(({ element: e }) => <Text key={e.id} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} text={e.text} fontFamily={e.style.fontFamily} fontSize={e.style.fontSizePt * 96 / 72} fill={e.style.color} align={e.style.align} verticalAlign="middle" listening={false} />)}
       {showGuides && <><Line points={[640, 0, 640, 720]} stroke="#D28CAA" strokeWidth={1 / scale} dash={[6 / scale, 5 / scale]} listening={false} /><Line points={[0, 360, 1280, 360]} stroke="#D28CAA" strokeWidth={1 / scale} dash={[6 / scale, 5 / scale]} listening={false} /></>}
       {snapGuides.map(guide => <Line key={guide.axis} points={guide.axis === 'x' ? [guide.position, 0, guide.position, 720] : [0, guide.position, 1280, guide.position]}
         stroke="#C5532F" strokeWidth={1 / scale} dash={[4 / scale, 3 / scale]} listening={false} />)}

@@ -1,7 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
 import { imageSize } from 'image-size';
-import { resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
+import { footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -21,7 +21,7 @@ function lines(text: string, width: number, size: number): string[] {
 export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> {
   slide = resolvedSlide(slide);
   const body: string[] = [`<rect width="1280" height="720" fill="${slide.background}"/>`];
-  for (const element of slide.elements) {
+  for (const element of [...slide.elements, ...footerElements(deck, slide).map(f => f.element)]) {
     if (element.hidden) continue;
     const g = element.geometry, s = element.style;
     const transform = `translate(${g.x} ${g.y}) rotate(${g.rotation} ${g.width / 2} ${g.height / 2})`;

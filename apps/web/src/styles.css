@@ -298,3 +298,17 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 .property-panel { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .property-fields { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
 .property-panel > .layer-section { flex: 0 0 240px; max-height: 45%; overflow-y: auto; border-top: 1px solid #d5d5d5; background: #fafafa; scrollbar-width: thin; }
+
+.footer-dialog { width: min(700px, 100%); }
+.footer-dialog-body { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 24px; padding: 20px; overflow-y: auto; }
+.footer-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.footer-dialog .field-label { margin-top: 0; }
+.footer-checkbox { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 16px 0; }
+.footer-checkbox input { accent-color: #c5532f; }
+.footer-format { display: flex; gap: 16px; }
+.footer-format > label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.footer-format .field-input { width: 85px; }
+.footer-format input[type=color] { width: 60px; height: 29px; border: 1px solid #ccc; padding: 2px; background: white; }
+.footer-dialog-preview > span { display: block; font-size: 11px; color: #777; margin-bottom: 9px; }
+.footer-dialog-preview .konvajs-content { outline: 1px solid #ccc; background: white; }
+@media (max-width: 740px) { .footer-dialog-body { grid-template-columns: minmax(0, 1fr); }.footer-dialog-preview { display: none; } }

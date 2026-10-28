@@ -1,6 +1,6 @@
 import pptxgen from 'pptxgenjs';
 import { imageSize } from 'image-size';
-import { resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
+import { footerElements, resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
 import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
@@ -30,7 +30,7 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
     const page = resolvedSlide(source);
     const slide = pptx.addSlide();
     slide.background = { color: page.background.slice(1) };
-    for (const element of page.elements) {
+    for (const element of [...page.elements, ...footerElements(deck, page).map(f => f.element)]) {
       const g = element.geometry;
       const style = element.style;
       const position = { x: g.x / 96, y: g.y / 96, w: g.width / 96, h: g.height / 96,

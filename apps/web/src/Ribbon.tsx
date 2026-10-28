@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { attachedLine, imageOptions } from '@mappt/document';
@@ -23,6 +23,7 @@ export type RibbonAction =
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
+  | 'editFooter'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
@@ -175,6 +176,7 @@ export function Ribbon(p: Props) {
         <Group title="文字与图片"><Button icon={Type} large disabled={p.readOnly} onClick={action('addText')}>文本</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('addImage')}>图片</Button></Group>
         <Group title="基础形状"><div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={RectangleHorizontal} disabled={p.readOnly} onClick={action('addRoundRect')}>圆角矩形</Button></div><div className="ribbon-stack"><Button icon={Circle} disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button><Button icon={Triangle} disabled={p.readOnly} onClick={action('addTriangle')}>三角形</Button></div></Group>
         <Group title="线条与连接"><div className="ribbon-stack"><Button icon={Minus} disabled={p.readOnly} onClick={action('addLine')}>直线</Button><Button icon={MoveUpRight} disabled={p.readOnly} onClick={action('addArrow')}>箭头</Button></div><Button icon={Cable} large disabled={p.readOnly || p.selectedCount !== 2} onClick={action('connectObjects')}>连接所选对象</Button></Group>
+        <Group title="页眉与页脚"><Button icon={Hash} large disabled={p.readOnly} onClick={action('editFooter')}>页码与页脚</Button></Group>
         <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}</Group>
       </>}
       {tab === 'design' && <>

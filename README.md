@@ -83,6 +83,7 @@ MCP 连接提供工具调用入口；平台自动唤醒 Codex 和后台任务编
 - 选择面板按对象或整组锁定/解锁、隐藏/显示；状态持久化、可撤销，并保留原生导出标记。
 - 图片可视化裁剪、重新框选、保留图框替换、适应/填充/拉伸；保留原图，支持组内编辑和原生裁剪导出。
 - 原生连接线：自由端点或附着到对象四边，拖动中实时跟随；支持端点拖动吸附、属性编辑、组合变换、复制/删除关系处理及 MCP 审阅。
+- 整稿页码与单行页脚：首页隐藏/显示、字号/颜色、随页序编号、保存/撤销及 MCP 审阅；PPTX 页码为原生字段。
 - 拖动智能吸附到页面及其他对象的边缘/中心线，方向键微调；标题/正文/双栏新建版式及当前页配色。
 - 编辑视图缩放、滚动、网格、中心参考线、像素标尺和面板显示开关。
 - PostgreSQL 自动保存，刷新与服务重启后恢复。
@@ -98,7 +99,7 @@ MCP 连接提供工具调用入口；平台自动唤醒 Codex 和后台任务编
 
 - **文件**：新建演示、打开工作区已有文稿、重命名、保存、导出 PPTX。
 - **开始**：对象剪贴板、页面、字体、段落、形状与编辑工具。
-- **插入**：文本、图片、基础形状、直线/箭头、连接所选对象，以及标题页、标题正文和双栏新建版式。
+- **插入**：文本、图片、基础形状、直线/箭头、连接所选对象、页码与页脚，以及标题页、标题正文和双栏新建版式。
 - **设计**：当前页配色与背景；配色保留文字内容和对象位置。
 - **排列**：全选、组合/解组、批量置顶/置底和前后移动，对齐参照切换、等距分布；单对象旋转、精确位置与尺寸。
 - **放映**：从头开始、从当前页开始，以及导出。
@@ -140,6 +141,11 @@ Agent 不能自行解锁，用户在 Agent 提案生成后锁定对象会阻止�
 端点施加变换。锁定线条禁止修改连接关系，但仍跟随目标。删除目标会先把保留线条断开
 在当前位置；若该线已锁定，需先解锁。复制整组关系会重映射目标，单独复制线条会断开
 未复制目标。MCP 线条使用 `setConnector` 和 `connectorDependencies`，不能用 `setGeometry`。
+“插入 → 页码与页脚”统一设置整稿底部内容，支持单行文字、页码、首页显示、颜色和 8～24 pt
+字号。隐藏首页时第二页仍编号 2，页面排序后自动更新。页脚独立于正文对象，不出现在
+对象列表中；可从同一入口修改或关闭。过长文字会提示缩短或减小字号。MCP 使用
+`setFooter` 与整稿 `footerDependency`，旧设置不会覆盖人工新配置。导出后页脚为可编辑
+文本框，页码为原生 `slidenum` 字段；WPS 重排、保存并重开已验证编号自动更新。
 默认启用智能吸附；按住 Alt 拖动可临时绕过，也可在“视图”中关闭。
 多个对象默认对齐到所选范围，也可切换到页面；等距分布按可见边缘计算并固定两端，
 至少选择三个对象。对齐与分布均考虑对象旋转后的可见边界。
@@ -190,6 +196,7 @@ python scripts/check-object-state.py
 python scripts/check-rich-text.py
 python scripts/check-images.py
 python scripts/check-connectors.py
+python scripts/check-footers.py
 ```
 
 当前 WSL 可选运行本机已安装 WPS 的桌面验收：
@@ -197,6 +204,7 @@ python scripts/check-connectors.py
 ```bash
 python scripts/check-native-office.py --apps wps
 python scripts/check-native-connectors.py
+python scripts/check-native-footer.py
 ```
 
 脚本生成独立测试副本，只关闭自己打开的演示，不退出可能同时包含用户文稿的应用实例。
@@ -282,3 +290,6 @@ python scripts/prepare_fonts.py
 
 连接线检查记录在 `.local/connectors-check.json`（55 项），截图为 `connectors-editor.png` 和
 `connectors-agent.png`；桌面连接线验收记录、实际渲染和保存文件位于 `.local/native-connectors/`。
+
+页脚浏览器检查记录在 `.local/footers-check.json`（19 项），截图为 `footer-editor.png`；
+实际 WPS 页脚编辑、原生页码随排序更新、保存重开的记录与文件位于 `.local/native-footer/`。

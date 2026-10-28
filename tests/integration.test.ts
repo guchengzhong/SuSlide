@@ -232,3 +232,19 @@ test('MCP 图片元数据与独立版本可用；旧裁剪不覆盖替换，缺�
   await request(`/api/decks/${deck.id}/operations`, batch(latest, [{ type: 'setImage', slideId, objectId, image: { assetId: 'missing_image_asset' } }]), 422);
   assert.equal((await request(`/api/decks/${deck.id}`)).revision, latest.revision);
 });
+
+test('MCP 整稿页脚独立于正文，批准/撤销保留并发文字；后续页脚写入阻止旧撤销', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const snapshot = await tool('presentation_inspect', { deckId: deck.id });
+  assert.equal(snapshot.footerDependency.field, 'footer');
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '统一页脚', idempotencyKey: 'footer_proposal', readSet: [snapshot.footerDependency],
+    ops: [{ type: 'setFooter', footer: { ...snapshot.footer, text: '并发页脚', showSlideNumber: true, showOnFirstSlide: true } }] });
+  const body = (await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '用户在等待期间写入的正文' }]))).deck as Deck;
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'footer_approval' });
+  assert.equal(applied.deck.footer.text, '并发页脚'); assert.equal(applied.deck.slides[0].elements[0].text, body.slides[0].elements[0].text);
+  const undone = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_footer' });
+  assert.equal(undone.deck.footer.text, ''); assert.equal(undone.deck.slides[0].elements[0].text, body.slides[0].elements[0].text);
+  const redone = await request(`/api/decks/${deck.id}/undo/${undone.operation.id}`, { idempotencyKey: 'redo_footer' });
+  await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setFooter', footer: { ...redone.deck.footer, text: '人工最后一次页脚' } }]));
+  await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'stale_footer_undo' }, 409);
+});

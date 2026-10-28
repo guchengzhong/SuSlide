@@ -1,4 +1,5 @@
 import type { Deck, Dependency, Element, Operation, Slide } from './index.ts';
+import { footerOptions, defaultFooter } from './footer.ts';
 import { imageOptions } from './image.ts';
 
 function elementValue(element: Element) {
@@ -18,7 +19,8 @@ function slideValue(slide: Slide) {
 export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'targetId' | 'field'>): unknown {
   const { targetId, field } = dependency;
   if (targetId === deck.id) {
-    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue) };
+    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue), ...(JSON.stringify(footerOptions(deck)) !== JSON.stringify(defaultFooter) ? { footer: footerOptions(deck) } : {}) };
+    if (field === 'footer') return footerOptions(deck);
     if (field === 'title') return deck.title;
     if (field === 'slides') return deck.slides.map(slide => slide.id);
   }
@@ -50,6 +52,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (field === 'all' && targetId === deck.id) return true;
   if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
   if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
+  if (field === 'footer') return targetId === deck.id && op.type === 'setFooter';
   if (field === 'title') return targetId === deck.id && op.type === 'renameDeck';
   if (field === 'all') {
     if ('slideId' in op && op.slideId === targetId) return true;

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { footerSchema, footerOptions, type Footer } from './footer.ts';
+export { footerSchema, footerOptions, footerElements, defaultFooter, type Footer } from './footer.ts';
 import { anchorLabels, connectorSchema, resolveGeometry, type Connector } from './connectors.ts';
 export { connectorSchema, endpointSchema, anchorSchema, anchorLabels, anchorPoint, resolveEndpoint, resolveGeometry, resolvedSlide, lineGeometry, connectorForGeometry, geometryOperation, attachedLine, copyConnector, detachForDeletion, type Connector, type Endpoint, type Anchor, type Point } from './connectors.ts';
 import { richTextSchema, plainText, layoutText } from './text.ts';
@@ -79,12 +81,13 @@ export type Deck = {
   revision: number;
   pageSize: { width: 1280; height: 720 };
   slides: Slide[];
-  fieldVersions: { title: number; slides: number };
+  footer?: Footer;
+  fieldVersions: { title: number; slides: number; footer?: number };
   deletedIds: Record<string, number>;
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -112,6 +115,7 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('ungroupElements'), slideId: idSchema, groupId: idSchema }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
   z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color }),
+  z.object({ type: z.literal('setFooter'), footer: footerSchema }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
 ]);
 export type Operation = z.infer<typeof operationSchema>;
@@ -179,6 +183,7 @@ function elementOf(deck: Deck, slideId: string, id: string): Element {
 export function fieldVersion(deck: Deck, targetId: string, field: Dependency['field']): number {
   if (targetId === deck.id) {
     if (field === 'all') return deck.revision;
+    if (field === 'footer') return deck.fieldVersions.footer ?? 1;
     if (field === 'title' || field === 'slides') return deck.fieldVersions[field];
   }
   for (const slide of deck.slides) {
@@ -231,6 +236,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'ungroupElements': add(op.slideId, 'groups'); add(op.groupId, 'all'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
+      case 'setFooter': add(deck.id, 'footer'); break;
       case 'renameDeck': add(deck.id, 'title'); break;
     }
   }
@@ -284,7 +290,13 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
     if (element.locked) throw new DocumentError(409, 'OBJECT_LOCKED', `“${element.name}”已锁定，请先解锁`, { objectId: element.id });
   };
   for (const op of batch.ops) {
-    if (op.type === 'renameDeck') {
+    if (op.type === 'setFooter') {
+      const previous = footerOptions(deck);
+      inverse.unshift({ type: 'setFooter', footer: previous });
+      deck.footer = structuredClone(op.footer); deck.fieldVersions.footer = (deck.fieldVersions.footer ?? 1) + 1;
+      const summary = (f: Footer) => `${f.text || '无页脚文字'} · ${f.showSlideNumber ? '显示页码' : '无页码'} · ${f.showOnFirstSlide ? '包含首页' : '首页隐藏'}`;
+      details.push({ type: op.type, slideId: deck.slides[op.footer.showOnFirstSlide ? 0 : Math.min(1, deck.slides.length - 1)].id, label: '调整整稿页码与页脚', before: summary(previous), after: summary(op.footer) });
+    } else if (op.type === 'renameDeck') {
       inverse.unshift({ type: 'renameDeck', title: deck.title });
       details.push({ type: op.type, label: '重命名文稿', before: deck.title, after: op.title });
       deck.title = op.title; deck.fieldVersions.title++;
