@@ -1,5 +1,5 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, Link, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
 import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
@@ -17,6 +17,7 @@ import { CollaborationDialog } from './CollaborationDialog.tsx';
 import { CommentsPanel } from './CommentsPanel.tsx';
 import { NotesPanel } from './NotesPanel.tsx';
 import { PresenterView } from './PresenterView.tsx';
+import { ShareDialog } from './ShareDialog.tsx';
 import { roleLabels } from './AuthShell.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
@@ -48,6 +49,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [themeBase, setThemeBase] = useState<Deck | null>(null);
   const [footerBase, setFooterBase] = useState<Deck | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const [shareOpen,setShareOpen] = useState(false);
   const [commentContext,setCommentContext]=useState<{versionId:string;slideId:string}|null>(null);
   const [collaborationOpen, setCollaborationOpen] = useState(false), [collaborationStart, setCollaborationStart] = useState<'workspace'|'account'>('workspace');
   const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
@@ -123,7 +125,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setCommentContext(null); setCollaborationOpen(false); setPresenter(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setShareOpen(false); setCommentContext(null); setCollaborationOpen(false); setPresenter(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -270,14 +272,14 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   function changeImage(image: ImagePatch) {
     if (slide && element?.type === 'image' && !element.locked && !readOnly) void edit([{ type: 'setImage', slideId: slide.id, objectId: element.id, image }], deckRef.current ?? undefined);
   }
-  async function download() {
+  async function download(format:'pptx'|'pdf'='pptx') {
     if (!deck) return;
-    setProcessing('export');
+    setProcessing(format==='pptx'?'export':'export_pdf');
     try {
-      const response = await fetch(`/api/decks/${deck.id}/export.pptx?revision=${deck.revision}`, { credentials: 'same-origin' });
+      const response = await fetch(`/api/decks/${deck.id}/export.${format}?revision=${deck.revision}`, { credentials: 'same-origin',signal:AbortSignal.timeout(60000) });
       if (!response.ok) throw new Error((await response.json()).message);
       const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = `${deck.title}.pptx`; link.click();
+      const link = document.createElement('a'); link.href = url; link.download = `${deck.title}.${format}`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (error) { notify(error instanceof Error ? error.message : '导出失败'); }
     finally { setProcessing(null); }
@@ -468,6 +470,8 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (action === 'editTheme') { if (deck && !readOnly) setThemeBase(structuredClone(deck)); return; }
     if (action === 'editFooter') { if (deck && !readOnly) setFooterBase(structuredClone(deck)); return; }
     if (action === 'export') { void download(); return; }
+    if (action === 'exportPdf') { void download('pdf'); return; }
+    if (action === 'openShare') { if(deck&&workspace.access?.canEdit)setShareOpen(true); return; }
     if (action === 'undo' || action === 'redo') { void undo(action === 'redo'); return; }
     if (action === 'copy' || action === 'cut') { copyObject(action === 'cut'); return; }
     if (action === 'paste') { void pasteObject(); return; }
@@ -523,7 +527,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (event.defaultPrevented || event.isComposing) return;
-      if (versionsOpen || collaborationOpen || presenter) return;
+      if (versionsOpen || collaborationOpen || presenter || shareOpen) return;
       if (presenting) {
         if (event.key === 'Escape') setPresenting(false);
         const index = viewDeck?.slides.findIndex(s => s.id === slide?.id) ?? 0;
@@ -565,15 +569,16 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       <button className={`save-state ${currentPending.length || processing === 'undo' ? 'unsaved' : ''}`} onClick={() => setPendingOpen(!pendingOpen)}><CloudCheck size={15} /><span>{currentPending.some(p => p.status === 'conflict') ? '有修改待处理' : processing === 'undo' || currentPending.some(p => p.status === 'sending') ? '保存中…' : currentPending.length ? '待重新保存' : '已保存'}</span></button>
       <div className="header-spacer" />
       <button className={`agent-toggle ${tab === 'agent' ? 'active' : ''}`} aria-label="Agent 工作区" onClick={() => openPanel('agent')}><Sparkles size={15} /><span>Agent 工作区</span>{pendingCount > 0 && <b>{pendingCount}</b>}</button>
+      <button className="header-button" disabled={!deck || loading || !workspace.access?.canEdit || Boolean(proposal)} onClick={()=>perform('openShare')}><Link size={15}/>分享</button>
       <button className="header-button" disabled={!deck || loading} onClick={() => perform('presentCurrent')}><Presentation size={15} /> 演示</button>
-      <button className="primary-button" disabled={!deck || loading || processing === 'export' || Boolean(proposal)} onClick={() => perform('export')}>{processing === 'export' ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} 导出 PPTX</button>
+      <button className="primary-button" disabled={!deck || loading || Boolean(processing) || Boolean(proposal)} onClick={() => perform('export')}>{processing === 'export' ? <LoaderCircle size={15} className="spin" /> : <Download size={15} />} 导出 PPTX</button>
       <button className="header-button" aria-label="协作与权限" title={workspace.presence.map(p=>p.name).join('、')} onClick={() => { setCollaborationStart('workspace'); setCollaborationOpen(true); }}>协作{workspace.presence.length ? ` · ${workspace.presence.length}人` : ''}</button>
       <button className="user-avatar" aria-label="账户与工作空间" title={session.user.name} onClick={() => { setCollaborationStart('account'); setCollaborationOpen(true); }}>{session.user.name.slice(0,1)}</button>
     </header>
     {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.filter(item => item.workspace_id === workspace.workspaceId).map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" disabled={!canCreateDocument} onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
     {deck && slide && <Ribbon canCreateDocument={canCreateDocument} deck={deck} slide={slide} element={textEdit && element ? { ...element, style: { ...element.style, ...textSelectionStyle } } : element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
       alignmentTarget={units.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
-      canPaste={Boolean(clipboard)} processing={Boolean(processing)}
+      canPaste={Boolean(clipboard)} processing={Boolean(processing)} canShare={Boolean(workspace.access?.canEdit)}
       onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => perform('addSlide', layout)}
       onPalette={applyPalette} onBackground={background => { if (slide) void edit([{ type: 'setBackground', slideId: slide.id, background }], deck); }}
       zoom={zoom} fitPercent={Math.round(fitWidth / 1280 * 100)} onZoom={setZoom} view={view}
@@ -627,5 +632,6 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}
     {presenting && slide && <div className="presentation-overlay"><div className="presentation-top"><span>{deck?.title}</span><button onClick={() => setPresenting(false)}><X size={18} /> 退出演示</button></div><div className="presentation-slide"><SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={Math.min(innerWidth - 100, (innerHeight - 150) * 16 / 9)} /></div><div className="presentation-controls"><IconButton label="上一页" disabled={viewDeck?.slides[0]?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (index > 0) setSlideId(viewDeck!.slides[index - 1].id); }}><ChevronLeft size={20} /></IconButton><span>{viewDeck!.slides.findIndex(s => s.id === slide.id) + 1} / {viewDeck!.slides.length}</span><IconButton label="下一页" disabled={viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (viewDeck!.slides[index + 1]) setSlideId(viewDeck!.slides[index + 1].id); }}><ChevronRight size={20} /></IconButton></div></div>}
     {presenter && <PresenterView deck={presenter.deck} initialIndex={presenter.index} onClose={() => {setPresenter(null);area.current?.focus({preventScroll:true});}}/>}
+    {shareOpen&&deck&&<ShareDialog deck={deck} userId={session.user.id} canShare={Boolean(workspace.access?.canEdit)} onClose={()=>{setShareOpen(false);area.current?.focus({preventScroll:true})}}/>}
   </div>;
 }

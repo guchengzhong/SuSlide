@@ -12,8 +12,10 @@ import { createMcpServer } from './mcp.ts';
 import { renderSlidePng } from './preview.ts';
 import * as auth from './auth.ts';
 import * as comments from './comments.ts';
+import * as sharing from './sharing.ts';
+import { exportPdf } from './pdf.ts';
 
-const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'] } });
+const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'], serializers:{req:(r:any)=>({method:r.method,url:String(r.url??'').replace(/\/api\/public\/shares\/[^/?]+/,'/api/public/shares/[link]')})} } });
 const editorToken = process.env.MAPPT_EDITOR_TOKEN;
 const agentToken = process.env.MAPPT_AGENT_TOKEN;
 if (!editorToken || !agentToken || !process.env.DATABASE_URL) throw new Error('Run npm run setup first, then use npm run dev:api');
@@ -29,8 +31,9 @@ const origins = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://local
 function sameOrigin(request: FastifyRequest) { if (!request.headers.origin || !origins.includes(request.headers.origin)) throw new DocumentError(403, 'ORIGIN_DENIED', '请求来源不受信任'); }
 await app.register(cors, { origin: origins, credentials: true, methods: ['GET', 'POST', 'DELETE'] });
 await app.register(websocket, { options: { maxPayload: 8192 } });
+app.addHook('onRequest',async(request,reply)=>{if(request.url.startsWith('/api/public/shares/'))reply.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer').header('X-Content-Type-Options','nosniff')});
 app.addHook('preHandler', async request => {
-  if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws')) return;
+  if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws') || request.routeOptions.url?.startsWith('/api/public/shares/')) return;
   const access = await auth.accessFromRequest(request.headers); contexts.set(request, access); actorOf(request, 'editor');
   if (request.headers['x-mappt-user'] && request.headers['x-mappt-user'] !== access.user.id) throw new DocumentError(401, 'SESSION_CHANGED', '登录账号已变化，请重新打开文稿');
   if (access.sessionHash && !['GET','HEAD'].includes(request.method)) sameOrigin(request);
@@ -86,6 +89,12 @@ app.get('/api/decks/:id/comments/summary', async request => comments.commentSumm
 app.get('/api/decks/:id/comments', async request => { const query=z.object({slideId:idSchema.optional(),before:z.string().regex(/^[0-9]{1,18}$/).optional(),limit:z.coerce.number().int().min(1).max(50).default(30)}).parse(request.query); return comments.listComments(params(request).id,accessOf(request),query); });
 app.get('/api/decks/:id/comments/:threadId', async request => comments.getComment(params(request).id,params(request).threadId,accessOf(request)));
 app.post('/api/decks/:id/comments', async request => comments.changeComment(params(request).id,request.body,accessOf(request)));
+app.get('/api/decks/:id/shares',async request=>sharing.listShares(params(request).id,accessOf(request)));
+app.post('/api/decks/:id/shares',async request=>sharing.createShare(params(request).id,request.body,accessOf(request)));
+app.post('/api/decks/:id/shares/:shareId/revoke',async request=>sharing.revokeShare(params(request).id,params(request).shareId,accessOf(request)));
+app.get('/api/public/shares/:token',async request=>(await sharing.publicShare(params(request).token)).info);
+app.get('/api/public/shares/:token/pages/:index.png',async(request,reply)=>{const share=await sharing.publicShare(params(request).token),index=z.coerce.number().int().min(0).max(99).parse(params(request).index),slide=share.deck.slides[index];if(!slide)throw new DocumentError(404,'PAGE_NOT_FOUND','分享中没有这一页');return reply.type('image/png').send(await renderSlidePng(share.deck,slide,1280))});
+app.get('/api/public/shares/:token/export.pdf',async(request,reply)=>{const share=await sharing.publicShare(params(request).token);if(!share.allowDownload)throw new DocumentError(403,'DOWNLOAD_DISABLED','此分享未开放下载');return reply.type('application/pdf').header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(share.deck.title)}.pdf`).header('X-Mappt-Revision',String(share.deck.revision)).send(await exportPdf(share.deck))});
 app.get('/api/decks/:id/access', async request => auth.deckAccess(store.pool, params(request).id, accessOf(request)));
 app.get('/api/decks/:id/members', async request => auth.deckMembers(params(request).id, accessOf(request)));
 app.post('/api/decks/:id/members/:userId', async request => auth.setDeckMember(params(request).id, params(request).userId, z.object({ role: auth.memberRoleSchema.nullable() }).parse(request.body).role, accessOf(request)));
@@ -143,6 +152,11 @@ app.get('/api/decks/:id/export.pptx', async (request, reply) => {
   return reply.type('application/vnd.openxmlformats-officedocument.presentationml.presentation')
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(deck.title)}.pptx`)
     .header('X-Mappt-Revision', String(deck.revision)).header('X-Mappt-Version', version?.id ?? 'current').send(bytes);
+});
+app.get('/api/decks/:id/export.pdf',async(request,reply)=>{
+  const query=z.object({versionId:idSchema.optional(),revision:z.coerce.number().int().positive().optional()}).parse(request.query),version=query.versionId?await store.getVersion(params(request).id,query.versionId):null,deck=version?.deck??await store.getDeck(params(request).id);
+  if(query.revision&&query.revision!==deck.revision)throw new DocumentError(409,'VERSION_CONFLICT','文稿已更新，请确认新版本后导出');
+  return reply.type('application/pdf').header('Cache-Control','no-store').header('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(deck.title)}.pdf`).header('X-Mappt-Revision',String(deck.revision)).header('X-Mappt-Version',version?.id??'current').send(await exportPdf(deck));
 });
 app.get('/api/decks/:id/slides/:slideId/preview', async (request, reply) => {
   const query = z.object({ proposalId: idSchema.optional(), versionId: idSchema.optional() }).refine(q => !q.proposalId || !q.versionId, '请指定草稿或历史版本之一').parse(request.query);
@@ -228,6 +242,7 @@ app.route({ method: ['GET', 'DELETE'], url: '/mcp', handler: async (_request, re
 await store.initializeStore();
 await auth.initializeAuth();
 await comments.initializeComments();
+await sharing.initializeSharing();
 await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
 const shutdown = async () => { stopEvents(); for (const socket of sockets.keys()) socket.close(); await app.close(); await store.pool.end(); };
 process.on('SIGTERM', () => { void shutdown(); });

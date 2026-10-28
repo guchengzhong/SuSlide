@@ -18,7 +18,7 @@ function lines(text: string, width: number, size: number): string[] {
   }
   return result;
 }
-export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> {
+export async function renderSlidePng(deck: Deck, slide: Slide, width = 960): Promise<Buffer> {
   slide = resolvedSlide(slide);
   const body: string[] = [`<rect width="1280" height="720" fill="${slide.background}"/>`];
   for (const element of [...slide.elements, ...footerElements(deck, slide).map(f => f.element), ...logoElements(deck, slide)]) {
@@ -72,7 +72,7 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
   }
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720">${body.join('')}</svg>`;
   const fontDirectory = path.resolve(import.meta.dirname, '../../web/public/fonts');
-  return Buffer.from(new Resvg(svg, { fitTo: { mode: 'width', value: 960 }, font: {
+  return Buffer.from(new Resvg(svg, { fitTo: { mode: 'width', value: width }, font: {
     loadSystemFonts: true, defaultFontFamily: 'Noto Sans SC',
     fontFiles: [path.join(fontDirectory, 'NotoSansSC-Regular.ttf'), path.join(fontDirectory, 'NotoSansSC-Bold.ttf')],
   } }).render().asPng());

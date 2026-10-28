@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-28T13:25:09.255Z",
+  "generatedAt": "2026-10-28T22:36:57.618Z",
   "scope": "Installed package-lock metadata and direct dependency license files; not a complete legal audit.",
   "direct": [
     {
@@ -100,6 +100,16 @@
       "repository": "https://github.com/lucide-icons/lucide.git",
       "licenseFiles": [
         "third-party/lucide-react/LICENSE"
+      ]
+    },
+    {
+      "name": "pdf-lib",
+      "version": "1.17.1",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "git+https://github.com/Hopding/pdf-lib.git",
+      "licenseFiles": [
+        "third-party/pdf-lib/LICENSE.md"
       ]
     },
     {
@@ -598,6 +608,22 @@
       "dev": true,
       "resolved": "https://registry.npmjs.org/@oxc-project/types/-/types-0.155.0.tgz",
       "integrity": "sha512-SeE8JPwW1xs1tHeNycjUtUBdhorRa8o4jlvjwk49R7/Z291i+4DQa7JJIgOm/TaYQZx+QrPQbVJ/9c8dMIZN8Q=="
+    },
+    {
+      "location": "node_modules/@pdf-lib/standard-fonts",
+      "version": "1.0.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@pdf-lib/standard-fonts/-/standard-fonts-1.0.0.tgz",
+      "integrity": "sha512-hU30BK9IUN/su0Mn9VdlVKsWBS6GyhVfqjwl1FjZN4TxP6cCw0jP2w7V3Hf5uX7M0AZJ16vey9yE0ny7Sa59ZA=="
+    },
+    {
+      "location": "node_modules/@pdf-lib/upng",
+      "version": "1.0.1",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@pdf-lib/upng/-/upng-1.0.1.tgz",
+      "integrity": "sha512-dQK2FUMQtowVP00mtIksrlZhdFXQZPC+taih1q4CvPZ5vqdxR/LKBaFg0oAfzd1GlHZXXSPdQfzQnt+ViGvEIQ=="
     },
     {
       "location": "node_modules/@pinojs/redact",
@@ -1992,6 +2018,14 @@
       "integrity": "sha512-qRcuIdP69NPm4qbACK+aDogI5CBDMi1jKe0ry5rSQJz8JVLsC7jV8XpiJjGRLLol3N+R5ihGYcrPLTno6pAdBA=="
     },
     {
+      "location": "node_modules/pdf-lib",
+      "version": "1.17.1",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/pdf-lib/-/pdf-lib-1.17.1.tgz",
+      "integrity": "sha512-V/mpyJAoTsN4cnP31vc0wfNA1+p20evqqnap0KLoRUN0Yk/p3wN52DOEsL4oBFcLdb76hlpKPtzJIgo67j/XLw=="
+    },
+    {
       "location": "node_modules/pg",
       "version": "8.23.1",
       "license": "MIT",
@@ -2550,6 +2584,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz",
       "integrity": "sha512-o5sSPKEkg/DIQNmH43V0/uerLrpzVedkUh8tGNvaeXpfpuwjKenlSox/2O/BTlZUtEe+JG7s5YhEz608PlAHRA=="
+    },
+    {
+      "location": "node_modules/tslib",
+      "version": "1.14.1",
+      "license": "0BSD",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/tslib/-/tslib-1.14.1.tgz",
+      "integrity": "sha512-Xni35NKzjgMrwevysHTCArtLDpPvye8zV/0E4EyYn43P7/7qvQwPh9BGkHewbMulVntbigmcT7rdX3BNo9wRJg=="
     },
     {
       "location": "node_modules/tsx",

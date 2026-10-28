@@ -14,6 +14,7 @@ This prototype uses the dependencies below. Original license files supplied by d
 | jszip | 3.10.2 | (MIT OR GPL-3.0-or-later) | runtime |
 | konva | 10.9.0 | MIT | runtime |
 | lucide-react | 1.63.0 | ISC | runtime |
+| pdf-lib | 1.17.1 | MIT | runtime |
 | pg | 8.23.1 | MIT | runtime |
 | pptxgenjs | 4.0.1 | MIT | runtime |
 | react | 19.3.1 | MIT | runtime |

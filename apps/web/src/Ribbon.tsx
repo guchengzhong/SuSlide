@@ -6,7 +6,7 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Monitor, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, Users, MessageSquare, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
+  ZoomOut, Link, Users, MessageSquare, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
 import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
@@ -14,7 +14,7 @@ import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
 export type RibbonAction =
-  | 'versionHistory' | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
+  | 'versionHistory' | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'exportPdf' | 'openShare' | 'undo' | 'redo'
   | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup' | 'toggleLock' | 'toggleVisibility'
   | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addChart' | 'editChart' | 'addTable' | 'editTable' | 'addText' | 'addImage' | 'addRect' | 'addEllipse' | 'addRoundRect' | 'addTriangle' | 'addLine' | 'addArrow' | 'connectObjects'
   | 'front' | 'back' | 'forward' | 'backward'
@@ -39,7 +39,7 @@ type Props = {
   canCreateDocument: boolean; deck: Deck; slide: Slide; element?: Element; selectedCount: number; readOnly: boolean; editingText: boolean;
   selectedLabel?: string; canUngroup: boolean; locked: boolean; hidden: boolean;
   alignmentTarget: 'slide' | 'selection'; onAlignmentTarget: (value: 'slide' | 'selection') => void;
-  canPaste: boolean; processing: boolean;
+  canPaste: boolean; processing: boolean; canShare: boolean;
   onAction: (action: RibbonAction) => void;
   onStyle: (patch: Partial<Style>, base?: Deck) => void;
   onGeometry: (patch: Partial<Geometry>, base?: Deck) => void;
@@ -211,7 +211,7 @@ export function Ribbon(p: Props) {
         <Group title="开始放映"><Button icon={Play} large onClick={action('presentStart')}>从头开始</Button><Button icon={Play} large onClick={action('presentCurrent')}>从当前页开始</Button></Group>
         <Group title="演讲准备"><Button icon={Monitor} large disabled={p.inPreview} onClick={action('presenter')}>演讲者视图</Button><Button icon={FileText} large active={p.view.notes} onClick={action('toggleNotes')}>演讲者备注</Button></Group>
         <Group title="放映提示"><div className="ribbon-shortcut-guide"><span><kbd>←</kbd><kbd>→</kbd> 切换页面</span><span><kbd>Esc</kbd> 退出放映</span></div></Group>
-        <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button></Group>
+        <Group title="交付"><Button icon={Download} large disabled={p.inPreview || p.processing} onClick={action('export')}>导出 PPTX</Button><Button icon={FileText} large disabled={p.inPreview || p.processing} onClick={action('exportPdf')}>导出 PDF</Button><Button icon={Link} large disabled={!p.canShare || p.inPreview || p.processing} onClick={action('openShare')}>固定版本分享</Button></Group>
       </>}
       {tab === 'review' && <><Group title="页面讨论"><Button icon={MessageSquare} large onClick={action('openComments')}>页面评论</Button></Group><Group title="成员与权限"><Button icon={Users} large onClick={action('openCollaboration')}>协作与权限</Button></Group><Group title="文稿历史"><Button icon={History} large disabled={p.processing} onClick={action('versionHistory')}>版本记录</Button></Group></>}
       {tab === 'view' && <>
@@ -228,7 +228,7 @@ export function Ribbon(p: Props) {
       </>}
     </div>
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
-      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck', !p.canCreateDocument)}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
+      {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck', !p.canCreateDocument)}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}{menuItem('导出 PDF', FileText, 'exportPdf', p.inPreview || p.processing)}{menuItem('固定版本分享', Link, 'openShare', !p.canShare || p.inPreview || p.processing)}</>}
       {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(Object.keys(layoutSlots) as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
       {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
     </div>}
