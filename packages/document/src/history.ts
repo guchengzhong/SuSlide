@@ -36,6 +36,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     if (field === 'all') return elementValue(element);
     if (field === 'text') return { text: element.text, paragraphs: element.paragraphs ?? null };
     if (field === 'style') return elementValue(element).style;
+    if (field === 'connector') return element.connector;
     if (field === 'geometry') return element.geometry;
     if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
     if (field === 'image') return { assetId: element.assetId, ...imageOptions(element) };
@@ -65,5 +66,5 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (!('objectId' in op) || op.objectId !== targetId) return false;
   if (op.type === 'deleteElement') return true;
   return field === 'text' ? op.type === 'setText' || op.type === 'setRichText'
-    : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';
+    : field === 'connector' ? op.type === 'setConnector' : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';
 }

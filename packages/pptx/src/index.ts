@@ -1,6 +1,6 @@
 import pptxgen from 'pptxgenjs';
 import { imageSize } from 'image-size';
-import { imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
+import { resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
 import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
@@ -26,7 +26,8 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
   pptx.title = deck.title;
   pptx.company = 'Mappt';
   const imageLayouts = new Map<string, ImageLayout>();
-  for (const page of deck.slides) {
+  for (const source of deck.slides) {
+    const page = resolvedSlide(source);
     const slide = pptx.addSlide();
     slide.background = { color: page.background.slice(1) };
     for (const element of page.elements) {
@@ -47,7 +48,7 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
         slide.addImage({ ...position, transparency: (1 - style.opacity) * 100,
           data: `data:${asset.mime};base64,${asset.data.toString('base64')}` });
       } else {
-        slide.addShape(element.type === 'ellipse' ? pptx.ShapeType.ellipse : pptx.ShapeType.rect,
+        slide.addShape(({ ellipse: pptx.ShapeType.ellipse, roundRect: pptx.ShapeType.roundRect, triangle: pptx.ShapeType.triangle, line: pptx.ShapeType.line, rect: pptx.ShapeType.rect })[element.type],
           { ...position, fill: { color: style.fill.slice(1), transparency: (1 - style.opacity) * 100 },
             line: { color: style.stroke.slice(1), width: style.strokeWidth * 0.75, transparency: style.strokeWidth === 0 ? 100 : (1 - style.opacity) * 100 } });
       }

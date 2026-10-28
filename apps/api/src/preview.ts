@@ -1,7 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
 import { imageSize } from 'image-size';
-import { imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
+import { resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -19,6 +19,7 @@ function lines(text: string, width: number, size: number): string[] {
   return result;
 }
 export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> {
+  slide = resolvedSlide(slide);
   const body: string[] = [`<rect width="1280" height="720" fill="${slide.background}"/>`];
   for (const element of slide.elements) {
     if (element.hidden) continue;
@@ -48,8 +49,13 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       content = `<svg x="${d.x}" y="${d.y}" width="${d.width}" height="${d.height}" viewBox="${source.x} ${source.y} ${source.width} ${source.height}" preserveAspectRatio="none" overflow="hidden"><image href="data:${asset.mime};base64,${asset.data.toString('base64')}" width="${size.width}" height="${size.height}" preserveAspectRatio="none"/></svg>`;
     } else if (element.type === 'ellipse') {
       content = `<ellipse cx="${g.width / 2}" cy="${g.height / 2}" rx="${g.width / 2}" ry="${g.height / 2}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
+    } else if (element.type === 'triangle') {
+      content = `<path d="M ${g.width / 2} 0 L ${g.width} ${g.height} L 0 ${g.height} Z" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
+    } else if (element.type === 'line') {
+      const a = Math.min(g.width / 3, Math.max(8, s.strokeWidth * 4));
+      content = `<path d="M 0 2 H ${g.width}" fill="none" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>` + (element.connector?.endArrow && s.strokeWidth > 0 ? `<path d="M ${g.width} 2 L ${g.width - a} ${2 - a / 2} L ${g.width - a} ${2 + a / 2} Z" fill="${s.stroke}"/>` : '');
     } else {
-      content = `<rect width="${g.width}" height="${g.height}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
+      content = `<rect rx="${element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0}" width="${g.width}" height="${g.height}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
     }
     body.push(`<g transform="${transform}" opacity="${s.opacity}">${content}</g>`);
   }

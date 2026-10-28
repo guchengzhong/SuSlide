@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, pool, getAsset, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { renderSlidePng } from './preview.ts';
 
@@ -44,30 +44,31 @@ export function createMcpServer() {
     const deck = await getDeck(deckId);
     const selected = deck.slides.filter(s => !slideId || s.id === slideId);
     const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
-      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, assetId: e.assetId, image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), geometry: e.geometry, fieldVersions: e.fieldVersions, version: e.version,
+      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, assetId: e.assetId, image: e.image, locked: Boolean(e.locked), hidden: Boolean(e.hidden), textPreview: e.text.slice(0, 240), connector: e.connector, geometry: resolveGeometry(slide, e), fieldVersions: e.fieldVersions, version: e.version,
     })));
     return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions,
       slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
         groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
-  register('object_get', '读取对象或组合。图片用 setImage 和 imageDependency，crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
+  register('object_get', '读取对象或组合。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 endArrow，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。图片用 setImage 和 imageDependency，crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
     deckId: idSchema, slideId: idSchema, objectId: idSchema,
   }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId);
     const slide = deck.slides.find(s => s.id === slideId);
     const group = slide?.groups?.find(g => g.id === objectId);
     if (group && slide) {
-      const members = slide.elements.filter(e => group.objectIds.includes(e.id));
+      const members = resolvedSlide(slide).elements.filter(e => group.objectIds.includes(e.id));
       return text({ deckId, slideId, revision: deck.revision, group, members, bounds: selectionBounds(members),
         dependencies: [{ targetId: slide.id, field: 'groups', version: slide.fieldVersions.groups ?? 1 },
-          ...members.map(e => ({ targetId: e.id, field: 'geometry', version: e.fieldVersions.geometry }))] });
+          ...dependenciesFor(deck, members.map(e => e.connector ? { type: 'setConnector', slideId, objectId: e.id, connector: e.connector } : { type: 'setGeometry', slideId, objectId: e.id, geometry: e.geometry }))] });
     }
     const element = slide?.elements.find(e => e.id === objectId);
     if (!element) throw new DocumentError(410, 'TARGET_DELETED', '目标页面或对象不存在');
     const asset = element.type === 'image' ? await getAsset(element.assetId!) : undefined;
     const size = asset ? imageSize(asset.data) : undefined;
-    return text({ deckId, slideId, revision: deck.revision, object: element,
+    return text({ deckId, slideId, revision: deck.revision, object: { ...element, geometry: resolveGeometry(slide!, element) },
+      ...(element.connector ? { connectorDependencies: dependenciesFor(deck, [{ type: 'setConnector', slideId, objectId, connector: element.connector }]) } : {}),
       ...(asset ? { asset: { id: asset.id, name: asset.name, mime: asset.mime, width: size!.width, height: size!.height }, imageDependency: { targetId: objectId, field: 'image', version: element.fieldVersions.image ?? 1 } } : {}),
       groupId: slide?.groups?.find(g => g.objectIds.includes(objectId))?.id,
       groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 },

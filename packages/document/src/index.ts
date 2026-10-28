@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { anchorLabels, connectorSchema, resolveGeometry, type Connector } from './connectors.ts';
+export { connectorSchema, endpointSchema, anchorSchema, anchorLabels, anchorPoint, resolveEndpoint, resolveGeometry, resolvedSlide, lineGeometry, connectorForGeometry, geometryOperation, attachedLine, copyConnector, detachForDeletion, type Connector, type Endpoint, type Anchor, type Point } from './connectors.ts';
 import { richTextSchema, plainText, layoutText } from './text.ts';
 import { imageOptionsSchema, cropSchema, imageFitSchema, imageFitLabels, imageOptions } from './image.ts';
 export { cropSchema, imageFitSchema, imageFitLabels, imageOptionsSchema, imageOptions, imageLayout, fullCrop, type ImageCrop, type ImageOptions, type ImageLayout } from './image.ts';
@@ -34,25 +36,27 @@ export const styleSchema = z.object({
 });
 export const elementInputSchema = z.object({
   id: idSchema,
-  type: z.enum(['text', 'rect', 'ellipse', 'image']),
+  type: z.enum(['text', 'rect', 'roundRect', 'triangle', 'ellipse', 'image', 'line']),
   name: z.string().min(1).max(100),
   text: z.string().max(10000),
   paragraphs: richTextSchema.optional(),
   assetId: idSchema.optional(),
   image: imageOptionsSchema.optional(),
+  connector: connectorSchema.optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
 }).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源')
   .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致')
-  .refine(e => !e.image || e.type === 'image', '裁剪和适应方式只用于图片');
+  .refine(e => !e.image || e.type === 'image', '裁剪和适应方式只用于图片')
+  .refine(e => (e.type === 'line') === Boolean(e.connector), '直线必须提供 connector 端点，其他对象不使用 connector');
 export type ElementInput = z.infer<typeof elementInputSchema>;
 export type Geometry = z.infer<typeof geometrySchema>;
 export type Style = z.infer<typeof styleSchema>;
 export type Element = ElementInput & {
   version: number;
-  fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number };
+  fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number; connector?: number };
 };
 export const groupInputSchema = z.object({
   id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
@@ -80,7 +84,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image']),
+  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -93,6 +97,7 @@ export type ImagePatch = z.infer<typeof imagePatchSchema>;
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
+  z.object({ type: z.literal('setConnector'), slideId: idSchema, objectId: idSchema, connector: connectorSchema }),
   z.object({ type: z.literal('setImage'), slideId: idSchema, objectId: idSchema, image: imagePatchSchema }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
@@ -136,14 +141,19 @@ export const defaultStyle: Style = {
   bold: false, italic: false, underline: false, lineHeight: 1.2, align: 'left', opacity: 1,
 };
 export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'id' | 'type'>): ElementInput {
+  const g = input.geometry ?? { x: 120, y: 120, width: 400, height: input.type === 'line' ? 4 : 100, rotation: 0 };
+  const angle = g.rotation * Math.PI / 180;
+  const start = { x: g.x + g.width / 2 - g.width / 2 * Math.cos(angle), y: g.y + g.height / 2 - g.width / 2 * Math.sin(angle) };
+  const end = { x: g.x + g.width / 2 + g.width / 2 * Math.cos(angle), y: g.y + g.height / 2 + g.width / 2 * Math.sin(angle) };
   return {
     id: input.id, type: input.type,
     name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
     text: input.paragraphs ? plainText(input.paragraphs) : input.text ?? '', assetId: input.assetId,
     ...(input.paragraphs ? { paragraphs: structuredClone(input.paragraphs) } : {}),
+    ...(input.type === 'line' ? { connector: input.connector ? structuredClone(input.connector) : { start, end, endArrow: false } } : {}),
     ...(input.image ? { image: structuredClone(input.image) } : {}),
     ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
-    geometry: input.geometry ?? { x: 120, y: 120, width: 400, height: 100, rotation: 0 },
+    geometry: g,
     style: input.style ?? { ...defaultStyle },
   };
 }
@@ -184,6 +194,7 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
       if (field === 'all') return element.version;
       if (field === 'text' || field === 'geometry' || field === 'style') return element.fieldVersions[field];
       if (field === 'state') return element.fieldVersions.state ?? 1;
+      if (field === 'connector' && element.type === 'line') return element.fieldVersions.connector ?? 1;
       if (field === 'image' && element.type === 'image') return element.fieldVersions.image ?? 1;
     }
   }
@@ -196,11 +207,16 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     if (created.has(targetId)) return;
     dependencies.set(`${targetId}:${field}`, { targetId, field, version: fieldVersion(deck, targetId, field) });
   };
+  const inBatch = new Set(ops.flatMap(item => item.type === 'addElement' ? [item.element.id] : item.type === 'addSlide' ? [item.slideId, ...(item.elements ?? []).map(e => e.id)] : []));
   for (const op of ops) {
+    const connectors: (Connector | undefined)[] = op.type === 'setConnector' ? [op.connector, deck.slides.find(s => s.id === op.slideId)?.elements.find(e => e.id === op.objectId)?.connector]
+      : op.type === 'addElement' ? [op.element.connector] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.connector) : [];
+    for (const c of connectors) if (c) for (const endpoint of [c.start, c.end]) if ('objectId' in endpoint && !inBatch.has(endpoint.objectId)) add(endpoint.objectId, 'geometry');
     if ('slideId' in op && 'objectId' in op && deck.slides.find(s => s.id === op.slideId)?.groups?.some(g => g.objectIds.includes(op.objectId))) add(op.slideId, 'groups');
     switch (op.type) {
       case 'setText': add(op.objectId, 'text'); break;
       case 'setRichText': add(op.objectId, 'text'); break;
+      case 'setConnector': add(op.objectId, 'connector'); break;
       case 'setImage': add(op.objectId, 'image'); break;
       case 'setGeometry': add(op.objectId, 'geometry'); break;
       case 'setStyle': add(op.objectId, 'style'); break;
@@ -280,7 +296,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
-        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}) } });
+        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}), ...(elementInput.type === 'line' ? { connector: v } : {}) } });
       }
       if (op.groups?.length) {
         slide.groups = [];
@@ -355,7 +371,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
         const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
         slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
-          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}) } });
+          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}) } });
         slide.fieldVersions.elements++;
         inverse.unshift({ type: 'deleteElement', slideId: slide.id, objectId: op.element.id });
         details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
@@ -403,8 +419,18 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.image.assetId ? '替换' : '裁剪或调整'}${element.name}`,
             before, after: summary(current) });
           element.fieldVersions.image = (element.fieldVersions.image ?? 1) + 1; element.version++;
+        } else if (op.type === 'setConnector') {
+          editable(element);
+          if (element.type !== 'line') throw new DocumentError(422, 'NOT_CONNECTOR', '该对象不是直线或连接线');
+          const previous = structuredClone(element.connector!);
+          inverse.unshift({ ...op, connector: previous });
+          element.connector = structuredClone(op.connector);
+          element.fieldVersions.connector = (element.fieldVersions.connector ?? 1) + 1; element.version++;
+          const summary = (c: Connector) => [c.start, c.end].map(p => 'objectId' in p ? `${slide.elements.find(e => e.id === p.objectId)?.name ?? p.objectId} · ${anchorLabels[p.anchor]}` : `${Math.round(p.x)}, ${Math.round(p.y)}`).join(' → ') + (c.endArrow ? ' · 箭头' : ' · 无箭头');
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `调整${element.name}端点与箭头`, before: summary(previous), after: summary(op.connector) });
         } else if (op.type === 'setGeometry') {
           editable(element);
+          if (element.type === 'line') throw new DocumentError(422, 'CONNECTOR_ENDPOINTS_REQUIRED', '直线或连接线请使用 setConnector 修改端点，附着端点随目标图形移动');
           inverse.unshift({ ...op, geometry: { ...element.geometry } });
           const previous = `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}`;
           element.geometry = geometrySchema.parse({ ...element.geometry, ...op.geometry });
@@ -422,14 +448,22 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       slide.version++;
     }
   }
-  deck.slides.forEach(checkGroups);
+  deck.slides.forEach(slide => {
+    checkGroups(slide);
+    for (const element of slide.elements) if (element.connector) {
+      for (const endpoint of [element.connector.start, element.connector.end]) if ('objectId' in endpoint) {
+        const target = slide.elements.find(e => e.id === endpoint.objectId);
+        if (!target || target.type === 'line') throw new DocumentError(422, 'INVALID_CONNECTOR_TARGET', '连接线只能引用同页的图形、图片或文本框；删除目标前需断开连接或同时删除连接线', { objectId: element.id, targetId: endpoint.objectId });
+      }
+    }
+  });
   deck.revision = source.revision + 1;
   return { deck, inverse, undoReadSet: dependenciesFor(deck, inverse), details };
 }
 export function layoutWarnings(deck: Deck) {
   return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
     if (element.hidden) return [];
-    const g = element.geometry;
+    const g = resolveGeometry(slide, element);
     const warnings: { slideId: string; objectId: string; message: string }[] = [];
     if (element.type === 'text' && layoutText(element).overflow) warnings.push({ slideId: slide.id, objectId: element.id, message: '文字超出文本框，请增大文本框或调整字号与行距' });
     const angle = g.rotation * Math.PI / 180;

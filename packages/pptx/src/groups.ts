@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
+import { resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
@@ -53,8 +53,29 @@ function imageMetadata(xml: string, nextId: () => number, element?: Element, lay
   return `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${nextId()}" name="${escape(element.id)} frame"${element.hidden ? ' hidden="1"' : ''}/><p:cNvGrpSpPr>${element.locked ? '<a:grpSpLocks noMove="1" noResize="1" noRot="1"/>' : ''}</p:cNvGrpSpPr><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm${rotation ? ` rot="${rotation}"` : ''}><a:off x="${emu(g.x)}" y="${emu(g.y)}"/><a:ext cx="${frameWidth}" cy="${frameHeight}"/><a:chOff x="0" y="0"/><a:chExt cx="${frameWidth}" cy="${frameHeight}"/></a:xfrm></p:grpSpPr>${bounds}${child}</p:grpSp>`;
 }
 
+function nativeConnector(xml: string, element: Element, slide: Slide, targets: Map<string, number>): string {
+  const c = element.connector!, start = resolveEndpoint(slide, c.start), end = resolveEndpoint(slide, c.end), s = element.style;
+  const connection = (which: 'start' | 'end') => {
+    const endpoint = c[which];
+    if (!('objectId' in endpoint)) return '';
+    const target = slide.elements.find(e => e.id === endpoint.objectId)!;
+    const sites: Record<Anchor, number> = target.type === 'ellipse' ? { top: 0, left: 2, bottom: 4, right: 6 }
+      : target.type === 'triangle' ? { top: 0, left: 1, bottom: 3, right: 5 } : { top: 0, left: 1, bottom: 2, right: 3 };
+    const id = targets.get(endpoint.objectId);
+    if (id === undefined) throw new Error(`Missing native connector target ${endpoint.objectId}`);
+    return `<a:${which === 'start' ? 'st' : 'end'}Cxn id="${id}" idx="${sites[endpoint.anchor]}"/>`;
+  };
+  const properties = /<p:cNvPr\b[^>]*(?:\/>|>[\s\S]*?<\/p:cNvPr>)/.exec(xml)?.[0];
+  if (!properties) throw new Error(`Missing generated line properties ${element.id}`);
+  const locks = element.locked ? '<a:cxnSpLocks noMove="1" noResize="1" noRot="1"/>' : '';
+  const transform = `<a:xfrm${start.x > end.x ? ' flipH="1"' : ''}${start.y > end.y ? ' flipV="1"' : ''}><a:off x="${emu(Math.min(start.x, end.x))}" y="${emu(Math.min(start.y, end.y))}"/><a:ext cx="${emu(Math.abs(end.x - start.x))}" cy="${emu(Math.abs(end.y - start.y))}"/></a:xfrm>`;
+  const line = `<a:ln w="${emu(s.strokeWidth)}"><a:solidFill><a:srgbClr val="${s.stroke.slice(1)}"><a:alpha val="${Math.round((s.strokeWidth ? s.opacity : 0) * 100000)}"/></a:srgbClr></a:solidFill>${c.endArrow ? '<a:tailEnd type="triangle" w="med" len="med"/>' : ''}</a:ln>`;
+  return `<p:cxnSp><p:nvCxnSpPr>${properties}<p:cNvCxnSpPr>${locks}${connection('start')}${connection('end')}</p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr>${transform}<a:prstGeom prst="line"><a:avLst/></a:prstGeom>${line}</p:spPr></p:cxnSp>`;
+}
+
 function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, ImageLayout>): string {
-  // PptxGenJS 4.0.1 emits our four supported object types as flat p:sp/p:pic nodes.
+  slide = resolvedSlide(slide);
+  // PptxGenJS emits our supported object types as flat p:sp/p:pic nodes.
   // Only these generated nodes are wrapped; user text is XML-escaped by the exporter.
   const objectPattern = /<p:(sp|pic)\b[\s\S]*?<\/p:\1>/g;
   let nextId = Math.max(0, ...[...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)].map(match => Number(match[1]))) + 1;
@@ -63,6 +84,16 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
     const element = slide.elements.find(e => e.id === id);
     return { xml: imageMetadata(paragraphMetadata(objectState(match[0], element), element), () => nextId++, element, imageLayouts.get(id ?? '')), id };
   });
+  const targets = new Map<string, number>();
+  for (const node of nodes) if (node.id) {
+    const bounds = /<p:cNvPr\b[^>]*id="(\d+)"[^>]*name="Image frame bounds"/.exec(node.xml);
+    const direct = /<p:cNvPr\b[^>]*id="(\d+)"/.exec(node.xml);
+    targets.set(node.id, Number((bounds ?? direct)![1]));
+  }
+  for (const node of nodes) {
+    const element = slide.elements.find(e => e.id === node.id);
+    if (element?.connector) node.xml = nativeConnector(node.xml, element, slide, targets);
+  }
   const replacements = new Map(nodes.filter(node => node.id).map(node => [node.id!, node.xml]));
   const grouped = new Set<string>();
   for (const group of slide.groups ?? []) {
@@ -86,7 +117,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image));
+  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
   if (!deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {

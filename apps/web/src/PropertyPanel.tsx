@@ -1,5 +1,5 @@
 import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Square, Type } from 'lucide-react';
-import { imageFitLabels, imageOptions, layoutText, selectionUnits, type Deck, type Element, type ImagePatch, type ObjectState, type Operation, type Slide } from '@mappt/document';
+import { anchorLabels, attachedLine, geometryOperation, resolveEndpoint, type Anchor, type Connector, imageFitLabels, imageOptions, layoutText, selectionUnits, type Deck, type Element, type ImagePatch, type ObjectState, type Operation, type Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 import { measureText } from './text.ts';
 import type { RibbonAction } from './Ribbon.tsx';
@@ -21,7 +21,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     return <div className="layer-controls"><IconButton label={`${locked ? '解锁' : '锁定'}${name}`} disabled={controlsDisabled} active={locked} onClick={() => onState(ids, { locked: !locked })}>{locked ? <Lock size={13} /> : <LockOpen size={13} />}</IconButton><IconButton label={`${hidden ? '显示' : '隐藏'}${name}`} disabled={controlsDisabled || locked} active={hidden} onClick={() => onState(ids, { hidden: !hidden })}>{hidden ? <EyeOff size={13} /> : <Eye size={13} />}</IconButton></div>;
   }
   const geometry = (field: string, value: string, base: Deck) => {
-    if (element) submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { [field]: Number(value) } }], base);
+    if (element) submit([geometryOperation(base.slides.find(s => s.id === slide.id)!, element, { [field]: Number(value) })], base);
   };
   const style = (patch: Partial<Element['style']>, base = deck) => {
     if (element) submit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style: patch }], base);
@@ -30,7 +30,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
     {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，解锁后可编辑或删除。</div>}
     <section className="panel-section">
-      <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
+      <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', image: '图片', line: '直线 / 连接线' })[element.type] : '16:9'}</span></div>
       {multiple && <div className="multi-selection-help">{selectionLocked ? <p>点击下方的锁图标或“排列”中的“解锁对象”恢复编辑。复制会创建可独立编辑的副本。</p> : <><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></>}</div>}
       {!element && !multiple && <>
         <label className="field-label">页面名称</label>
@@ -44,14 +44,26 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
       {element && <>
         <div className="property-grid">
           {(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field} className="number-field"><span>{['X', 'Y', '宽', '高'][i]}</span>
-            <CommitField label={`对象${field}`} type="number" value={Math.round(element.geometry[field])} deck={deck} disabled={fieldReadOnly}
+            <CommitField label={`对象${field}`} type="number" value={Math.round(element.geometry[field])} deck={deck} disabled={fieldReadOnly || attachedLine(element) || (element.type === 'line' && field === 'height')}
               onCommit={(value, base) => geometry(field, value, base)} />
           </label>)}
         </div>
         <label className="field-label">旋转角度</label>
-        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => geometry('rotation', value, base)} />
+        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly || attachedLine(element)} onCommit={(value, base) => geometry('rotation', value, base)} />
       </>}
     </section>
+    {element?.connector && <section className="panel-section connector-panel"><div className="section-title">连接与箭头</div>
+      <p className="rich-text-help">拖动线两端的圆点，可吸附到对象边缘。连接后随目标移动。</p>
+      {(['start', 'end'] as const).map(which => {
+        const c = element.connector!, endpoint = c[which], point = resolveEndpoint(slide, endpoint), label = which === 'start' ? '起点' : '终点';
+        const change = (connector: Connector, base = deck) => submit([{ type: 'setConnector', slideId: slide.id, objectId: element.id, connector }], base);
+        return <div key={which}><label className="field-label">{label}目标</label><select className="field-input" aria-label={`${label}目标`} disabled={fieldReadOnly} value={'objectId' in endpoint ? endpoint.objectId : ''} onChange={event => change({ ...c, [which]: event.target.value ? { objectId: event.target.value, anchor: which === 'start' ? 'right' : 'left' } : point })}><option value="">自由端点</option>{slide.elements.filter(e => e.type !== 'line').map(e => <option key={e.id} value={e.id}>{e.name}</option>)}</select>
+          {'objectId' in endpoint ? <><label className="field-label">{label}连接点</label><select className="field-input" aria-label={`${label}连接点`} disabled={fieldReadOnly} value={endpoint.anchor} onChange={event => change({ ...c, [which]: { ...endpoint, anchor: event.target.value as Anchor } })}>{Object.entries(anchorLabels).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></>
+          : <div className="property-grid">{(['x', 'y'] as const).map(axis => <label key={axis} className="number-field"><span>{axis.toUpperCase()}</span><CommitField label={`${label}${axis}`} type="number" value={Math.round(point[axis] * 100) / 100} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => change({ ...c, [which]: { ...point, [axis]: Number(value) } }, base)} /></label>)}</div>}
+        </div>;
+      })}
+      <label className="field-label">终点箭头</label><select className="field-input" aria-label="终点箭头" disabled={fieldReadOnly} value={String(element.connector.endArrow)} onChange={event => submit([{ type: 'setConnector', slideId: slide.id, objectId: element.id, connector: { ...element.connector!, endArrow: event.target.value === 'true' } }])}><option value="false">无</option><option value="true">三角箭头</option></select>
+    </section>}
     {element?.type === 'text' && <section className="panel-section">
       <div className="section-title">文字</div>
       <div className="font-row"><select aria-label="字体" disabled={fieldReadOnly} value={element.style.fontFamily} onChange={event => style({ fontFamily: event.target.value })}>
@@ -80,7 +92,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>
       {element.type !== 'image' && <>
-        <label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div>
+        {element.type !== 'line' && <><label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={fieldReadOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div></>}
         <label className="field-label">描边</label><div className="stroke-row"><input aria-label="描边颜色" type="color" value={element.style.stroke} disabled={fieldReadOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
       </>}
       <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />

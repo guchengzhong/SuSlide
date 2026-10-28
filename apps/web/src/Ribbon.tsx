@@ -6,17 +6,17 @@ import {
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
-  ZoomOut, type LucideIcon,
+  ZoomOut, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
-import { imageOptions } from '@mappt/document';
+import { attachedLine, imageOptions } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
 export type RibbonAction =
   | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
   | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup' | 'toggleLock' | 'toggleVisibility'
-  | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse'
+  | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse' | 'addRoundRect' | 'addTriangle' | 'addLine' | 'addArrow' | 'connectObjects'
   | 'front' | 'back' | 'forward' | 'backward'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
   | 'distributeHorizontal' | 'distributeVertical'
@@ -79,9 +79,9 @@ export function Ribbon(p: Props) {
   const trigger = useRef<HTMLElement | null>(null);
   const textDisabled = p.readOnly || p.locked || p.element?.type !== 'text';
   const objectDisabled = p.readOnly || !p.selectedCount || p.locked;
-  const singleDisabled = p.readOnly || p.locked || !p.element;
+  const singleDisabled = p.readOnly || p.locked || !p.element || Boolean(p.element && attachedLine(p.element));
   const clipboardDisabled = p.readOnly || !p.selectedCount || p.editingText;
-  const shapeDisabled = p.readOnly || p.locked || !p.element || !['rect', 'ellipse'].includes(p.element.type);
+  const shapeDisabled = p.readOnly || p.locked || !p.element || !['rect', 'ellipse', 'roundRect', 'triangle', 'line'].includes(p.element.type);
   const style = p.element?.style;
   const fontSize = style?.fontSizePt ?? 24;
   const currentZoom = p.zoom === 'fit' ? p.fitPercent : p.zoom;
@@ -173,7 +173,8 @@ export function Ribbon(p: Props) {
       {tab === 'insert' && <>
         <Group title="页面">{slideControls}</Group>
         <Group title="文字与图片"><Button icon={Type} large disabled={p.readOnly} onClick={action('addText')}>文本</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('addImage')}>图片</Button></Group>
-        <Group title="基础形状"><Button icon={Square} large disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={Circle} large disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button></Group>
+        <Group title="基础形状"><div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={RectangleHorizontal} disabled={p.readOnly} onClick={action('addRoundRect')}>圆角矩形</Button></div><div className="ribbon-stack"><Button icon={Circle} disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button><Button icon={Triangle} disabled={p.readOnly} onClick={action('addTriangle')}>三角形</Button></div></Group>
+        <Group title="线条与连接"><div className="ribbon-stack"><Button icon={Minus} disabled={p.readOnly} onClick={action('addLine')}>直线</Button><Button icon={MoveUpRight} disabled={p.readOnly} onClick={action('addArrow')}>箭头</Button></div><Button icon={Cable} large disabled={p.readOnly || p.selectedCount !== 2} onClick={action('connectObjects')}>连接所选对象</Button></Group>
         <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}</Group>
       </>}
       {tab === 'design' && <>
@@ -191,7 +192,7 @@ export function Ribbon(p: Props) {
           ['alignTop', '页面顶端对齐', ArrowUpToLine], ['alignMiddle', '页面垂直居中', Minus], ['alignBottom', '页面底端对齐', ArrowDownToLine],
         ] as [RibbonAction, string, LucideIcon][]).map(([name, label, Icon]) => <IconButton key={name} label={p.alignmentTarget === 'selection' ? label.replace('页面', '对象') : label} disabled={objectDisabled} onClick={action(name)}><Icon size={17} /></IconButton>)}</div></Group>
         <Group title="旋转"><div className="ribbon-stack"><Button icon={RotateCcw} disabled={singleDisabled} onClick={action('rotateLeft')}>向左旋转 90°</Button><Button icon={RotateCw} disabled={singleDisabled} onClick={action('rotateRight')}>向右旋转 90°</Button></div><Button icon={MousePointer2} disabled={singleDisabled} onClick={action('resetRotation')}>重置角度</Button></Group>
-        <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={p.element ? Math.round(p.element.geometry[field]) : ''} placeholder="—" className="ribbon-geometry-input" deck={p.deck} disabled={singleDisabled} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
+        <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={p.element ? Math.round(p.element.geometry[field]) : ''} placeholder="—" className="ribbon-geometry-input" deck={p.deck} disabled={singleDisabled || (p.element?.type === 'line' && field === 'height')} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
       </>}
       {tab === 'picture' && <>
         <Group title="图片调整"><Button icon={Crop} large disabled={objectDisabled} onClick={action('cropImage')}>裁剪图片</Button><div className="ribbon-stack"><Button icon={ImagePlus} disabled={objectDisabled} onClick={action('replaceImage')}>替换图片</Button><Button icon={RefreshCw} disabled={objectDisabled} onClick={action('resetImage')}>恢复完整原图</Button></div></Group>
@@ -217,7 +218,7 @@ export function Ribbon(p: Props) {
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
       {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
       {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(['blank', 'title', 'content', 'columns'] as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
-      {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}</>}
+      {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
     </div>}
   </div>;
 }

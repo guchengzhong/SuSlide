@@ -1,4 +1,5 @@
 import type { Geometry, Slide } from './index.ts';
+import { resolvedSlide } from './connectors.ts';
 import { selectionBounds } from './geometry.ts';
 
 export function expandSelection(slide: Slide, ids: string[]): string[] {
@@ -12,6 +13,7 @@ export function expandSelection(slide: Slide, ids: string[]): string[] {
 }
 
 export function selectionUnits(slide: Slide, ids: string[]) {
+  slide = resolvedSlide(slide);
   const selected = new Set(ids), emitted = new Set<string>();
   const result: { id: string; name: string; objectIds: string[]; geometry: Geometry }[] = [];
   for (const element of slide.elements) {
@@ -28,6 +30,7 @@ export function selectionUnits(slide: Slide, ids: string[]) {
 }
 
 export function translateUnits(slide: Slide, changes: { id: string; geometry: Geometry }[]) {
+  slide = resolvedSlide(slide);
   return changes.flatMap(change => {
     const group = slide.groups?.find(g => g.id === change.id);
     if (!group) return [change];
