@@ -36,7 +36,7 @@ with sync_playwright() as pw:
     p.locator('.layer-row').filter(has_text='表格').first.click();expect(p.get_by_role('tab',name='表格工具',exact=True)).to_have_attribute('aria-selected','true');expect(p.get_by_label('旋转角度',exact=True)).to_be_disabled();passed('表格有专属工具区，保持原生表格的旋转约束')
     def open_table():
         p.locator('.layer-row').filter(has_text='表格').first.click();p.get_by_role('button',name='编辑表格数据与样式',exact=True).click();return p.get_by_role('dialog',name='编辑表格',exact=True)
-    def apply_dialog(d):d.get_by_role('button',name='应用表格修改',exact=True).click()
+    def apply_dialog(d):d.get_by_role('button',name='应用表格修改',exact=True).click();expect(d).not_to_be_visible()
     before=table();d=open_table();d.get_by_label('第 2 行第 2 列',exact=True).fill('不保存');d.press('Escape');assert table()==before;passed('表格编辑 Escape 放弃候选修改')
     g=table()['geometry'];b=p.locator('.slide-paper').bounding_box();s=b['width']/1280;p.mouse.dblclick(b['x']+(g['x']+g['width']/2)*s,b['y']+(g['y']+g['height']/2)*s);d=p.get_by_role('dialog',name='编辑表格',exact=True);expect(d.locator('.table-settings .section-title')).to_contain_text('B2');d.get_by_label('第 2 行第 2 列',exact=True).fill('008');d.get_by_role('button',name='单元格粗体',exact=True).click();d.get_by_label('单元格文字颜色',exact=True).fill('#C5532F');d.get_by_label('单元格填充颜色',exact=True).fill('#FFF0CC');d.get_by_label('单元格水平对齐',exact=True).select_option('center');d.get_by_label('单元格垂直对齐',exact=True).select_option('bottom');apply_dialog(d);until(lambda:cell(1,1)['text']=='008' and cell(1,1).get('style',{}).get('bold'),'双击定位单元格并保存文字/基础样式')
     assert cell(1,1)['id']==original_ids[1][1] and cell(1,1)['style']['align']=='center' and cell(1,1)['style']['valign']=='bottom'

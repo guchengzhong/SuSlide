@@ -372,4 +372,8 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 .table-colors input[type=color] { width: 35px; height: 26px; border: 1px solid #ccc; padding: 2px; background: white; }
 .table-paste { padding: 10px 14px; border-bottom: 1px solid #ccc; }.table-paste textarea { width: 100%; padding: 7px; border: 1px solid #bbb; font-size: 12px; resize: vertical; }.table-paste > div { display: flex; justify-content: space-between; align-items: center; gap: 10px; }.table-paste span { font-size: 11px; color: #888; }
 .table-overflow { padding: 8px 14px; font-size: 12px; color: #a55b32; background: #fff4e9; }
+.chart-data-and-preview { display: grid; grid-template-rows: minmax(120px, 1fr) minmax(180px, 1fr); min-height: 0; overflow: hidden; background: #ececec; }
+.chart-data-area { overflow: auto; padding: 14px; }.chart-data-grid th,.chart-data-grid td { min-width: 130px; }.chart-data-grid input { width: 100%; min-width: 120px; border: 0; padding: 8px; font: 13px Arial, sans-serif; background: transparent; }.chart-data-grid input:focus { outline: 2px solid #c5532f; outline-offset: -2px; }
+.chart-preview { padding: 10px 14px; overflow: hidden; }.chart-preview > div { height: 100%; text-align: center; background: white; }.chart-preview svg { width: auto; max-width: 100%; height: 100%; }.chart-preview p { font-size: 13px; color: #a55b32; }
+.chart-palette { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 12px; }.chart-palette input { width: 30px; height: 26px; padding: 2px; border: 1px solid #ccc; }
 @media(max-width: 850px) { .table-dialog-body { grid-template-columns: minmax(0, 1fr) 220px; }.table-toolbar { gap: 3px; } }

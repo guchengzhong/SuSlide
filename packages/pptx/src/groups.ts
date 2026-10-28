@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { tableMetadata } from './table.ts';
+import { addChartFontMetadata } from './chart.ts';
 import { addLayoutMetadata } from './layouts.ts';
 import { addThemeMetadata } from './theme.ts';
 import { randomUUID } from 'node:crypto';
@@ -25,8 +26,8 @@ function paragraphMetadata(xml: string, element?: Element): string {
 function objectState(xml: string, element?: Element): string {
   if (element?.hidden) xml = xml.replace(/<p:cNvPr\b[^>]*>/, tag => tag.replace(/\/?\>$/, ending => ` hidden="1"${ending}`));
   if (element?.locked) {
-    const kind = element.type === 'table' ? 'GraphicFrame' : element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = element.type === 'table' ? 'graphicFrame' : kind.toLowerCase();
-    const lockAttrs = element.type === 'table' ? 'noMove="1" noResize="1"' : 'noMove="1" noResize="1" noRot="1"';
+    const kind = element.type === 'table' || element.type === 'chart' ? 'GraphicFrame' : element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = kind === 'GraphicFrame' ? 'graphicFrame' : kind.toLowerCase();
+    const lockAttrs = kind === 'GraphicFrame' ? 'noMove="1" noResize="1"' : 'noMove="1" noResize="1" noRot="1"';
     const tagPattern = new RegExp(`<p:cNv${kind}Pr\\b[^>]*(?:/>|>[\\s\\S]*?</p:cNv${kind}Pr>)`);
     xml = xml.replace(tagPattern, tag => {
       const lockPattern = new RegExp(`<a:${lockKind}Locks\\b[^>]*/>`);
@@ -129,7 +130,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector || e.table));
+  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector || e.table || e.chart));
   if (!deck.theme && !deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -145,5 +146,6 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLa
   }
   await addLayoutMetadata(zip, deck);
   await addThemeMetadata(zip, deck);
+  await addChartFontMetadata(zip);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { tableLayout, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { chartDrawing, tableLayout, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 import { measureText, textFont } from './text.ts';
 
@@ -34,6 +34,7 @@ type CanvasProps = {
   onSelect?: (ids: string[]) => void;
   onEditText?: (element: Element) => void;
   onEditTable?: (element: Element, cellId?: string) => void;
+  onEditChart?: (element: Element) => void;
   onEditImage?: (element: Element) => void;
   onConnector?: (objectId: string, connector: Connector) => void;
   onGeometryStart?: () => void;
@@ -42,7 +43,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[]; desired?: Map<string, Geometry>; transform?: { id: string; matrix: Konva.Transform } };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
   const slide = resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide);
@@ -227,7 +228,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           draggable: !attachedLine(element) && !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),
-          onDblClick: () => { if (!readOnly && !element.locked) { if (element.type === 'table') { const pos = nodes.current.get(element.id)?.getRelativePointerPosition(); const cell = pos && tableLayout(element).find(c => pos.x >= c.x && pos.y >= c.y && pos.x <= c.x + c.width && pos.y <= c.y + c.height); onEditTable?.(element, cell ? cell.cell.id : undefined); } if (element.type === 'text') onEditText?.(element); if (element.type === 'image') onEditImage?.(element); } },
+          onDblClick: () => { if (!readOnly && !element.locked) { if (element.type === 'table') { const pos = nodes.current.get(element.id)?.getRelativePointerPosition(); const cell = pos && tableLayout(element).find(c => pos.x >= c.x && pos.y >= c.y && pos.x <= c.x + c.width && pos.y <= c.y + c.height); onEditTable?.(element, cell ? cell.cell.id : undefined); } if (element.type === 'chart') onEditChart?.(element); if (element.type === 'text') onEditText?.(element); if (element.type === 'image') onEditImage?.(element); } },
           onDragStart: () => startGesture('drag', element.id),
           onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => dragMove(element.id, event),
           onDragEnd: finishGesture,
@@ -248,6 +249,17 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
         if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={prompt || element.text}
           fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={prompt ? '#8893A6' : s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
+        if (element.type === 'chart') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} sceneFunc={(context, shape) => {
+          context.save(); context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.clip();
+          for (const p of chartDrawing({ ...element, geometry: { ...g, width: shape.width(), height: shape.height() } })) {
+            if (p.kind === 'text') { context.setAttr('font', textFont({ ...s, fontSizePt: p.size * .75, bold: Boolean(p.bold), italic: false, underline: false })); context.setAttr('fillStyle', p.color); context.setAttr('textAlign', p.anchor === 'middle' ? 'center' : p.anchor === 'end' ? 'right' : 'left'); context.setAttr('textBaseline', 'alphabetic'); context.fillText(p.text, p.x, p.y); }
+            else if (p.kind === 'rect') { context.setAttr('fillStyle', p.fill); context.fillRect(p.x, p.y, p.width, p.height); }
+            else if (p.kind === 'circle') { context.setAttr('fillStyle', p.fill); context.beginPath(); context.arc(p.x, p.y, p.radius, 0, Math.PI * 2, false); context.fill(); }
+            else if (p.kind === 'path') { context.setAttr('fillStyle', p.fill); context._context.fill(new Path2D(p.d)); }
+            else { context.setAttr('strokeStyle', p.color); context.setAttr('lineWidth', p.width); context.beginPath(); p.points.forEach((v, i) => { if (i % 2 === 0) { if (i === 0) context.moveTo(v, p.points[i + 1]); else context.lineTo(v, p.points[i + 1]); } }); context.stroke(); }
+          }
+          context.restore();
+        }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
         if (element.type === 'table') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} sceneFunc={(context, shape) => {
           const rendered = { ...element, geometry: { ...element.geometry, width: shape.width(), height: shape.height() } }, padding = element.table!.options.padding;
           for (const cell of tableLayout(rendered, measureText)) {
@@ -310,7 +322,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
             }} onDragEnd={() => { const draft = endpointDraftRef.current; if (draft) onConnector?.(e.id, draft.connector); endpointDraftRef.current = null; setEndpointDraft(null); }} />;
         });
       })()}
-      <Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && e.type === 'table')} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
+      <Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && (e.type === 'table' || e.type === 'chart'))} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
         onTransformStart={() => startGesture('transform')} onTransform={() => { refreshConnections(); }} onTransformEnd={finishGesture}
         flipEnabled={false} borderStroke="#C5532F" anchorStroke="#C5532F" anchorFill="#FFFFFF" anchorSize={7} padding={2}
         boundBoxFunc={(oldBox, box) => Math.abs(box.width) < 8 || Math.abs(box.height) < 8 ? oldBox : box} />

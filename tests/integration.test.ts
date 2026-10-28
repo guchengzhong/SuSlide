@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import WebSocket from 'ws';
-import { createTable, dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
+import { createChart, createTable, dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
 import { pool } from '../apps/api/src/store.ts';
 
 const base = 'http://127.0.0.1:3001';
@@ -102,6 +102,35 @@ test('1000 格批量修改通过公共接口，连续撤销/重做保留全部�
   assert.equal(read(undo.deck).every(c => c.text === ''), true);
   const redo = await request(`/api/decks/${deck.id}/undo/${undo.operation.id}`, { idempotencyKey: 'redo_thousand_cells' });
   assert.deepEqual(read(redo.deck).map(c => c.text), cells.map(c => c.text)); assert.ok(read(redo.deck).every(c => c.style?.bold));
+});
+test('MCP 图表按系列并发修改，分类变化与同系列后续修改阻止旧提案', async () => {
+  const base = await fixture(), slideId = base.slides[0].id, c = createChart(`chart_${base.id}`, 'bar', () => `s1_${base.id}`), objectId = c.id;
+  c.chart!.series.push({ id: `s2_${base.id}`, name: '成本', values: [10, 20, 30, 40] });
+  const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: c }]))).deck as Deck;
+  const read = await tool('chart_data_get', { deckId: deck.id, slideId, objectId }), s1 = read.series[0], s2 = read.series[1];
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '修改收入系列', idempotencyKey: `chart_${crypto.randomUUID()}`, readSet: [read.chartDependency, s1.dataDependency], ops: [{ type: 'setChartSeries', slideId, objectId, seriesId: s1.id, values: [5, 6, 7, 8] }] });
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setChartSeries', slideId, objectId, seriesId: s2.id, values: [1, 2, 3, 4] }]));
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'chart_apply' });
+  const find = (d: Deck) => d.slides[0].elements.find(e => e.id === objectId)!.chart!;
+  assert.deepEqual(find(applied.deck).series.map(s => s.values), [[5, 6, 7, 8], [1, 2, 3, 4]]);
+  const old = await tool('proposal_create', { deckId: deck.id, title: '旧系列读取', ...batch(applied.deck, [{ type: 'setChartSeries', slideId, objectId, seriesId: s1.id, values: [9, 9, 9, 9] }]) });
+  const data = find(applied.deck); await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'setChartData', slideId, objectId, categories: [...data.categories].reverse(), series: data.series }]));
+  const rejected = await request(`/api/proposals/${old.proposalId}/apply`, { idempotencyKey: 'chart_stale' }, 409); assert.equal(rejected.proposal.status, 'conflict'); assert.deepEqual(find(rejected.deck).series[0].values, [5, 6, 7, 8]);
+});
+test('图表系列可连续撤销/重做并保留后来其他系列，结构撤销不删除后填的系列', async () => {
+  const base = await fixture(), slideId = base.slides[0].id, c = createChart(`chart_${base.id}`, 'bar', () => `s1_${base.id}`), objectId = c.id;
+  const deck = (await request(`/api/decks/${base.id}/operations`, batch(base, [{ type: 'addElement', slideId, element: c }]))).deck as Deck, find = (d: Deck) => d.slides[0].elements.find(e => e.id === objectId)!.chart!;
+  const changed = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setChartSeries', slideId, objectId, seriesId: c.chart!.series[0].id, values: [1, 2, 3, 4] }]));
+  const undo = await request(`/api/decks/${deck.id}/undo/${changed.operation.id}`, { idempotencyKey: 'chart_undo' }); assert.deepEqual(find(undo.deck).series[0].values, c.chart!.series[0].values);
+  const redo = await request(`/api/decks/${deck.id}/undo/${undo.operation.id}`, { idempotencyKey: 'chart_redo' }); assert.deepEqual(find(redo.deck).series[0].values, [1, 2, 3, 4]);
+  const data = find(redo.deck), extra = { id: `extra_${base.id}`, name: '新增系列', values: [0, 0, 0, 0] }, structure = await request(`/api/decks/${deck.id}/operations`, batch(redo.deck, [{ type: 'setChartData', slideId, objectId, categories: data.categories, series: [...data.series, extra] }]));
+  await request(`/api/decks/${deck.id}/operations`, batch(structure.deck, [{ type: 'setChartSeries', slideId, objectId, seriesId: extra.id, values: [8, 7, 6, 5] }]));
+  await request(`/api/decks/${deck.id}/undo/${structure.operation.id}`, { idempotencyKey: 'protect_new_series' }, 409);
+  await request(`/api/decks/${deck.id}/undo/${changed.operation.id}`, { idempotencyKey: 'old_structure_series_undo' }, 409);
+  const latest = await request(`/api/decks/${deck.id}`) as Deck, first = await request(`/api/decks/${deck.id}/operations`, batch(latest, [{ type: 'setChartSeries', slideId, objectId, seriesId: c.chart!.series[0].id, values: [10, 20, 30, 40] }]));
+  await request(`/api/decks/${deck.id}/operations`, batch(first.deck, [{ type: 'setChartSeries', slideId, objectId, seriesId: extra.id, values: [40, 30, 20, 10] }]));
+  const updated = await request(`/api/decks/${deck.id}/undo/${first.operation.id}`, { idempotencyKey: 'series_safe_undo' });
+  assert.deepEqual(find(updated.deck).series[0].values, find(latest).series[0].values); assert.deepEqual(find(updated.deck).series[1].values, [40, 30, 20, 10]);
 });
 test('幂等重试只生效一次，相同键不同内容被拒绝', async () => {
   const deck = await fixture();

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { chartThemeColors } from './chart.ts';
 import type { Deck, ElementInput, Operation, Slide, Style } from './index.ts';
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const themeSchema = z.object({ name: z.string().min(1).max(100),
@@ -22,7 +23,7 @@ export const defaultTheme = themes[0];
 export const themeOptions = (deck: Pick<Deck, 'theme'>): Theme => deck.theme ?? defaultTheme;
 export function defaultThemeBindings(element: ElementInput): ThemeBindings {
   const heading = element.style.bold || element.style.fontSizePt >= 30;
-  if (element.type === 'table') return { fill: 'background', color: 'heading', fontFamily: 'body' };
+  if (element.type === 'table' || element.type === 'chart') return { fill: 'background', color: 'heading', fontFamily: 'body' };
   if (element.type === 'text') return { color: heading ? 'heading' : 'text', fontFamily: heading ? 'heading' : 'body' };
   return element.type === 'image' ? {} : element.type === 'line' ? { stroke: 'accent' } : { fill: 'softAccent', stroke: 'accent' };
 }
@@ -51,6 +52,7 @@ export function themeOperations(deck: Deck, theme: Theme): Operation[] {
     }
     for (const element of slide.elements) {
       if (element.locked || element.type === 'image') continue;
+      if (element.chart?.options.themeColors) ops.push({ type: 'setChartOptions', slideId: slide.id, objectId: element.id, options: { colors: chartThemeColors(theme), themeColors: true } });
       if (element.table && Object.keys(element.table.options.theme ?? {}).length) {
         const colors = element.table.options.theme!;
         ops.push({ type: 'setTableOptions', slideId: slide.id, objectId: element.id, options: { ...element.table.options, ...Object.fromEntries(Object.entries(colors).map(([key, role]) => [key, theme.colors[role as keyof Theme['colors']]])), theme: colors } });

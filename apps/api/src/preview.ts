@@ -1,7 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
 import { imageSize } from 'image-size';
-import { tableLayout, logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
+import { chartSvg, tableLayout, logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -43,6 +43,8 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       const text = wrapped.map((line, i) => `<tspan x="${x}" y="${offset + fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
       const family = s.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : s.fontFamily;
       content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
+    } else if (element.type === 'chart') {
+      content = chartSvg(element);
     } else if (element.type === 'table') {
       const o = element.table!.options, alpha = s.opacity;
       content = tableLayout(element).map((cell, i) => {

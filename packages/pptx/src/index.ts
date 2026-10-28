@@ -2,6 +2,7 @@ import pptxgen from 'pptxgenjs';
 import { imageSize } from 'image-size';
 import { logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
 import { addTable } from './table.ts';
+import { addChart } from './chart.ts';
 import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
@@ -44,6 +45,8 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
           margin: 0, breakLine: false, paraSpaceAfter: 0, transparency: (1 - style.opacity) * 100, lang: 'zh-CN' });
       } else if (element.type === 'table') {
         addTable(slide, element);
+      } else if (element.type === 'chart') {
+        addChart(slide, element);
       } else if (element.type === 'image') {
         if (!element.assetId) {
           slide.addShape(pptx.ShapeType.rect, { ...position, fill: { color: 'FFFFFF', transparency: 100 }, line: { color: 'FFFFFF', transparency: 100 } });

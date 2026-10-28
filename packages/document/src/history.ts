@@ -4,10 +4,10 @@ import { imageOptions } from './image.ts';
 import { tableGeometry } from './table.ts';
 
 function elementValue(element: Element) {
-  const { version, fieldVersions, image, table, ...value } = element;
+  const { version, fieldVersions, image, table, chart, ...value } = element;
   const options = imageOptions(element);
   const customImage = element.type === 'image' && (options.fit !== 'stretch' || options.crop.x !== 0 || options.crop.y !== 0 || options.crop.width !== 1 || options.crop.height !== 1);
-  return { ...value, ...(table ? { table: { ...table, rows: table.rows.map(r => ({ ...r, cells: r.cells.map(({ version, fieldVersions, ...cell }) => ({ ...cell, style: cell.style ?? {} })) })) } } : {}), locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null, ...(customImage ? { image: options } : {}),
+  return { ...value, ...(chart ? { chart: { ...chart, series: chart.series.map(({ version, ...s }) => s) } } : {}), ...(table ? { table: { ...table, rows: table.rows.map(r => ({ ...r, cells: r.cells.map(({ version, fieldVersions, ...cell }) => ({ ...cell, style: cell.style ?? {} })) })) } } : {}), locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null, ...(customImage ? { image: options } : {}),
     style: { italic: false, underline: false, lineHeight: 1.2, valign: element.type === 'table' ? 'middle' : 'top', ...element.style } };
 }
 const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
@@ -40,6 +40,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     if (group && field === 'all') return groupValue(group);
     const element = slide.elements.find(e => e.id === targetId);
     if (!element) {
+      for (const chart of slide.elements) { const s = chart.chart?.series.find(s => s.id === targetId); if (s && (field === 'all' || field === 'data')) { const { version, ...data } = s; return data; } }
       for (const table of slide.elements) for (const row of table.table?.rows ?? []) {
         const cell = row.cells.find(c => c.id === targetId); if (!cell) continue;
         if (field === 'text') return cell.text;
@@ -52,6 +53,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     if (field === 'text') return { text: element.text, paragraphs: element.paragraphs ?? null };
     if (field === 'style') return elementValue(element).style;
     if (field === 'table' && element.table) return { columns: element.table.columns, rows: element.table.rows.map(r => ({ id: r.id, height: r.height, cells: r.cells.map(c => c.id) })), options: element.table.options };
+    if (field === 'chart' && element.chart) return { categories: element.chart.categories, seriesIds: element.chart.series.map(s => s.id), options: element.chart.options };
     if (field === 'connector') return element.connector;
     if (field === 'geometry') return element.table ? { ...element.geometry, displayHeight: tableGeometry(element).height } : element.geometry;
     if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
@@ -62,10 +64,13 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
 
 export function operationAffectsDependency(deck: Deck, op: Operation, dependency: Dependency): boolean {
   const { targetId, field } = dependency;
-  const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId || e.table?.rows.some(r => r.cells.some(c => c.id === targetId))) || s.groups?.some(g => g.id === targetId));
+  const slide = deck.slides.find(s => s.id === targetId || s.elements.some(e => e.id === targetId || e.chart?.series.some(s => s.id === targetId) || e.table?.rows.some(r => r.cells.some(c => c.id === targetId))) || s.groups?.some(g => g.id === targetId));
   if (field === 'all' && targetId === deck.id) return true;
   if (op.type === 'applyLayout') return Boolean(slide && slide.id === op.slideId) && ['all', 'layout', 'geometry', 'style', 'elements'].includes(field);
-  if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'table', 'background', 'all'].includes(field));
+  if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'table', 'chart', 'background', 'all'].includes(field));
+  if (op.type === 'setChartSeries' && op.seriesId === targetId) return field === 'all' || field === 'data';
+  if (op.type === 'setChartData' && slide?.elements.find(e => e.id === op.objectId)?.chart?.series.some(s => s.id === targetId)) return true;
+  if ((op.type === 'deleteElement' || op.type === 'addElement') && slide?.elements.find(e => e.id === ('objectId' in op ? op.objectId : op.element.id))?.chart?.series.some(s => s.id === targetId)) return true;
   if (op.type === 'setTableCells') { const cell = op.cells.find(c => c.cellId === targetId); if (cell) return field === 'all' || field === 'text' && cell.text !== undefined || field === 'style' && cell.style !== undefined; }
   if (op.type === 'setTableCell' && op.cellId === targetId) return field === 'all' || field === 'text' && op.text !== undefined || field === 'style' && op.style !== undefined;
   if (op.type === 'deleteTableRow' || op.type === 'deleteTableColumn' || op.type === 'insertTableRow' || op.type === 'insertTableColumn') {
@@ -97,6 +102,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (op.type === 'addElement' && op.element.id === targetId) return true;
   if (!('objectId' in op) || op.objectId !== targetId) return false;
   if (op.type === 'deleteElement') return true;
+  if (field === 'chart') return op.type === 'setChartData' || op.type === 'setChartOptions';
   if (field === 'geometry' && slide?.elements.find(e => e.id === targetId)?.table && ['setTableCell', 'setTableCells', 'setTableOptions', 'setTableGrid', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn', 'setStyle'].includes(op.type)) return true;
   return field === 'text' ? op.type === 'setText' || op.type === 'setRichText'
     : field === 'table' ? ['setTableOptions', 'setTableGrid', 'insertTableRow', 'deleteTableRow', 'insertTableColumn', 'deleteTableColumn'].includes(op.type) : field === 'connector' ? op.type === 'setConnector' : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';

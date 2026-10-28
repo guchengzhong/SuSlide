@@ -90,7 +90,7 @@ export function tableMetricOperations(slideId: string, element: ElementInput, ax
   return [{ type: 'setTableGrid', slideId, objectId: element.id, ...(axis === 'column' ? { columnWidths: values } : { rowHeights: values }) },
     { type: 'setGeometry', slideId, objectId: element.id, geometry: { [axis === 'column' ? 'width' : 'height']: values.reduce((s, v) => s + v, 0) } }];
 }
-export function parseTableTsv(value: string): string[][] {
+export function parseTableTsv(value: string, maxRows = 50): string[][] {
   const input = value.replace(/\r\n?/g, '\n'), rows: string[][] = []; let row: string[] = [], field = '', quoted = false;
   for (let i = 0; i < input.length; i++) {
     const c = input[i];
@@ -102,7 +102,7 @@ export function parseTableTsv(value: string): string[][] {
   }
   if (quoted) throw new Error('粘贴数据的引号未闭合');
   if (field || row.length || !rows.length) { row.push(field); rows.push(row); }
-  if (rows.length > 50 || rows.some(r => r.length > 20)) throw new Error('表格最多 50 行、20 列，请缩小粘贴范围');
+  if (rows.length > maxRows || rows.some(r => r.length > 20)) throw new Error(`表格最多 ${maxRows} 行、20 列，请缩小粘贴范围`);
   const width = Math.max(1, ...rows.map(r => r.length));
   return rows.map(row => Array.from({ length: width }, (_, i) => row[i] ?? ''));
 }

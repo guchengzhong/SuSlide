@@ -1,12 +1,13 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
 import { ImageCropDialog } from './ImageCropDialog.tsx';
 import { TableDialog } from './TableDialog.tsx';
+import { ChartDialog } from './ChartDialog.tsx';
 import { LogoDialog } from './LogoDialog.tsx';
 import { LayoutDialog } from './LayoutDialog.tsx';
 import { ThemeDialog } from './ThemeDialog.tsx';
@@ -35,6 +36,7 @@ export function App() {
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
   const [tableEdit, setTableEdit] = useState<{ deck: Deck; slideId: string; element?: Element; cellId?: string } | null>(null);
+  const [chartEdit, setChartEdit] = useState<{ deck: Deck; slideId: string; element?: Element } | null>(null);
   const [logoBase, setLogoBase] = useState<Deck | null>(null);
   const [layoutBase, setLayoutBase] = useState<{ deck: Deck; slideId: string } | null>(null);
   const [themeBase, setThemeBase] = useState<Deck | null>(null);
@@ -82,7 +84,7 @@ export function App() {
   commandContext.current = `${deck?.id}:${slide?.id}:${selectedIds.join(',')}`;
   const currentPending = pending.filter(item => item.deckId === deck?.id);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
-  const targetDetail = proposal?.details.find(d => agentCellFocus && d.cellId === agentCellFocus) ?? proposal?.details.find(d => d.objectId === selectedId || d.objectIds?.some(id => selectedIds.includes(id))) ?? proposal?.details.find(d => d.objectId);
+  const targetDetail = proposal?.details.find(d => agentCellFocus && (d.cellId === agentCellFocus || d.seriesId === agentCellFocus)) ?? proposal?.details.find(d => d.objectId === selectedId || d.objectIds?.some(id => selectedIds.includes(id))) ?? proposal?.details.find(d => d.objectId);
   const agentTargets = targetDetail?.objectIds ?? slide?.groups?.find(g => g.id === targetDetail?.objectId)?.objectIds ?? (targetDetail?.objectId ? [targetDetail.objectId] : []);
   const canvasWidth = zoom === 'fit' ? fitWidth : Math.round(1280 * zoom / 100);
   const openPanel = (panel: 'properties' | 'agent') => { setTab(panel); setView(current => ({ ...current, inspector: true })); };
@@ -109,13 +111,13 @@ export function App() {
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
     setSlideId(target?.slideId ?? value.details.find(d => d.slideId)?.slideId ?? value.draft.slides[0]?.id ?? null);
     const detail = target ?? value.details.find(d => d.objectId);
-    setAgentCellFocus(detail?.cellId ?? null);
+    setAgentCellFocus(detail?.cellId ?? detail?.seriesId ?? null);
     const targetSlide = value.draft.slides.find(s => s.id === (detail?.slideId ?? value.draft.slides[0]?.id));
     setSelectedIds(detail?.objectIds ?? targetSlide?.groups?.find(g => g.id === detail?.objectId)?.objectIds ?? (detail?.objectId ? [detail.objectId] : []));
   }
@@ -157,7 +159,7 @@ export function App() {
   }
   async function addElement(type: ElementInput['type'], arrow = false) {
     if (!slide || !deck || readOnly) return;
-    const item = makeElement({ id: uid('object'), type, name: ({ text: '文本框', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', line: arrow ? '箭头' : '直线', image: '图片', table: '表格' })[type],
+    const item = makeElement({ id: uid('object'), type, name: ({ text: '文本框', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', line: arrow ? '箭头' : '直线', image: '图片', table: '表格', chart: '图表' })[type],
       text: type === 'text' ? '输入文字' : '',
       geometry: { x: 160, y: Math.min(480, 120 + slide.elements.length * 54), width: type === 'text' ? 600 : 280, height: type === 'text' ? 96 : type === 'line' ? 4 : 180, rotation: 0 } });
     if (item.connector) { item.connector.endArrow = arrow; item.style = { ...item.style, strokeWidth: 2 }; }
@@ -171,7 +173,7 @@ export function App() {
     const newLayout = { type: layout, slots: Object.fromEntries(layoutSlots[layout].map(spec => [spec.role, uid('object')])) };
     const template = layoutOperations(deck, { ...slide, id, elements: [], groups: [], layout: undefined }, newLayout)
       .flatMap(op => op.type === 'addElement' ? [op.element] : []);
-    const copied = duplicate ? (sourceSlide?.elements ?? slide.elements).map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), id: uid('object') })) : template;
+    const copied = duplicate ? (sourceSlide?.elements ?? slide.elements).map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), ...(item.chart ? { chart: copyChart(item.chart, () => uid('series')) } : {}), id: uid('object') })) : template;
     const idMap = new Map(slide.elements.map((item, index) => [item.id, copied[index]?.id]));
     if (duplicate) copied.forEach((item, i) => { item.connector = copyConnector(slide, slide.elements[i], idMap as Map<string, string>); });
     const groups = duplicate ? slide.groups?.map(group => ({ id: uid('group'), name: group.name, objectIds: group.objectIds.map(old => idMap.get(old)!) })) : undefined;
@@ -239,6 +241,7 @@ export function App() {
     finally { imageReplacement.current = null; if (imageInput.current) imageInput.current.value = ''; }
   }
   function editTable(value?: Element, cellId?: string) { if (deck && slide && !readOnly && !value?.locked) setTableEdit({ deck: structuredClone(deck), slideId: slide.id, element: value ? structuredClone(deck.slides.find(s => s.id === slide.id)?.elements.find(e => e.id === value.id) ?? value) : undefined, cellId }); }
+  function editChart(value?: Element) { if (deck && slide && !readOnly && !value?.locked) setChartEdit({ deck: structuredClone(deck), slideId: slide.id, element: value ? structuredClone(value) : undefined }); }
   function editImage(value: Element) {
     if (!deck || !slide || readOnly || value.type !== 'image' || value.locked) return;
     if (!value.assetId) { imageReplacement.current = { element: structuredClone(value), slideId: slide.id, base: structuredClone(deck) }; imageInput.current?.click(); return; }
@@ -321,7 +324,7 @@ export function App() {
   }
   async function pasteObject(source = clipboard) {
     if (!source?.elements.length || !slide || !deck || readOnly) return;
-    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), locked: false, id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
+    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), ...(item.chart ? { chart: copyChart(item.chart, () => uid('series')) } : {}), locked: false, id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
       geometry: { ...item.geometry, x: item.geometry.x + 24, y: item.geometry.y + 24 } }));
     const idMap = new Map(source.elements.map((item, index) => [item.id, copies[index].id]));
     copies.forEach((item, i) => { item.connector = copyConnector({ ...slide, elements: source.elements as Element[] }, source.elements[i], idMap, 24); });
@@ -423,6 +426,8 @@ export function App() {
     }
     if (action === 'addTable') { editTable(); return; }
     if (action === 'editTable') { if (element?.table) editTable(element); return; }
+    if (action === 'addChart') { editChart(); return; }
+    if (action === 'editChart') { if (element?.chart) editChart(element); return; }
     if (action === 'editLogo') { if (deck && !readOnly) setLogoBase(structuredClone(deck)); return; }
     if (action === 'editLayout') { if (deck && slide && !readOnly) setLayoutBase({ deck: structuredClone(deck), slideId: slide.id }); return; }
     if (action === 'resetLayout') {
@@ -433,6 +438,7 @@ export function App() {
       if (deck?.theme && slide && element && !element.locked) void edit([
         { type: 'setStyle', slideId: slide.id, objectId: element.id, style: themedStyle(element, deck.theme, defaultThemeBindings(element)) },
         ...(element.table ? [{ type: 'setTableOptions' as const, slideId: slide.id, objectId: element.id, options: { theme: defaultTableOptions.theme } }] : []),
+        ...(element.chart ? [{ type: 'setChartOptions' as const, slideId: slide.id, objectId: element.id, options: { colors: chartThemeColors(deck.theme), themeColors: true } }] : []),
       ]); return;
     }
     if (action === 'themeBackground') { if (deck?.theme && slide && !readOnly) void edit([{ type: 'setBackground', slideId: slide.id, background: deck.theme.colors.background, followTheme: true }]); return; }
@@ -557,7 +563,7 @@ export function App() {
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state"><LoaderCircle size={24} className="spin" /><span>{loading ? '正在打开演示…' : '暂时无法打开文稿，请检查本地服务'}</span><button onClick={() => { void workspace.refresh(); }}>重新连接</button></div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
           <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selection.map(item => item.id)} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
-            onSelect={selectObjects} onEditText={editText} onEditImage={editImage} onEditTable={editTable}
+            onSelect={selectObjects} onEditText={editText} onEditImage={editImage} onEditTable={editTable} onEditChart={editChart}
             onConnector={(objectId, connector) => { if (slide) void edit([{ type: 'setConnector', slideId: slide.id, objectId, connector }], dragBase.current ?? undefined); }}
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
             onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
@@ -578,6 +584,7 @@ export function App() {
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {tableEdit && <TableDialog deck={tableEdit.deck} slideId={tableEdit.slideId} element={tableEdit.element} initialCellId={tableEdit.cellId} onClose={() => { setTableEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
+    {chartEdit && <ChartDialog deck={chartEdit.deck} slideId={chartEdit.slideId} element={chartEdit.element} onClose={() => { setChartEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
     {logoBase && <LogoDialog deck={logoBase} onClose={() => { setLogoBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async logo => Boolean(await edit([{ type: 'setLogo', logo }], logoBase))} />}
     {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async layout => Boolean(await edit([{ type: 'applyLayout', slideId: layoutBase.slideId, layout }], layoutBase.deck))} />}
     {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
