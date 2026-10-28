@@ -1,4 +1,5 @@
 import { z } from 'zod';
+export { geometryBounds, selectionBounds, alignSelection, distributeSelection, snapTranslation, type Bounds, type Alignment, type SnapGuide } from './geometry.ts';
 
 export const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);

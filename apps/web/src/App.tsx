@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { makeElement, type Deck, type Element, type ElementInput, type Geometry, type Operation, type OperationDetail } from '@mappt/document';
+import { alignSelection, distributeSelection, selectionBounds, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type Operation, type OperationDetail } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
+import { CanvasMenu } from './CanvasMenu.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
 import { Ribbon, type RibbonAction, type SlideLayout, type ViewOptions, type PagePalette } from './Ribbon.tsx';
@@ -15,7 +16,7 @@ export function App() {
   const workspace = useWorkspace();
   const { deck, deckRef, loading, proposals, events, pending, notify } = workspace;
   const [slideId, setSlideId] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [tab, setTab] = useState<'properties' | 'agent'>('properties');
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
@@ -25,27 +26,43 @@ export function App() {
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
-  const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, thumbnails: true, inspector: true });
-  const [clipboard, setClipboard] = useState<ElementInput | null>(null);
+  const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true });
+  const [alignmentTarget, setAlignmentTarget] = useState<'slide' | 'selection'>('selection');
+  const [clipboard, setClipboard] = useState<ElementInput[] | null>(null);
+  const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
   const [presenting, setPresenting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
-  const dragBase = useRef(new Map<string, Deck>());
+  const dragBase = useRef<Deck | undefined>(undefined);
+  const moveQueue = useRef(Promise.resolve());
+  const moveEpoch = useRef(0);
   const editEnding = useRef(false);
   const latestFollowed = useRef<string | null>(null);
   const busy = useRef(false);
   const proposal = proposals.find(p => p.id === previewId);
   const viewDeck = proposal?.draft ?? deck;
   const slide = viewDeck?.slides.find(s => s.id === slideId) ?? viewDeck?.slides[0];
-  const element = slide?.elements.find(item => item.id === selectedId);
+  const selection = slide?.elements.filter(item => selectedIds.includes(item.id)) ?? [];
+  const selectedId = selection.length === 1 ? selection[0].id : null;
+  const element = selection.length === 1 ? selection[0] : undefined;
   const readOnly = Boolean(proposal) || loading;
   const currentPending = pending.filter(item => item.deckId === deck?.id);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
   const agentTarget = proposal ? (selectedId && proposal.details.some(d => d.objectId === selectedId) ? selectedId : proposal.details.find(d => d.objectId)?.objectId) : undefined;
   const canvasWidth = zoom === 'fit' ? fitWidth : Math.round(1280 * zoom / 100);
   const openPanel = (panel: 'properties' | 'agent') => { setTab(panel); setView(current => ({ ...current, inspector: true })); };
+  function setSelectedId(id: string | null) { setSelectedIds(id ? [id] : []); }
+  function selectObjects(ids: string[]) {
+    setSelectedIds(ids); setCanvasMenu(null);
+    if (!proposal) setFollow(false);
+    area.current?.focus({ preventScroll: true });
+  }
+  function chooseObject(id: string, additive = false) {
+    selectObjects(additive ? selectedIds.includes(id) ? selectedIds.filter(value => value !== id) : [...selectedIds, id] : [id]);
+  }
+  useEffect(() => { moveEpoch.current++; setCanvasMenu(null); }, [deck?.id, slide?.id, previewId]);
 
   useEffect(() => {
     if (!area.current) return;
@@ -122,7 +139,7 @@ export function App() {
   }
   async function deleteSelection() {
     if (!slide || readOnly) return;
-    if (element) { if (await edit([{ type: 'deleteElement', slideId: slide.id, objectId: element.id }])) setSelectedId(null); }
+    if (selection.length && await edit(selection.map(item => ({ type: 'deleteElement', slideId: slide.id, objectId: item.id })))) setSelectedId(null);
   }
   async function undo(redo = false) {
     if (busy.current || readOnly) return;
@@ -186,7 +203,7 @@ export function App() {
     [ids[index], ids[next]] = [ids[next], ids[index]];
     void edit([{ type: 'reorderSlides', slideIds: ids }]);
   }
-  function changeStyle(style: Partial<Element['style']>, base = deck ?? undefined) {
+  function changeStyle(style: Partial<Element['style']>, base = deckRef.current ?? undefined) {
     if (slide && element) void edit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style }], base);
   }
   function changeGeometry(geometry: Partial<Geometry>, base = deck ?? undefined) {
@@ -202,39 +219,55 @@ export function App() {
     void edit(ops, deck);
   }
   async function pasteObject(source = clipboard) {
-    if (!source || !slide || !deck || readOnly) return;
-    const geometry = { ...source.geometry, x: Math.min(1280 - source.geometry.width, source.geometry.x + 24), y: Math.min(720 - source.geometry.height, source.geometry.y + 24) };
-    const copy = makeElement({ ...structuredClone(source), id: uid('object'), name: source.name.endsWith(' 副本') ? source.name : `${source.name} 副本`, geometry });
-    if (await edit([{ type: 'addElement', slideId: slide.id, element: copy }], deck)) setSelectedId(copy.id);
+    if (!source?.length || !slide || !deck || readOnly) return;
+    const copies = source.map(item => makeElement({ ...structuredClone(item), id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
+      geometry: { ...item.geometry, x: item.geometry.x + 24, y: item.geometry.y + 24 } }));
+    if (await edit(copies.map(item => ({ type: 'addElement', slideId: slide.id, element: item })), deck)) setSelectedIds(copies.map(item => item.id));
   }
   function copyObject(cut = false) {
-    if (!element || readOnly || textEdit) return;
+    if (!selection.length || readOnly || textEdit) return;
     if (currentPending.some(item => item.status === 'sending')) { notify('请等待当前修改保存后再复制或剪切'); return; }
-    setClipboard(makeElement(structuredClone(element)));
+    setClipboard(selection.map(item => makeElement(structuredClone(item))));
     if (cut) void deleteSelection();
-    else notify('已复制对象，可在本次会话的页面中粘贴');
+    else notify(`已复制 ${selection.length} 个对象，可在本次会话的页面中粘贴`);
   }
   function changeLayer(action: 'front' | 'back' | 'forward' | 'backward') {
-    if (!slide || !element || !deck || readOnly) return;
-    const ids = slide.elements.map(item => item.id), index = ids.indexOf(element.id);
-    const to = action === 'front' ? ids.length - 1 : action === 'back' ? 0 : Math.max(0, Math.min(ids.length - 1, index + (action === 'forward' ? 1 : -1)));
-    if (to === index) return;
-    ids.splice(index, 1); ids.splice(to, 0, element.id);
+    if (!slide || !selection.length || !deck || readOnly) return;
+    const ids = slide.elements.map(item => item.id), chosen = new Set(selection.map(item => item.id));
+    if (action === 'front') ids.splice(0, ids.length, ...ids.filter(id => !chosen.has(id)), ...ids.filter(id => chosen.has(id)));
+    if (action === 'back') ids.splice(0, ids.length, ...ids.filter(id => chosen.has(id)), ...ids.filter(id => !chosen.has(id)));
+    if (action === 'forward') for (let i = ids.length - 2; i >= 0; i--) { if (chosen.has(ids[i]) && !chosen.has(ids[i + 1])) [ids[i], ids[i + 1]] = [ids[i + 1], ids[i]]; }
+    if (action === 'backward') for (let i = 1; i < ids.length; i++) { if (chosen.has(ids[i]) && !chosen.has(ids[i - 1])) [ids[i], ids[i - 1]] = [ids[i - 1], ids[i]]; }
+    if (ids.every((id, index) => id === slide.elements[index].id)) return;
     void edit([{ type: 'reorderElements', slideId: slide.id, objectIds: ids }], deck);
   }
+  function commitGeometries(changes: { id: string; geometry: Geometry }[], base = deck ?? undefined) {
+    if (!slide || !changes.length || !base) return;
+    const originals = base.slides.find(item => item.id === slide.id)?.elements;
+    if (!changes.some(change => {
+      const original = originals?.find(item => item.id === change.id)?.geometry;
+      return !original || Object.keys(change.geometry).some(key => change.geometry[key as keyof Geometry] !== original[key as keyof Geometry]);
+    })) return;
+    // Include unchanged alignment anchors so concurrent edits to them invalidate the whole batch.
+    void edit(changes.map(change => ({ type: 'setGeometry', slideId: slide.id, objectId: change.id, geometry: change.geometry })), base);
+  }
   function alignObject(action: RibbonAction) {
-    if (!element || readOnly) return;
-    const g = element.geometry, angle = g.rotation * Math.PI / 180;
-    const visualWidth = Math.abs(g.width * Math.cos(angle)) + Math.abs(g.height * Math.sin(angle));
-    const visualHeight = Math.abs(g.width * Math.sin(angle)) + Math.abs(g.height * Math.cos(angle));
-    const patch: Partial<Geometry> = {};
-    if (action === 'alignLeft') patch.x = (visualWidth - g.width) / 2;
-    if (action === 'alignCenter') patch.x = (1280 - g.width) / 2;
-    if (action === 'alignRight') patch.x = 1280 - (visualWidth + g.width) / 2;
-    if (action === 'alignTop') patch.y = (visualHeight - g.height) / 2;
-    if (action === 'alignMiddle') patch.y = (720 - g.height) / 2;
-    if (action === 'alignBottom') patch.y = 720 - (visualHeight + g.height) / 2;
-    changeGeometry(patch);
+    if (!selection.length || readOnly) return;
+    const alignment = ({ alignLeft: 'left', alignCenter: 'center', alignRight: 'right', alignTop: 'top', alignMiddle: 'middle', alignBottom: 'bottom' } as Partial<Record<RibbonAction, Alignment>>)[action];
+    if (!alignment) return;
+    const target = selection.length > 1 && alignmentTarget === 'selection' ? selectionBounds(selection)! : { x: 0, y: 0, width: 1280, height: 720 };
+    commitGeometries(alignSelection(selection, alignment, target));
+  }
+  function nudgeSelection(dx: number, dy: number) {
+    if (!slide || !deck || !selection.length || readOnly) return;
+    const deckId = deck.id, targetSlide = slide.id, ids = selection.map(item => item.id), epoch = moveEpoch.current;
+    moveQueue.current = moveQueue.current.then(async () => {
+      const base = deckRef.current;
+      if (!base || base.id !== deckId || epoch !== moveEpoch.current) return;
+      const items = base.slides.find(item => item.id === targetSlide)?.elements.filter(item => ids.includes(item.id));
+      if (items?.length !== ids.length) return;
+      await edit(items.map(item => ({ type: 'setGeometry', slideId: targetSlide, objectId: item.id, geometry: { x: item.geometry.x + dx, y: item.geometry.y + dy } })), base);
+    });
   }
   function perform(action: RibbonAction) {
     if (action === 'newDeck') { void workspace.create(); return; }
@@ -252,7 +285,8 @@ export function App() {
     if (action === 'undo' || action === 'redo') { void undo(action === 'redo'); return; }
     if (action === 'copy' || action === 'cut') { copyObject(action === 'cut'); return; }
     if (action === 'paste') { void pasteObject(); return; }
-    if (action === 'duplicateObject') { if (element) void pasteObject(makeElement(structuredClone(element))); return; }
+    if (action === 'duplicateObject') { if (selection.length) void pasteObject(selection.map(item => makeElement(structuredClone(item)))); return; }
+    if (action === 'selectAll') { if (slide) selectObjects(slide.elements.map(item => item.id)); return; }
     if (action === 'deleteObject') { void deleteSelection(); return; }
     if (action === 'addSlide' || action === 'duplicateSlide') { void addSlide(action === 'duplicateSlide'); return; }
     if (action === 'deleteSlide') { if (slide && !readOnly) void edit([{ type: 'deleteSlide', slideId: slide.id }], deck ?? undefined); return; }
@@ -260,6 +294,7 @@ export function App() {
     if (action === 'addImage') { imageInput.current?.click(); return; }
     if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') { changeLayer(action); return; }
     if (action.startsWith('align')) { alignObject(action); return; }
+    if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly) commitGeometries(distributeSelection(selection, action === 'distributeHorizontal' ? 'x' : 'y')); return; }
     if (action === 'rotateLeft' || action === 'rotateRight' || action === 'resetRotation') { if (element) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (element.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return; }
     if (action === 'presentStart' || action === 'presentCurrent') { if (action === 'presentStart' && viewDeck) setSlideId(viewDeck.slides[0].id); setPresenting(true); return; }
     if (action === 'openProperties' || action === 'openAgent') { openPanel(action === 'openAgent' ? 'agent' : 'properties'); return; }
@@ -276,6 +311,7 @@ export function App() {
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
+      if (event.defaultPrevented || event.isComposing) return;
       if (presenting) {
         if (event.key === 'Escape') setPresenting(false);
         const index = viewDeck?.slides.findIndex(s => s.id === slide?.id) ?? 0;
@@ -285,11 +321,18 @@ export function App() {
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); perform('save'); return; }
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable) return;
+      if (target.closest('[role="menu"]')) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); perform('selectAll'); return; }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); void undo(event.shiftKey); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); void undo(true); }
-      if ((event.ctrlKey || event.metaKey) && ['c', 'x'].includes(event.key.toLowerCase()) && element && !readOnly) { event.preventDefault(); copyObject(event.key.toLowerCase() === 'x'); }
+      if ((event.ctrlKey || event.metaKey) && ['c', 'x'].includes(event.key.toLowerCase()) && selection.length && !readOnly) { event.preventDefault(); copyObject(event.key.toLowerCase() === 'x'); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v' && clipboard && !readOnly) { event.preventDefault(); void pasteObject(); }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' && element && !readOnly) { event.preventDefault(); void pasteObject(makeElement(structuredClone(element))); }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' && selection.length && !readOnly) { event.preventDefault(); perform('duplicateObject'); }
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && selection.length && !readOnly && (target === document.body || target.closest('.canvas-workspace,.layer-row'))) {
+        event.preventDefault();
+        const step = event.shiftKey ? 10 : 1;
+        nudgeSelection(event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0, event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0);
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); void deleteSelection(); }
       if (event.key === 'Escape') { setSelectedId(null); setPreviewId(null); setMenuOpen(false); }
     };
@@ -312,7 +355,8 @@ export function App() {
       <div className="user-avatar" title="本地工作区">我</div>
     </header>
     {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
-    {deck && slide && <Ribbon deck={deck} slide={slide} element={element} readOnly={readOnly} editingText={Boolean(textEdit)}
+    {deck && slide && <Ribbon deck={deck} slide={slide} element={element} selectedCount={selection.length} readOnly={readOnly} editingText={Boolean(textEdit)}
+      alignmentTarget={selection.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
       canPaste={Boolean(clipboard)} processing={Boolean(processing)}
       onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => { void addSlide(false, layout); }}
       onPalette={applyPalette} onBackground={background => { if (slide) void edit([{ type: 'setBackground', slideId: slide.id, background }], deck); }}
@@ -326,14 +370,15 @@ export function App() {
           <span className="slide-number">{index + 1}</span><span className="thumbnail-paper"><SlideCanvas slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
         </button>)}
       </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => { void addSlide(true); }}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2} onClick={() => { if (slide) void edit([{ type: 'deleteSlide', slideId: slide.id }]); }}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => { void addSlide(); }}><Plus size={15} /> 添加页面</button></aside>}
-      <div className="canvas-workspace" ref={area}>
+      <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state"><LoaderCircle size={24} className="spin" /><span>{loading ? '正在打开演示…' : '暂时无法打开文稿，请检查本地服务'}</span><button onClick={() => { void workspace.refresh(); }}>重新连接</button></div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
-          <SlideCanvas slide={slide} width={canvasWidth} selectedId={selectedId} agentTargetId={agentTarget} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides}
-            onSelect={id => { setSelectedId(id); if (!proposal) setFollow(false); }} onEditText={editText}
-            onGeometryStart={id => { if (deckRef.current) dragBase.current.set(id, structuredClone(deckRef.current)); }}
-            onGeometry={(id: string, geometry: Geometry) => { void edit([{ type: 'setGeometry', slideId: slide.id, objectId: id, geometry }], dragBase.current.get(id)); dragBase.current.delete(id); }} />
+          <SlideCanvas slide={slide} width={canvasWidth} selectedIds={selection.map(item => item.id)} agentTargetId={agentTarget} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
+            onSelect={selectObjects} onEditText={editText}
+            onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
+            onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
+            onContextMenu={point => setCanvasMenu(point)} />
           {textEdit && <textarea autoFocus aria-label="画布文字编辑" className="canvas-text-input"
             style={{ left: textEdit.element.geometry.x * scale, top: textEdit.element.geometry.y * scale, width: textEdit.element.geometry.width * scale, height: textEdit.element.geometry.height * scale,
               fontSize: textEdit.element.style.fontSizePt * 96 / 72 * scale, fontFamily: textEdit.element.style.fontFamily, fontWeight: textEdit.element.style.bold ? 700 : 400, fontStyle: textEdit.element.style.italic ? 'italic' : 'normal', textDecoration: textEdit.element.style.underline ? 'underline' : 'none', lineHeight: textEdit.element.style.lineHeight ?? 1.2, textAlign: textEdit.element.style.align,
@@ -341,16 +386,18 @@ export function App() {
             value={textEdit.value} onChange={event => setTextEdit({ ...textEdit, value: event.target.value })}
             onBlur={() => finishText(true)} onKeyDown={event => { if (event.nativeEvent.isComposing) return; if (event.key === 'Escape') { event.preventDefault(); finishText(false); } if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); finishText(true); } }} />}
         </div>}
-        <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : '双击文字编辑 · 拖动对象调整位置'}</div></div></div>
+        <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : selection.length > 1 ? `已选择 ${selection.length} 个对象 · 拖动整体移动 · 方向键微调` : 'Shift 多选 · 空白处拖动框选 · Alt 拖动暂不吸附'}</div></div></div>
       </div>
       {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button></div>
-        <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} readOnly={readOnly}
-          submit={(ops, base) => { void edit(ops, base); }} onSelect={setSelectedId} onEditText={editText} />
+        <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly}
+          submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} />
           : <AgentPanel deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
+    {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={selection.length} readOnly={readOnly} canPaste={Boolean(clipboard)}
+      onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {workspace.message && <div className="toast" role="status"><AlertCircle size={17} /><span>{workspace.message}</span><button aria-label="关闭提示" onClick={() => notify('')}><X size={14} /></button></div>}
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}
     {presenting && slide && <div className="presentation-overlay"><div className="presentation-top"><span>{deck?.title}</span><button onClick={() => setPresenting(false)}><X size={18} /> 退出演示</button></div><div className="presentation-slide"><SlideCanvas slide={slide} width={Math.min(innerWidth - 100, (innerHeight - 150) * 16 / 9)} /></div><div className="presentation-controls"><IconButton label="上一页" disabled={viewDeck?.slides[0]?.id === slide.id} onClick={() => { const index = viewDeck!.slides.indexOf(slide); if (index > 0) setSlideId(viewDeck!.slides[index - 1].id); }}><ChevronLeft size={20} /></IconButton><span>{viewDeck!.slides.indexOf(slide) + 1} / {viewDeck!.slides.length}</span><IconButton label="下一页" disabled={viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => { const index = viewDeck!.slides.indexOf(slide); if (viewDeck!.slides[index + 1]) setSlideId(viewDeck!.slides[index + 1].id); }}><ChevronRight size={20} /></IconButton></div></div>}

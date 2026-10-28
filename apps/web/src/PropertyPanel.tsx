@@ -2,9 +2,10 @@ import { AlignCenter, AlignLeft, AlignRight, Bold, Image, Layers, MousePointer2,
 import type { Deck, Element, Operation, Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 
-type Props = { deck: Deck; slide: Slide; element?: Element; readOnly: boolean;
-  submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string) => void; onEditText: (element: Element) => void };
-export function PropertyPanel({ deck, slide, element, readOnly, submit, onSelect, onEditText }: Props) {
+type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean;
+  submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void };
+export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText }: Props) {
+  const multiple = selectedIds.length > 1;
   const geometry = (field: string, value: string, base: Deck) => {
     if (element) submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { [field]: Number(value) } }], base);
   };
@@ -14,8 +15,9 @@ export function PropertyPanel({ deck, slide, element, readOnly, submit, onSelect
   return <div className="property-panel">
     {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
     <section className="panel-section">
-      <div className="section-title"><span>{element ? element.name : '页面设置'}</span><span className="tiny-label">{element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
-      {!element && <>
+      <div className="section-title"><span>{multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
+      {multiple && <div className="multi-selection-help"><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p><p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p><p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></div>}
+      {!element && !multiple && <>
         <label className="field-label">页面名称</label>
         <CommitField label="页面名称" value={slide.name} deck={deck} disabled={readOnly}
           onCommit={(name, base) => submit([{ type: 'renameSlide', slideId: slide.id, name }], base)} />
@@ -66,7 +68,7 @@ export function PropertyPanel({ deck, slide, element, readOnly, submit, onSelect
       {slide.elements.length === 0 && <p className="muted">从工具栏插入第一个对象。</p>}
       {[...slide.elements].reverse().map(item => {
         const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
-        return <button className={`layer-row ${element?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => onSelect(item.id)}><Icon size={14} /><span>{item.name}</span></button>;
+        return <button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} key={item.id} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Icon size={14} /><span>{item.name}</span></button>;
       })}
     </section>
   </div>;
