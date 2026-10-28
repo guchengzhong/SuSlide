@@ -1,25 +1,25 @@
-.office-ribbon { position: relative; flex-shrink: 0; z-index: 15; background: #f4f6f9; padding-bottom: 8px; }
-.ribbon-navigation { display: flex; align-items: stretch; height: 38px; padding: 0 14px; background: transparent; }
-.ribbon-file-tab { padding: 0 18px; margin: 0 6px 0 0; min-width: 64px; font-size: 13px; color: #586579; font-weight: 700; }
-.ribbon-file-tab:hover, .ribbon-file-tab.selected { background: #e8ebf3; color: #4338ca; }
+.office-ribbon { position: relative; flex-shrink: 0; z-index: 15; background: #f5f5f5; padding-bottom: 0; }
+.ribbon-navigation { display: flex; align-items: stretch; height: 32px; padding: 0 12px; background: #f5f5f5; border-bottom: 1px solid #d7d7d7; }
+.ribbon-file-tab { padding: 0 17px; margin: 0 5px 0 0; min-width: 60px; font-size: 12px; color: #a84427; font-weight: 700; }
+.ribbon-file-tab:hover, .ribbon-file-tab.selected { background: #f7e2d6; color: #a84427; }
 .ribbon-tablist { display: flex; align-items: stretch; gap: 3px; }
-.ribbon-tablist > button { position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 64px; padding: 0 14px; font-size: 13px; color: #667184; }
-.ribbon-tablist > button:hover { color: #344054; background: #e9edf4; border-radius: 5px 5px 0 0; }
-.ribbon-tablist > button.selected { color: #4f46d6; background: transparent; font-weight: 700; }
-.ribbon-tablist > button.selected::after { position: absolute; content: ''; bottom: 2px; left: 14px; right: 14px; height: 3px; background: #6156e4; border-radius: 3px; }
+.ribbon-tablist > button { position: relative; display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 60px; padding: 0 13px; font-size: 12px; color: #555; }
+.ribbon-tablist > button:hover { color: #333; background: #e8e8e8; border-radius: 0; }
+.ribbon-tablist > button.selected { color: #b34b2c; background: #fff; font-weight: 700; }
+.ribbon-tablist > button.selected::after { position: absolute; content: ''; bottom: 0; left: 12px; right: 12px; height: 2px; background: #c5532f; border-radius: 0; }
 .ribbon-tablist > button:last-child { color: #8663ad; }
 .ribbon-tab-count { display: inline-flex; min-width: 15px; height: 15px; align-items: center; justify-content: center; background: #eee6fa; color: #906fc2; font-size: 9px; border-radius: 4px; }
-.ribbon-context-label { display: flex; align-items: center; margin-left: auto; padding-right: 10px; font-size: 11px; color: #8994a5; white-space: nowrap; max-width: 240px; overflow: hidden; }
-.ribbon-panel { height: 104px; display: flex; align-items: stretch; margin: 0 10px; padding: 0 6px; overflow-x: auto; overflow-y: hidden; border: 1px solid #dfe4ec; border-radius: 8px; background: white; box-shadow: 0 1px 2px #24324706; scrollbar-width: thin; }
-.ribbon-group { position: relative; flex: 0 0 auto; padding: 7px 12px 18px; border-right: 1px solid #e8ebf0; }
+.ribbon-context-label { display: flex; align-items: center; margin-left: auto; padding-right: 9px; font-size: 11px; color: #888; white-space: nowrap; max-width: 240px; overflow: hidden; }
+.ribbon-panel { height: 96px; display: flex; align-items: stretch; margin: 0; padding: 0 9px; overflow-x: auto; overflow-y: hidden; border: 0; border-bottom: 1px solid #bfbfbf; border-radius: 0; background: #fff; box-shadow: none; scrollbar-width: thin; }
+.ribbon-group { position: relative; flex: 0 0 auto; padding: 5px 11px 17px; border-right: 1px solid #dedede; }
 .ribbon-group:last-child { border-right: none; }
-.ribbon-group-controls { height: 70px; display: flex; gap: 5px; align-items: center; justify-content: center; }
-.ribbon-group-title { position: absolute; left: 4px; right: 4px; bottom: 5px; color: #8a94a4; font-size: 10px; line-height: 12px; text-align: center; }
-.ribbon-button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 6px; color: #465166; font-size: 12px; border: 1px solid transparent; border-radius: 5px; white-space: nowrap; }
+.ribbon-group-controls { height: 67px; display: flex; gap: 4px; align-items: center; justify-content: center; }
+.ribbon-group-title { position: absolute; left: 4px; right: 4px; bottom: 4px; color: #777; font-size: 10px; line-height: 12px; text-align: center; }
+.ribbon-button { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 3px 5px; color: #444; font-size: 12px; border: 1px solid transparent; border-radius: 2px; white-space: nowrap; }
 .ribbon-button > svg { color: #64748b; }
-.ribbon-button:hover:not(:disabled) { color: #4542b7; border-color: #e2e5f7; background: #f0f1fd; }
-.ribbon-button.active { color: #4f46d6; background: #eeefff; }
-.ribbon-button.large { flex-direction: column; justify-content: center; gap: 7px; min-width: 56px; height: 66px; padding: 6px 7px; }
+.ribbon-button:hover:not(:disabled) { color: #8e3b22; border-color: #eac3ad; background: #fce9de; }
+.ribbon-button.active { color: #a74427; background: #f8e2d6; }
+.ribbon-button.large { flex-direction: column; justify-content: center; gap: 6px; min-width: 54px; height: 62px; padding: 5px 6px; }
 .ribbon-button.large > svg { color: #5d78c0; }
 .ribbon-stack { display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; }
 .ribbon-split { display: flex; align-items: stretch; }
@@ -28,8 +28,8 @@
 .ribbon-split-arrow:hover:not(:disabled) { background: #eff3fd; }
 .ribbon-font-controls { display: flex; flex-direction: column; gap: 5px; width: 246px; }
 .ribbon-font-row { display: flex; align-items: center; gap: 4px; }
-.ribbon-font-row .icon-button { width: 28px; height: 28px; color: #4b586c; }
-.ribbon-font-row select, .ribbon-font-size { height: 28px; border: 1px solid #d7dee9; background: #fff; padding: 3px 7px; color: #344054; border-radius: 4px; font-size: 12px; }
+.ribbon-font-row .icon-button { width: 27px; height: 27px; color: #555; }
+.ribbon-font-row select, .ribbon-font-size { height: 25px; border: 1px solid #c6c6c6; background: #fff; padding: 2px 6px; color: #333; border-radius: 1px; font-size: 12px; }
 .ribbon-font-row select { width: 122px; min-width: 0; }
 .ribbon-font-size { width: 44px; padding-right: 1px; }
 .ribbon-font-row select:disabled, .ribbon-font-size:disabled, .ribbon-spacing select:disabled { color: #98a3b4; background: #f8f9fc; }
@@ -45,18 +45,18 @@
 .ribbon-color.fill-color > span { width: 16px; height: 16px; border: 1px solid #cfd8e8; border-radius: 2px; }
 .ribbon-small-label { color: #738096; font-size: 11px; margin-left: -3px; margin-right: 3px; }
 .ribbon-spacing { display: flex; align-items: center; gap: 8px; padding-left: 4px; color: #7d899c; font-size: 11px; }
-.ribbon-spacing select { border: 1px solid #d7dee9; height: 27px; padding: 2px 5px; border-radius: 4px; font-size: 11px; color: #536278; width: 70px; }
-.ribbon-popup { position: absolute; z-index: 75; width: 225px; padding: 5px; background: #fff; border: 1px solid #dce2ec; border-radius: 8px; box-shadow: 0 9px 30px #20365b26; }
+.ribbon-spacing select { border: 1px solid #c6c6c6; height: 25px; padding: 2px 4px; border-radius: 1px; font-size: 11px; color: #555; width: 70px; }
+.ribbon-popup { position: absolute; z-index: 75; width: 225px; padding: 4px; background: #fff; border: 1px solid #bfbfbf; border-radius: 2px; box-shadow: 0 4px 12px #00000026; }
 .ribbon-popup.file-popup { width: 270px; padding: 7px; }
 .ribbon-popup-heading { padding: 10px 11px 8px; color: #8996a9; font-size: 11px; }
-.ribbon-popup > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 38px; padding: 9px 11px; border-radius: 5px; text-align: left; font-size: 12px; color: #46536b; }
+.ribbon-popup > button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 7px 9px; border-radius: 1px; text-align: left; font-size: 12px; color: #444; }
 .ribbon-popup > button > svg { color: #6b7b93; }
 .ribbon-popup > button > span { flex: 1; }
-.ribbon-popup > button:hover:not(:disabled), .ribbon-popup > button:focus-visible { background: #f0f1fd; color: #4f46d6; }
+.ribbon-popup > button:hover:not(:disabled), .ribbon-popup > button:focus-visible { background: #f9e7dc; color: #a54528; }
 .ribbon-popup kbd { font-size: 10px; color: #98a3b4; font-family: inherit; }
 .ribbon-menu-divider { height: 1px; background: #e9edf4; margin: 5px 3px; }
-.layout-choice, .palette-choice { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 4px 6px; border: 1px solid transparent; border-radius: 5px; color: #64748b; font-size: 11px; white-space: nowrap; }
-.layout-choice:hover:not(:disabled), .palette-choice:hover:not(:disabled) { border-color: #d6daf3; background: #f4f4fd; }
+.layout-choice, .palette-choice { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 3px 5px; border: 1px solid transparent; border-radius: 1px; color: #666; font-size: 11px; white-space: nowrap; }
+.layout-choice:hover:not(:disabled), .palette-choice:hover:not(:disabled) { border-color: #e1baa5; background: #fff2e9; }
 .layout-mini { position: relative; display: block; width: 66px; height: 39px; background: #fff; border: 1px solid #cfd8e7; border-radius: 2px; box-shadow: 0 1px 3px #29416b07; }
 .layout-mini i { position: absolute; display: block; background: #a9b8d4; border-radius: 1px; }
 .layout-mini.title i:first-child { width: 42px; height: 4px; top: 14px; left: 11px; }
@@ -79,7 +79,7 @@
 .ribbon-page-ratio strong { color: #7487a8; font-size: 10px; font-weight: 500; }
 .ribbon-alignment-grid { display: grid; grid-template-columns: repeat(3, 29px); gap: 4px; }
 .ribbon-geometry-grid { display: grid; grid-template-columns: repeat(2, 90px); gap: 7px; }
-.ribbon-geometry-grid > label { display: flex; align-items: center; border: 1px solid #dce2ec; border-radius: 4px; padding-left: 7px; height: 28px; background: #fff; font-size: 11px; color: #8a96a9; }
+.ribbon-geometry-grid > label { display: flex; align-items: center; border: 1px solid #c6c6c6; border-radius: 1px; padding-left: 7px; height: 25px; background: #fff; font-size: 11px; color: #888; }
 .ribbon-geometry-input { width: 100%; min-width: 0; padding: 3px 5px; font-size: 12px; color: #46556d; border: 0; background: transparent; }
 .ribbon-geometry-input:disabled { color: #b5becd; }
 .ribbon-shortcut-guide { display: flex; flex-direction: column; gap: 11px; font-size: 10px; color: #a0abc0; padding: 0 12px; }
@@ -102,4 +102,4 @@
 .ribbon-group[aria-label="文字与图片"] .ribbon-button.large > svg { color: #528c8a; }
 .ribbon-group[aria-label="基础形状"] .ribbon-button.large > svg { color: #7f6ab3; }
 
-.ribbon-font-row .icon-button.active { color: #5149d9; background: #eeefff; }
+.ribbon-font-row .icon-button.active { color: #a74427; background: #f9e2d5; }

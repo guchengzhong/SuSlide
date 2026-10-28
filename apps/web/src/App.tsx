@@ -321,7 +321,7 @@ export function App() {
       pendingCount={pendingCount} follow={follow} onFollow={setFollow} inPreview={Boolean(proposal)} />}
     <input ref={imageInput} type="file" accept="image/png,image/jpeg" hidden onChange={event => { void uploadImage(event.target.files?.[0]); }} />
     <main className="editor-body">
-      {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>页面</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
+      {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>幻灯片</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
         {viewDeck?.slides.map((page, index) => <button key={page.id} className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} aria-label={`选择第 ${index + 1} 页`}>
           <span className="slide-number">{index + 1}</span><span className="thumbnail-paper"><SlideCanvas slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
         </button>)}
