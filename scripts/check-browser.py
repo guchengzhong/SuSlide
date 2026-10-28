@@ -119,6 +119,7 @@ with sync_playwright() as pw:
     page.get_by_role('tab', name='插入', exact=True).click()
     page.get_by_role('button', name='矩形', exact=True).click()
     wait_for(lambda d: any(e['type'] == 'rect' for s in d['slides'] for e in s['elements']), '插入原生矩形')
+    expect(page.locator('.property-panel .section-title').first).to_contain_text('矩形')
     page.get_by_label('对象width').fill('330')
     page.get_by_label('对象width').press('Tab')
     wait_for(lambda d: any(e['type'] == 'rect' and e['geometry']['width'] == 330 for s in d['slides'] for e in s['elements']), '属性面板调整尺寸')

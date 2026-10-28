@@ -82,7 +82,7 @@ export function SlideCanvas({ slide, width, selectedId, agentTargetId, readOnly 
           stroke="#8B5CF6" strokeWidth={2 / scale} dash={[8 / scale, 5 / scale]} listening={false} />;
       })()}
       <Transformer ref={transformer} rotateEnabled enabledAnchors={['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
-        flipEnabled={false} borderStroke="#5571E6" anchorStroke="#5571E6" anchorFill="#FFFFFF" anchorSize={7} padding={2}
+        flipEnabled={false} borderStroke="#6366E7" anchorStroke="#6366E7" anchorFill="#FFFFFF" anchorSize={7} padding={2}
         boundBoxFunc={(oldBox, box) => Math.abs(box.width) < 8 || Math.abs(box.height) < 8 ? oldBox : box} />
     </Layer>
   </Stage>;

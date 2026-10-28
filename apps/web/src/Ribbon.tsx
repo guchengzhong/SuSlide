@@ -58,7 +58,7 @@ function Button({ icon: Icon, children, large = false, active = false, className
 } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" className={`ribbon-button ${large ? 'large' : ''} ${active ? 'active' : ''} ${className}`}
     title={props.title ?? (typeof children === 'string' ? children : undefined)} {...props}>
-    <Icon size={large ? 27 : 15} strokeWidth={1.65} /><span>{children}</span>
+    <Icon size={large ? 28 : 16} strokeWidth={1.8} /><span>{children}</span>
   </button>;
 }
 function Toggle({ icon, label, checked, onClick }: { icon: LucideIcon; label: string; checked: boolean; onClick: () => void }) {

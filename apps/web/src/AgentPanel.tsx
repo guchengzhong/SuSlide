@@ -1,4 +1,4 @@
-import { Check, CheckCircle2, ChevronRight, Copy, Eye, GitCompareArrows, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
+import { AlertCircle, Check, CheckCircle2, ChevronRight, Clock3, Copy, Eye, GitCompareArrows, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { Deck, OperationDetail } from '@mappt/document';
 import type { EventRecord, Proposal } from '../../api/src/store.ts';
 import { IconButton, timeLabel } from './ui.tsx';
@@ -19,7 +19,7 @@ type Props = { deck: Deck; proposals: Proposal[]; events: EventRecord[]; follow:
 export function AgentPanel({ deck, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
   const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
-  return <div className="agent-panel">
+  return <div className={`agent-panel ${proposals.length ? 'has-proposals' : ''}`}>
     <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Codex 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
       <p className="agent-explanation">让 Agent 改写、排版或创建页面。具体修改会实时出现在这里，由你决定是否应用。</p>
       <button className="copy-prompt" onClick={() => { void copyCodexInstruction(deck, notify); }}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
@@ -51,7 +51,10 @@ export function AgentPanel({ deck, proposals, events, follow, previewId, process
         const label = event.kind === 'proposal.ready' ? '草稿已更新，等待审阅' : event.kind === 'proposal.applied' ? '修改已应用到正式文稿'
           : event.kind === 'proposal.rejected' ? '用户拒绝了修改' : event.kind === 'proposal.conflict' ? '目标内容已变化，已阻止覆盖'
           : `${tool}${event.kind.endsWith('started') ? ' · 执行中' : event.kind.endsWith('failed') ? ' · 失败' : ' · 完成'}`;
-        return <div className="activity-item" key={event.id}><span className={`activity-dot ${event.kind.endsWith('failed') || event.kind.endsWith('conflict') ? 'error' : ''}`}><CheckCircle2 size={12} /></span><div><span>{label}</span><time>{timeLabel(event.at)}</time></div></div>;
+        const failed = event.kind.endsWith('failed') || event.kind.endsWith('conflict');
+        const working = event.kind.endsWith('started');
+        const Icon = failed ? AlertCircle : working ? Clock3 : CheckCircle2;
+        return <div className="activity-item" key={event.id}><span className={`activity-dot ${failed ? 'error' : working ? 'working' : event.kind === 'proposal.applied' ? 'applied' : ''}`}><Icon size={13} /></span><div><span>{label}</span><time>{timeLabel(event.at)}</time></div></div>;
       })}
     </section>
   </div>;
