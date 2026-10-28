@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlignCenter, AlignLeft, ArrowLeftRight, ArrowUpDown, ArrowUpToLine, BringToFront, ClipboardPaste, Copy, Minus, MousePointer2, Scissors, SendToBack, Trash2, type LucideIcon } from 'lucide-react';
+import { AlignCenter, AlignLeft, ArrowLeftRight, ArrowUpDown, ArrowUpToLine, BringToFront, ClipboardPaste, Copy, Group, Ungroup, Minus, MousePointer2, Scissors, SendToBack, Trash2, type LucideIcon } from 'lucide-react';
 import type { RibbonAction } from './Ribbon.tsx';
 
-type Props = { point: { x: number; y: number }; selectedCount: number; readOnly: boolean; canPaste: boolean;
+type Props = { point: { x: number; y: number }; selectedCount: number; canUngroup: boolean; readOnly: boolean; canPaste: boolean;
   onAction: (action: RibbonAction) => void; onClose: () => void };
-export function CanvasMenu({ point, selectedCount, readOnly, canPaste, onAction, onClose }: Props) {
+export function CanvasMenu({ point, selectedCount, canUngroup, readOnly, canPaste, onAction, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState(point);
   useLayoutEffect(() => {
@@ -33,6 +33,8 @@ export function CanvasMenu({ point, selectedCount, readOnly, canPaste, onAction,
   }}>
     {item('复制', Copy, 'copy', disabled, 'Ctrl+C')}{item('剪切', Scissors, 'cut', disabled, 'Ctrl+X')}
     {item('粘贴', ClipboardPaste, 'paste', readOnly || !canPaste, 'Ctrl+V')}{item('创建副本', Copy, 'duplicateObject', disabled, 'Ctrl+D')}
+    <div className="canvas-menu-divider" />
+    {item('组合对象', Group, 'group', readOnly || selectedCount < 2, 'Ctrl+G')}{item('取消组合', Ungroup, 'ungroup', readOnly || !canUngroup, 'Ctrl+Shift+G')}
     <div className="canvas-menu-divider" />
     {item('置于顶层', BringToFront, 'front')}{item('置于底层', SendToBack, 'back')}
     <div className="canvas-menu-divider" />

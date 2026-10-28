@@ -1,5 +1,6 @@
 import { z } from 'zod';
 export { geometryBounds, selectionBounds, alignSelection, distributeSelection, snapTranslation, type Bounds, type Alignment, type SnapGuide } from './geometry.ts';
+export { expandSelection, selectionUnits, translateUnits } from './groups.ts';
 
 export const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
@@ -40,13 +41,19 @@ export type Element = ElementInput & {
   version: number;
   fieldVersions: { text: number; geometry: number; style: number };
 };
+export const groupInputSchema = z.object({
+  id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
+});
+export type GroupInput = z.infer<typeof groupInputSchema>;
+export type ElementGroup = GroupInput & { version: number };
 export type Slide = {
   id: string;
   name: string;
   background: string;
   elements: Element[];
+  groups?: ElementGroup[];
   version: number;
-  fieldVersions: { name: number; background: number; elements: number };
+  fieldVersions: { name: number; background: number; elements: number; groups?: number };
 };
 export type Deck = {
   id: string;
@@ -60,7 +67,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'text', 'geometry', 'style']),
+  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -72,10 +79,12 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
-  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
   z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
+  z.object({ type: z.literal('groupElements'), slideId: idSchema, groupId: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100) }),
+  z.object({ type: z.literal('ungroupElements'), slideId: idSchema, groupId: idSchema }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
   z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
@@ -91,6 +100,7 @@ export type OperationDetail = {
   type: Operation['type'];
   slideId?: string;
   objectId?: string;
+  objectIds?: string[];
   label: string;
   before?: string;
   after?: string;
@@ -142,7 +152,10 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
     if (slide.id === targetId) {
       if (field === 'all') return slide.version;
       if (field === 'name' || field === 'background' || field === 'elements') return slide.fieldVersions[field];
+      if (field === 'groups') return slide.fieldVersions.groups ?? 1;
     }
+    const group = slide.groups?.find(g => g.id === targetId);
+    if (group && field === 'all') return group.version;
     const element = slide.elements.find(e => e.id === targetId);
     if (element) {
       if (field === 'all') return element.version;
@@ -159,16 +172,19 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     dependencies.set(`${targetId}:${field}`, { targetId, field, version: fieldVersion(deck, targetId, field) });
   };
   for (const op of ops) {
+    if ('slideId' in op && 'objectId' in op && deck.slides.find(s => s.id === op.slideId)?.groups?.some(g => g.objectIds.includes(op.objectId))) add(op.slideId, 'groups');
     switch (op.type) {
       case 'setText': add(op.objectId, 'text'); break;
       case 'setGeometry': add(op.objectId, 'geometry'); break;
       case 'setStyle': add(op.objectId, 'style'); break;
       case 'deleteElement': add(op.objectId, 'all'); break;
       case 'addElement': add(op.slideId, 'elements'); created.add(op.element.id); break;
-      case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); break;
+      case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); op.groups?.forEach(g => created.add(g.id)); break;
       case 'deleteSlide': add(deck.id, 'slides'); add(op.slideId, 'all'); break;
       case 'reorderSlides': add(deck.id, 'slides'); break;
       case 'reorderElements': add(op.slideId, 'elements'); break;
+      case 'groupElements': add(op.slideId, 'groups'); add(op.slideId, 'elements'); created.add(op.groupId); break;
+      case 'ungroupElements': add(op.slideId, 'groups'); add(op.groupId, 'all'); break;
       case 'renameSlide': add(op.slideId, 'name'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
       case 'renameDeck': add(deck.id, 'title'); break;
@@ -194,13 +210,25 @@ function inputOf(element: Element): ElementInput {
   return input;
 }
 function assertAvailableId(deck: Deck, id: string, restore: boolean): number {
-  if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id))) {
+  if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id) || s.groups?.some(g => g.id === id))) {
     throw new DocumentError(409, 'ID_EXISTS', '对象 ID 已存在', { id });
   }
   const deletedVersion = deck.deletedIds[id];
   if (deletedVersion && !restore) throw new DocumentError(410, 'ID_RETIRED', '已删除的对象 ID 不可重复使用', { id });
   if (deletedVersion) delete deck.deletedIds[id];
   return deletedVersion ? deletedVersion + 1 : 1;
+}
+function checkGroups(slide: Slide) {
+  const grouped = new Set<string>();
+  for (const group of slide.groups ?? []) {
+    if (group.objectIds.length < 2 || new Set(group.objectIds).size !== group.objectIds.length) throw new DocumentError(422, 'INVALID_GROUP', '组合必须包含至少两个不同对象');
+    const indexes = group.objectIds.map(id => slide.elements.findIndex(e => e.id === id)).sort((a, b) => a - b);
+    if (indexes[0] < 0 || indexes.some((index, i) => i > 0 && index !== indexes[i - 1] + 1)) throw new DocumentError(422, 'INVALID_GROUP_ORDER', '组合成员必须存在并在图层中连续排列');
+    for (const id of group.objectIds) {
+      if (grouped.has(id)) throw new DocumentError(422, 'OVERLAPPING_GROUPS', '同一对象只能属于一个组合，请先解组');
+      grouped.add(id);
+    }
+  }
 }
 export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean } = {}) {
   const batch = batchSchema.parse(input);
@@ -223,6 +251,11 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
         slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v } });
       }
+      if (op.groups?.length) {
+        slide.groups = [];
+        for (const group of op.groups) slide.groups.push({ ...structuredClone(group), version: assertAvailableId(deck, group.id, Boolean(options.restore)) });
+        slide.fieldVersions.groups = version;
+      }
       deck.fieldVersions.slides++;
       inverse.unshift({ type: 'deleteSlide', slideId: slide.id });
       details.push({ type: op.type, slideId: slide.id, label: '新增页面', after: slide.name });
@@ -230,9 +263,10 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       const slide = slideOf(deck, op.slideId);
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
-      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(inputOf), index });
+      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
       deck.deletedIds[slide.id] = slide.version + 1;
       slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; });
+      slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
       deck.slides.splice(index, 1); deck.fieldVersions.slides++;
       details.push({ type: op.type, slideId: slide.id, label: '删除页面', before: slide.name });
     } else if (op.type === 'reorderSlides') {
@@ -244,7 +278,30 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       details.push({ type: op.type, label: '调整页面顺序' });
     } else {
       const slide = slideOf(deck, op.slideId);
-      if (op.type === 'reorderElements') {
+      if (op.type === 'groupElements') {
+        if (new Set(op.objectIds).size !== op.objectIds.length || op.objectIds.some(id => !slide.elements.some(e => e.id === id))) throw new DocumentError(422, 'INVALID_GROUP', '组合必须引用当前页中不同的对象');
+        if (slide.groups?.some(g => g.objectIds.some(id => op.objectIds.includes(id)))) throw new DocumentError(422, 'OVERLAPPING_GROUPS', '对象已有组合，请先解组');
+        const version = assertAvailableId(deck, op.groupId, Boolean(options.restore));
+        const previous = slide.elements.map(e => e.id), chosen = new Set(op.objectIds);
+        const members = slide.elements.filter(e => chosen.has(e.id));
+        const top = Math.max(...members.map(e => slide.elements.indexOf(e)));
+        const insertion = slide.elements.slice(0, top + 1).filter(e => !chosen.has(e.id)).length;
+        slide.elements = slide.elements.filter(e => !chosen.has(e.id));
+        slide.elements.splice(insertion, 0, ...members);
+        const group: ElementGroup = { id: op.groupId, name: op.name, objectIds: members.map(e => e.id), version };
+        slide.groups = [...(slide.groups ?? []), group];
+        slide.fieldVersions.groups = (slide.fieldVersions.groups ?? 1) + 1; slide.fieldVersions.elements++;
+        inverse.unshift({ type: 'ungroupElements', slideId: slide.id, groupId: group.id }, { type: 'reorderElements', slideId: slide.id, objectIds: previous });
+        details.push({ type: op.type, slideId: slide.id, objectId: group.id, objectIds: group.objectIds, label: `组合为${group.name}`, after: members.map(e => e.name).join('、') });
+      } else if (op.type === 'ungroupElements') {
+        const group = slide.groups?.find(g => g.id === op.groupId);
+        if (!group) throw new DocumentError(410, 'TARGET_DELETED', '组合已不存在');
+        inverse.unshift({ type: 'groupElements', slideId: slide.id, groupId: group.id, name: group.name, objectIds: [...group.objectIds] });
+        slide.groups = slide.groups!.filter(g => g.id !== group.id);
+        slide.fieldVersions.groups = (slide.fieldVersions.groups ?? 1) + 1;
+        deck.deletedIds[group.id] = group.version + 1;
+        details.push({ type: op.type, slideId: slide.id, objectId: group.id, objectIds: group.objectIds, label: `解组${group.name}`, before: group.name, after: `${group.objectIds.length} 个独立对象` });
+      } else if (op.type === 'reorderElements') {
         if (op.objectIds.length !== slide.elements.length || new Set(op.objectIds).size !== slide.elements.length || op.objectIds.some(id => !slide.elements.some(element => element.id === id))) {
           throw new DocumentError(422, 'INVALID_ELEMENT_ORDER', '层级顺序必须包含当前页全部对象且不能重复');
         }
@@ -271,6 +328,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       } else {
         const element = elementOf(deck, slide.id, op.objectId);
         if (op.type === 'deleteElement') {
+          if (slide.groups?.some(g => g.objectIds.includes(element.id))) throw new DocumentError(422, 'GROUPED_OBJECT', '请先解组，再删除组内对象；两步可在同一修改组提交');
           inverse.unshift({ type: 'addElement', slideId: slide.id, element: inputOf(element), index: slide.elements.indexOf(element) });
           deck.deletedIds[element.id] = element.version + 1;
           slide.elements = slide.elements.filter(e => e.id !== element.id); slide.fieldVersions.elements++;
@@ -297,6 +355,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       slide.version++;
     }
   }
+  deck.slides.forEach(checkGroups);
   deck.revision = source.revision + 1;
   return { deck, inverse, undoReadSet: dependenciesFor(deck, inverse), details };
 }

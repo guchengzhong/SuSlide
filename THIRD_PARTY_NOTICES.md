@@ -11,6 +11,7 @@ This prototype uses the dependencies below. Original license files supplied by d
 | @resvg/resvg-js | 2.6.2 | MPL-2.0 | runtime |
 | fastify | 5.12.7 | MIT | runtime |
 | image-size | 2.0.4 | MIT | runtime |
+| jszip | 3.10.2 | (MIT OR GPL-3.0-or-later) | runtime |
 | konva | 10.9.0 | MIT | runtime |
 | lucide-react | 1.63.0 | ISC | runtime |
 | pg | 8.23.1 | MIT | runtime |

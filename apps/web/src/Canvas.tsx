@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Line, Image as KonvaImage, Transformer } from 'react-konva';
-import { geometryBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { expandSelection, geometryBounds, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 
 const cache = new Map<string, Promise<HTMLImageElement>>();
@@ -19,7 +19,7 @@ type CanvasProps = {
   slide: Slide;
   width: number;
   selectedIds?: string[];
-  agentTargetId?: string | null;
+  agentTargetIds?: string[];
   readOnly?: boolean;
   showGrid?: boolean;
   showGuides?: boolean;
@@ -32,7 +32,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[] };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const nodes = useRef(new Map<string, Konva.Node>());
   const stage = useRef<Konva.Stage>(null);
   const transformer = useRef<Konva.Transformer>(null);
@@ -68,10 +68,11 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, rea
       const left = Math.min(current.start.x, end.x), top = Math.min(current.start.y, end.y);
       const right = Math.max(current.start.x, end.x), bottom = Math.max(current.start.y, end.y);
       if (Math.max(right - left, bottom - top) * scale > 3) {
-        const hits = slide.elements.filter(element => {
+        let hits = slide.elements.filter(element => {
           const b = geometryBounds(element.geometry);
           return b.x >= left && b.y >= top && b.x + b.width <= right && b.y + b.height <= bottom;
         }).map(element => element.id);
+        for (const group of slide.groups ?? []) if (!group.objectIds.every(id => hits.includes(id))) hits = hits.filter(id => !group.objectIds.includes(id));
         onSelect?.([...new Set([...current.initial, ...hits])]);
       }
       marqueeRef.current = null; setMarquee(null);
@@ -82,8 +83,9 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, rea
   }, [slide, onSelect, scale]);
   function choose(id: string, event: MouseEvent) {
     if (event.button !== 0) return;
-    if (event.shiftKey || event.ctrlKey || event.metaKey) onSelect?.(selectedIds.includes(id) ? selectedIds.filter(value => value !== id) : [...selectedIds, id]);
-    else if (!selectedIds.includes(id)) onSelect?.([id]);
+    const unit = expandSelection(slide, [id]);
+    if (event.shiftKey || event.ctrlKey || event.metaKey) onSelect?.(unit.every(value => selectedIds.includes(value)) ? selectedIds.filter(value => !unit.includes(value)) : [...selectedIds, ...unit]);
+    else if (!unit.every(value => selectedIds.includes(value))) onSelect?.(unit);
   }
   function startGesture(kind: Gesture['kind'], lead?: string) {
     if (readOnly || gesture.current) return;
@@ -151,7 +153,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, rea
       if (!onContextMenu) return;
       event.evt.preventDefault();
       const id = slide.elements.find(item => item.id === event.target.id())?.id;
-      const ids = id ? selectedIds.includes(id) ? selectedIds : [id] : [];
+      const ids = id ? selectedIds.includes(id) ? selectedIds : expandSelection(slide, [id]) : [];
       onSelect?.(ids); onContextMenu({ x: event.evt.clientX, y: event.evt.clientY }, ids);
     }}>
     <Layer>
@@ -165,7 +167,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, rea
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
           rotation: g.rotation, opacity: s.opacity, draggable: !readOnly,
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
-          onTap: () => onSelect?.([element.id]),
+          onTap: () => onSelect?.(expandSelection(slide, [element.id])),
           onDblClick: () => { if (!readOnly && element.type === 'text') onEditText?.(element); },
           onDragStart: () => startGesture('drag', element.id),
           onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => dragMove(element.id, event),
@@ -184,10 +186,9 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetId, rea
         stroke="#C5532F" strokeWidth={1 / scale} dash={[4 / scale, 3 / scale]} listening={false} />)}
       {marquee && <Rect x={Math.min(marquee.start.x, marquee.end.x)} y={Math.min(marquee.start.y, marquee.end.y)} width={Math.abs(marquee.end.x - marquee.start.x)} height={Math.abs(marquee.end.y - marquee.start.y)}
         fill="#C5532F12" stroke="#C5532F" strokeWidth={1 / scale} listening={false} />}
-      {agentTargetId && (() => {
-        const element = slide.elements.find(e => e.id === agentTargetId);
-        if (!element) return null;
-        const g = element.geometry;
+      {agentTargetIds.length > 0 && (() => {
+        const g = selectionBounds(slide.elements.filter(e => agentTargetIds.includes(e.id)));
+        if (!g) return null;
         return <Rect x={g.x - 5} y={g.y - 5} width={g.width + 10} height={g.height + 10}
           stroke="#8B5CF6" strokeWidth={2 / scale} dash={[8 / scale, 5 / scale]} listening={false} />;
       })()}

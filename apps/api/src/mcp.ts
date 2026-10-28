@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, DocumentError } from '@mappt/document';
+import { applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, pool, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
 import { renderSlidePng } from './preview.ts';
 
@@ -46,17 +46,27 @@ export function createMcpServer() {
       slideId: slide.id, objectId: e.id, name: e.name, type: e.type, textPreview: e.text.slice(0, 240), geometry: e.geometry, fieldVersions: e.fieldVersions, version: e.version,
     })));
     return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions,
-      slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length })),
+      slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length,
+        groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
-  register('object_get', '读取指定 PPT 对象的文字、几何、样式与版本。返回的 textDependency 可直接用在 setText 提案。', {
+  register('object_get', '读取对象或组合。组合返回成员、边界和全部几何依赖；移动组合需对成员提交 setGeometry。groupElements/ungroupElements 需页面 groups 依赖；组合还需 elements 依赖，解组需组合 all 依赖。', {
     deckId: idSchema, slideId: idSchema, objectId: idSchema,
   }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId);
     const slide = deck.slides.find(s => s.id === slideId);
+    const group = slide?.groups?.find(g => g.id === objectId);
+    if (group && slide) {
+      const members = slide.elements.filter(e => group.objectIds.includes(e.id));
+      return text({ deckId, slideId, revision: deck.revision, group, members, bounds: selectionBounds(members),
+        dependencies: [{ targetId: slide.id, field: 'groups', version: slide.fieldVersions.groups ?? 1 },
+          ...members.map(e => ({ targetId: e.id, field: 'geometry', version: e.fieldVersions.geometry }))] });
+    }
     const element = slide?.elements.find(e => e.id === objectId);
     if (!element) throw new DocumentError(410, 'TARGET_DELETED', '目标页面或对象不存在');
     return text({ deckId, slideId, revision: deck.revision, object: element,
+      groupId: slide?.groups?.find(g => g.objectIds.includes(objectId))?.id,
+      groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 },
       textDependency: { targetId: objectId, field: 'text', version: element.fieldVersions.text } });
   });
   register('slide_preview', '生成指定页面的 PNG 预览；proposalId 可查看待审阅草稿。预览用于检查布局，不能代替 Office 导出兼容验证。', {

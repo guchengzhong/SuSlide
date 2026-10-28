@@ -1,11 +1,12 @@
-import { AlignCenter, AlignLeft, AlignRight, Bold, Image, Layers, MousePointer2, Square, Type } from 'lucide-react';
-import type { Deck, Element, Operation, Slide } from '@mappt/document';
+import { AlignCenter, AlignLeft, AlignRight, Bold, Group, Image, Layers, MousePointer2, Square, Type } from 'lucide-react';
+import { selectionUnits, type Deck, type Element, type Operation, type Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 
 type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean;
   submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void };
 export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText }: Props) {
   const multiple = selectedIds.length > 1;
+  const group = slide.groups?.find(g => g.objectIds.length === selectedIds.length && g.objectIds.every(id => selectedIds.includes(id)));
   const geometry = (field: string, value: string, base: Deck) => {
     if (element) submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { [field]: Number(value) } }], base);
   };
@@ -15,8 +16,8 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
   return <div className="property-panel">
     {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
     <section className="panel-section">
-      <div className="section-title"><span>{multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
-      {multiple && <div className="multi-selection-help"><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p><p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p><p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></div>}
+      <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
+      {multiple && <div className="multi-selection-help"><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></div>}
       {!element && !multiple && <>
         <label className="field-label">页面名称</label>
         <CommitField label="页面名称" value={slide.name} deck={deck} disabled={readOnly}
@@ -66,9 +67,14 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
     <section className="panel-section layer-section">
       <div className="section-title"><span><Layers size={14} /> 页面对象</span><span className="tiny-label">{slide.elements.length}</span></div>
       {slide.elements.length === 0 && <p className="muted">从工具栏插入第一个对象。</p>}
-      {[...slide.elements].reverse().map(item => {
-        const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
-        return <button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} key={item.id} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Icon size={14} /><span>{item.name}</span></button>;
+      {selectionUnits(slide, slide.elements.map(e => e.id)).reverse().map(unit => {
+        const combined = slide.groups?.find(g => g.id === unit.id);
+        const rows = [...unit.objectIds].reverse().map(id => {
+          const item = slide.elements.find(e => e.id === id)!;
+          const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
+          return <button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} key={item.id} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onDoubleClick={() => { if (item.type === 'text' && !readOnly) onEditText(item); }}><Icon size={14} /><span>{item.name}</span></button>;
+        });
+        return combined ? <div className="layer-group" key={unit.id}><button className={`layer-row group-row ${unit.objectIds.every(id => selectedIds.includes(id)) ? 'selected' : ''}`} aria-pressed={unit.objectIds.every(id => selectedIds.includes(id))} onClick={event => onSelect(unit.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Group size={14} /><span>{unit.name}</span><small>{unit.objectIds.length}</small></button><div className="group-members">{rows}</div></div> : rows;
       })}
     </section>
   </div>;

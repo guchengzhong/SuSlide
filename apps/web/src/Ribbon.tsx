@@ -3,7 +3,7 @@ import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowDownToLine, ArrowLeftToLine,
   ArrowRightToLine, ArrowUp, ArrowUpToLine, ArrowLeftRight, ArrowUpDown, Bold, BringToFront, Check,
   ChevronDown, Circle, ClipboardPaste, Copy, Download, FilePlus2, FileText,
-  FolderOpen, Grid2X2, ImagePlus, Italic, Layers, Magnet, Maximize2, Minus, MousePointer2,
+  FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, ImagePlus, Italic, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, type LucideIcon,
@@ -14,7 +14,7 @@ import './Ribbon.css';
 
 export type RibbonAction =
   | 'newDeck' | 'openDecks' | 'renameDeck' | 'save' | 'export' | 'undo' | 'redo'
-  | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll'
+  | 'cut' | 'copy' | 'paste' | 'duplicateObject' | 'deleteObject' | 'selectAll' | 'group' | 'ungroup'
   | 'addSlide' | 'duplicateSlide' | 'deleteSlide' | 'addText' | 'addImage' | 'addRect' | 'addEllipse'
   | 'front' | 'back' | 'forward' | 'backward'
   | 'alignLeft' | 'alignCenter' | 'alignRight' | 'alignTop' | 'alignMiddle' | 'alignBottom'
@@ -33,6 +33,7 @@ export const pagePalettes: PagePalette[] = [
 ];
 type Props = {
   deck: Deck; slide: Slide; element?: Element; selectedCount: number; readOnly: boolean; editingText: boolean;
+  selectedLabel?: string; canUngroup: boolean;
   alignmentTarget: 'slide' | 'selection'; onAlignmentTarget: (value: 'slide' | 'selection') => void;
   canPaste: boolean; processing: boolean;
   onAction: (action: RibbonAction) => void;
@@ -153,7 +154,7 @@ export function Ribbon(p: Props) {
       }}>
         {tabs.map(([id, label]) => <button key={id} id={`ribbon-tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="ribbon-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? 'selected' : ''} onClick={() => { setTab(id); setMenu(null); if (id === 'agent') p.onAction('openAgent'); }}>{id === 'agent' && <Sparkles size={13} />}{label}{id === 'agent' && p.pendingCount > 0 && <span className="ribbon-tab-count">{p.pendingCount}</span>}</button>)}
       </div>
-      <div className="ribbon-context-label">{p.inPreview ? '正在审阅 Agent 草稿' : p.selectedCount > 1 ? `已选择 ${p.selectedCount} 个对象` : p.element ? `已选择 · ${p.element.name}` : '选择对象以使用格式工具'}</div>
+      <div className="ribbon-context-label">{p.inPreview ? '正在审阅 Agent 草稿' : p.selectedLabel ? `已选择 · ${p.selectedLabel}` : p.selectedCount > 1 ? `已选择 ${p.selectedCount} 个对象` : p.element ? `已选择 · ${p.element.name}` : '选择对象以使用格式工具'}</div>
     </nav>
     <div className="ribbon-panel" id="ribbon-panel" role="tabpanel" aria-labelledby={`ribbon-tab-${tab}`}>
       {tab === 'home' && <>
@@ -177,6 +178,7 @@ export function Ribbon(p: Props) {
       </>}
       {tab === 'arrange' && <>
         <Group title="选择"><Button icon={MousePointer2} large disabled={p.editingText} onClick={action('selectAll')}>全选对象</Button></Group>
+        <Group title="组合"><div className="ribbon-stack"><Button icon={GroupIcon} disabled={p.readOnly || p.selectedCount < 2} onClick={action('group')}>组合对象</Button><Button icon={Ungroup} disabled={p.readOnly || !p.canUngroup} onClick={action('ungroup')}>取消组合</Button></div></Group>
         <Group title="对象层级"><div className="ribbon-stack"><Button icon={BringToFront} disabled={objectDisabled} onClick={action('front')}>置于顶层</Button><Button icon={SendToBack} disabled={objectDisabled} onClick={action('back')}>置于底层</Button></div><div className="ribbon-stack"><Button icon={ArrowUp} disabled={objectDisabled} onClick={action('forward')}>上移一层</Button><Button icon={ArrowDown} disabled={objectDisabled} onClick={action('backward')}>下移一层</Button></div></Group>
         <Group title="对齐与分布"><div className="ribbon-stack"><select className="ribbon-alignment-target" aria-label="对齐参照" value={p.alignmentTarget} disabled={p.readOnly || p.selectedCount < 2} onChange={event => p.onAlignmentTarget(event.target.value as 'slide' | 'selection')}><option value="selection">对齐到所选对象</option><option value="slide">对齐到幻灯片</option></select><div className="ribbon-font-row"><Button icon={ArrowLeftRight} disabled={p.readOnly || p.selectedCount < 3} onClick={action('distributeHorizontal')}>水平等距</Button><Button icon={ArrowUpDown} disabled={p.readOnly || p.selectedCount < 3} onClick={action('distributeVertical')}>垂直等距</Button></div></div><div className="ribbon-alignment-grid">{([
           ['alignLeft', '页面左对齐', ArrowLeftToLine], ['alignCenter', '页面水平居中', AlignCenter], ['alignRight', '页面右对齐', ArrowRightToLine],

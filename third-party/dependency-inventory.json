@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-28T07:34:15.530Z",
+  "generatedAt": "2026-10-28T13:25:09.255Z",
   "scope": "Installed package-lock metadata and direct dependency license files; not a complete legal audit.",
   "direct": [
     {
@@ -70,6 +70,16 @@
       "repository": "https://codeberg.org/image-size/image-size.git",
       "licenseFiles": [
         "third-party/image-size/LICENSE"
+      ]
+    },
+    {
+      "name": "jszip",
+      "version": "3.10.2",
+      "scope": "runtime",
+      "license": "(MIT OR GPL-3.0-or-later)",
+      "repository": "https://github.com/Stuk/jszip.git",
+      "licenseFiles": [
+        "third-party/jszip/LICENSE.markdown"
       ]
     },
     {

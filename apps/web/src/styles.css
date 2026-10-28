@@ -249,3 +249,6 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 .canvas-menu > button:hover:not(:disabled), .canvas-menu > button:focus-visible { background: #f9e7dc; color: #a54528; outline: none; }
 .canvas-menu kbd { color: #999; font-size: 10px; font-family: inherit; }
 .canvas-menu-divider { height: 1px; margin: 4px 3px; background: #e5e5e5; }
+.group-members { margin-left: 14px; border-left: 1px solid #ddd; padding-left: 3px; }
+.group-row small { font-size: 10px; color: #999; margin-left: auto; }
+.group-row > span { font-weight: 600; }
