@@ -1,0 +1,297 @@
+import { z } from 'zod';
+
+export const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+export const geometrySchema = z.object({
+  x: z.number().finite().min(-2560).max(3840),
+  y: z.number().finite().min(-1440).max(2160),
+  width: z.number().finite().min(4).max(2560),
+  height: z.number().finite().min(4).max(1440),
+  rotation: z.number().finite().min(-360).max(360),
+});
+export const styleSchema = z.object({
+  fill: color,
+  stroke: color,
+  strokeWidth: z.number().min(0).max(20),
+  color,
+  fontFamily: z.string().min(1).max(100),
+  fontSizePt: z.number().min(6).max(144),
+  bold: z.boolean(),
+  align: z.enum(['left', 'center', 'right']),
+  opacity: z.number().min(0).max(1),
+});
+export const elementInputSchema = z.object({
+  id: idSchema,
+  type: z.enum(['text', 'rect', 'ellipse', 'image']),
+  name: z.string().min(1).max(100),
+  text: z.string().max(10000),
+  assetId: idSchema.optional(),
+  geometry: geometrySchema,
+  style: styleSchema,
+}).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源');
+export type ElementInput = z.infer<typeof elementInputSchema>;
+export type Geometry = z.infer<typeof geometrySchema>;
+export type Style = z.infer<typeof styleSchema>;
+export type Element = ElementInput & {
+  version: number;
+  fieldVersions: { text: number; geometry: number; style: number };
+};
+export type Slide = {
+  id: string;
+  name: string;
+  background: string;
+  elements: Element[];
+  version: number;
+  fieldVersions: { name: number; background: number; elements: number };
+};
+export type Deck = {
+  id: string;
+  schemaVersion: 1;
+  title: string;
+  revision: number;
+  pageSize: { width: 1280; height: 720 };
+  slides: Slide[];
+  fieldVersions: { title: number; slides: number };
+  deletedIds: Record<string, number>;
+};
+export const dependencySchema = z.object({
+  targetId: idSchema,
+  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'text', 'geometry', 'style']),
+  version: z.number().int().positive(),
+});
+export type Dependency = z.infer<typeof dependencySchema>;
+const geometryPatch = geometrySchema.partial().refine(p => Object.keys(p).length > 0, '缺少位置修改');
+const stylePatch = styleSchema.partial().refine(p => Object.keys(p).length > 0, '缺少样式修改');
+export const operationSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
+  z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
+  z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
+  z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), background: color.optional(), elements: z.array(elementInputSchema).max(100).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
+  z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
+  z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
+  z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color }),
+  z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
+]);
+export type Operation = z.infer<typeof operationSchema>;
+export const batchSchema = z.object({
+  idempotencyKey: idSchema,
+  readSet: z.array(dependencySchema).max(1000),
+  ops: z.array(operationSchema).min(1).max(200),
+});
+export type Batch = z.infer<typeof batchSchema>;
+export type OperationDetail = {
+  type: Operation['type'];
+  slideId?: string;
+  objectId?: string;
+  label: string;
+  before?: string;
+  after?: string;
+};
+export class DocumentError extends Error {
+  constructor(public status: number, public code: string, message: string, public details?: unknown) {
+    super(message);
+  }
+}
+export const defaultStyle: Style = {
+  fill: '#E7EEFF', stroke: '#4F6FE8', strokeWidth: 0,
+  color: '#17213B', fontFamily: 'Noto Sans CJK SC', fontSizePt: 24,
+  bold: false, align: 'left', opacity: 1,
+};
+export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'id' | 'type'>): ElementInput {
+  return {
+    id: input.id, type: input.type,
+    name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
+    text: input.text ?? '', assetId: input.assetId,
+    geometry: input.geometry ?? { x: 120, y: 120, width: 400, height: 100, rotation: 0 },
+    style: input.style ?? { ...defaultStyle },
+  };
+}
+export function newDeck(id: string, title: string, slideId: string): Deck {
+  return {
+    id, title, schemaVersion: 1, revision: 1,
+    pageSize: { width: 1280, height: 720 },
+    fieldVersions: { title: 1, slides: 1 }, deletedIds: {},
+    slides: [{ id: slideId, name: '第 1 页', background: '#FFFFFF', elements: [], version: 1,
+      fieldVersions: { name: 1, background: 1, elements: 1 } }],
+  };
+}
+function slideOf(deck: Deck, id: string): Slide {
+  const slide = deck.slides.find(s => s.id === id);
+  if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '目标页面已不存在', { targetId: id });
+  return slide;
+}
+function elementOf(deck: Deck, slideId: string, id: string): Element {
+  const element = slideOf(deck, slideId).elements.find(e => e.id === id);
+  if (!element) throw new DocumentError(410, 'TARGET_DELETED', '目标对象已不存在', { targetId: id });
+  return element;
+}
+export function fieldVersion(deck: Deck, targetId: string, field: Dependency['field']): number {
+  if (targetId === deck.id) {
+    if (field === 'all') return deck.revision;
+    if (field === 'title' || field === 'slides') return deck.fieldVersions[field];
+  }
+  for (const slide of deck.slides) {
+    if (slide.id === targetId) {
+      if (field === 'all') return slide.version;
+      if (field === 'name' || field === 'background' || field === 'elements') return slide.fieldVersions[field];
+    }
+    const element = slide.elements.find(e => e.id === targetId);
+    if (element) {
+      if (field === 'all') return element.version;
+      if (field === 'text' || field === 'geometry' || field === 'style') return element.fieldVersions[field];
+    }
+  }
+  throw new DocumentError(410, 'TARGET_DELETED', '依赖字段或对象已不存在', { targetId, field });
+}
+export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
+  const dependencies = new Map<string, Dependency>();
+  const created = new Set<string>();
+  const add = (targetId: string, field: Dependency['field']) => {
+    if (created.has(targetId)) return;
+    dependencies.set(`${targetId}:${field}`, { targetId, field, version: fieldVersion(deck, targetId, field) });
+  };
+  for (const op of ops) {
+    switch (op.type) {
+      case 'setText': add(op.objectId, 'text'); break;
+      case 'setGeometry': add(op.objectId, 'geometry'); break;
+      case 'setStyle': add(op.objectId, 'style'); break;
+      case 'deleteElement': add(op.objectId, 'all'); break;
+      case 'addElement': add(op.slideId, 'elements'); created.add(op.element.id); break;
+      case 'addSlide': add(deck.id, 'slides'); created.add(op.slideId); op.elements?.forEach(e => created.add(e.id)); break;
+      case 'deleteSlide': add(deck.id, 'slides'); add(op.slideId, 'all'); break;
+      case 'reorderSlides': add(deck.id, 'slides'); break;
+      case 'renameSlide': add(op.slideId, 'name'); break;
+      case 'setBackground': add(op.slideId, 'background'); break;
+      case 'renameDeck': add(deck.id, 'title'); break;
+    }
+  }
+  return [...dependencies.values()];
+}
+function checkDependencies(deck: Deck, readSet: Dependency[], ops: Operation[]) {
+  for (const dependency of readSet) {
+    const actual = fieldVersion(deck, dependency.targetId, dependency.field);
+    if (actual !== dependency.version) {
+      throw new DocumentError(409, 'VERSION_CONFLICT', '内容已被修改，请刷新或重新生成提案', { ...dependency, actualVersion: actual });
+    }
+  }
+  for (const required of dependenciesFor(deck, ops)) {
+    if (!readSet.some(d => d.targetId === required.targetId && (d.field === required.field || d.field === 'all'))) {
+      throw new DocumentError(422, 'MISSING_DEPENDENCY', '写入缺少基准字段版本', required);
+    }
+  }
+}
+function inputOf(element: Element): ElementInput {
+  const { version: _version, fieldVersions: _fields, ...input } = element;
+  return input;
+}
+function assertAvailableId(deck: Deck, id: string, restore: boolean): number {
+  if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id))) {
+    throw new DocumentError(409, 'ID_EXISTS', '对象 ID 已存在', { id });
+  }
+  const deletedVersion = deck.deletedIds[id];
+  if (deletedVersion && !restore) throw new DocumentError(410, 'ID_RETIRED', '已删除的对象 ID 不可重复使用', { id });
+  if (deletedVersion) delete deck.deletedIds[id];
+  return deletedVersion ? deletedVersion + 1 : 1;
+}
+export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean } = {}) {
+  const batch = batchSchema.parse(input);
+  checkDependencies(source, batch.readSet, batch.ops);
+  const deck = structuredClone(source);
+  const inverse: Operation[] = [];
+  const details: OperationDetail[] = [];
+  for (const op of batch.ops) {
+    if (op.type === 'renameDeck') {
+      inverse.unshift({ type: 'renameDeck', title: deck.title });
+      details.push({ type: op.type, label: '重命名文稿', before: deck.title, after: op.title });
+      deck.title = op.title; deck.fieldVersions.title++;
+    } else if (op.type === 'addSlide') {
+      if (deck.slides.length >= 100) throw new DocumentError(422, 'SLIDE_LIMIT', '原型最多支持 100 页');
+      const version = assertAvailableId(deck, op.slideId, Boolean(options.restore));
+      const slide: Slide = { id: op.slideId, name: op.name, background: op.background ?? '#FFFFFF',
+        elements: [], version, fieldVersions: { name: version, background: version, elements: version } };
+      deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
+      for (const elementInput of op.elements ?? []) {
+        const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
+        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v } });
+      }
+      deck.fieldVersions.slides++;
+      inverse.unshift({ type: 'deleteSlide', slideId: slide.id });
+      details.push({ type: op.type, slideId: slide.id, label: '新增页面', after: slide.name });
+    } else if (op.type === 'deleteSlide') {
+      const slide = slideOf(deck, op.slideId);
+      if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
+      const index = deck.slides.indexOf(slide);
+      inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, background: slide.background, elements: slide.elements.map(inputOf), index });
+      deck.deletedIds[slide.id] = slide.version + 1;
+      slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; });
+      deck.slides.splice(index, 1); deck.fieldVersions.slides++;
+      details.push({ type: op.type, slideId: slide.id, label: '删除页面', before: slide.name });
+    } else if (op.type === 'reorderSlides') {
+      if (op.slideIds.length !== deck.slides.length || new Set(op.slideIds).size !== deck.slides.length || op.slideIds.some(id => !deck.slides.some(s => s.id === id))) {
+        throw new DocumentError(422, 'INVALID_SLIDE_ORDER', '页面顺序必须包含全部页面且不能重复');
+      }
+      inverse.unshift({ type: 'reorderSlides', slideIds: deck.slides.map(s => s.id) });
+      deck.slides = op.slideIds.map(id => slideOf(deck, id)); deck.fieldVersions.slides++;
+      details.push({ type: op.type, label: '调整页面顺序' });
+    } else {
+      const slide = slideOf(deck, op.slideId);
+      if (op.type === 'renameSlide') {
+        inverse.unshift({ type: op.type, slideId: slide.id, name: slide.name });
+        details.push({ type: op.type, slideId: slide.id, label: '重命名页面', before: slide.name, after: op.name });
+        slide.name = op.name; slide.fieldVersions.name++;
+      } else if (op.type === 'setBackground') {
+        inverse.unshift({ type: op.type, slideId: slide.id, background: slide.background });
+        details.push({ type: op.type, slideId: slide.id, label: '修改页面背景', before: slide.background, after: op.background });
+        slide.background = op.background; slide.fieldVersions.background++;
+      } else if (op.type === 'addElement') {
+        if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
+        const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
+        slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
+          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v } });
+        slide.fieldVersions.elements++;
+        inverse.unshift({ type: 'deleteElement', slideId: slide.id, objectId: op.element.id });
+        details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
+      } else {
+        const element = elementOf(deck, slide.id, op.objectId);
+        if (op.type === 'deleteElement') {
+          inverse.unshift({ type: 'addElement', slideId: slide.id, element: inputOf(element), index: slide.elements.indexOf(element) });
+          deck.deletedIds[element.id] = element.version + 1;
+          slide.elements = slide.elements.filter(e => e.id !== element.id); slide.fieldVersions.elements++;
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `删除${element.name}`, before: element.text || element.name });
+        } else if (op.type === 'setText') {
+          if (element.type !== 'text') throw new DocumentError(422, 'NOT_TEXT', '该对象不是文本框');
+          inverse.unshift({ ...op, text: element.text });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}`, before: element.text, after: op.text });
+          element.text = op.text; element.fieldVersions.text++; element.version++;
+        } else if (op.type === 'setGeometry') {
+          inverse.unshift({ ...op, geometry: { ...element.geometry } });
+          const previous = `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}`;
+          element.geometry = geometrySchema.parse({ ...element.geometry, ...op.geometry });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `移动或调整${element.name}`, before: previous,
+            after: `${Math.round(element.geometry.x)}, ${Math.round(element.geometry.y)} · ${Math.round(element.geometry.width)} × ${Math.round(element.geometry.height)}` });
+          element.fieldVersions.geometry++; element.version++;
+        } else if (op.type === 'setStyle') {
+          inverse.unshift({ ...op, style: { ...element.style } });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).join('、') });
+          element.style = styleSchema.parse({ ...element.style, ...op.style }); element.fieldVersions.style++; element.version++;
+        }
+      }
+      slide.version++;
+    }
+  }
+  deck.revision = source.revision + 1;
+  return { deck, inverse, undoReadSet: dependenciesFor(deck, inverse), details };
+}
+export function layoutWarnings(deck: Deck) {
+  return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
+    const g = element.geometry;
+    const warnings: { slideId: string; objectId: string; message: string }[] = [];
+    if (g.x < 0 || g.y < 0 || g.x + g.width > 1280 || g.y + g.height > 720) {
+      warnings.push({ slideId: slide.id, objectId: element.id, message: '对象超出页面边界' });
+    }
+    return warnings;
+  }));
+}

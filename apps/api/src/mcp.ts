@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
+import { applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, DocumentError } from '@mappt/document';
+import { appendEvent, pool, getDeck, listDecks, createDeck, createProposal, getProposal, type Actor } from './store.ts';
+import { renderSlidePng } from './preview.ts';
+
+const actor: Actor = { id: 'codex', name: 'Codex', role: 'agent' };
+const text = (value: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(value) }] });
+export function createMcpServer() {
+  const server = new McpServer({ name: 'mappt', version: '0.1.0' }, {
+    instructions: 'Mappt 是 PPT 编辑平台。先读取 presentation_inspect/object_get 中真实的对象 ID 和字段版本，再提交 proposal_create。修改只进入待审阅草稿，用户在网页中批准。每次写入都必须提供实际读取的 readSet 和唯一 idempotencyKey。用户可实时看到工具执行、草稿变化和应用状态。遇到 VERSION_CONFLICT 重新读取，不能覆盖用户新修改。先用 presentation_list 找文稿；页面序号只供展示，写入使用稳定 ID。',
+  });
+  function register(name: string, description: string, inputSchema: z.ZodRawShape,
+    execute: (input: any) => Promise<any>, readOnly = true) {
+    server.registerTool(name, { description, inputSchema,
+      annotations: { readOnlyHint: readOnly, destructiveHint: false, idempotentHint: readOnly, openWorldHint: false } }, async args => {
+      const callId = randomUUID();
+      const deckId = String((args as Record<string, unknown>).deckId ?? 'workspace');
+      const target = { tool: name, callId, slideId: (args as Record<string, unknown>).slideId,
+        objectId: (args as Record<string, unknown>).objectId };
+      await appendEvent(pool, deckId, 'agent.tool.started', actor, target);
+      try {
+        const result = await execute(args);
+        await appendEvent(pool, deckId, 'agent.tool.completed', actor, target);
+        return result;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '工具执行失败';
+        await appendEvent(pool, deckId, 'agent.tool.failed', actor, { ...target, message });
+        return { isError: true, ...text({ code: error instanceof DocumentError ? error.code : 'INVALID_REQUEST', message,
+          details: error instanceof DocumentError ? error.details : undefined }) };
+      }
+    });
+  }
+  register('presentation_list', '列出本地工作区中的演示文稿及版本。', {}, async () => text({ presentations: await listDecks() }));
+  register('presentation_create', '新建空白演示文稿。已有文稿的内容修改必须使用提案。', {
+    title: z.string().min(1).max(150),
+  }, async ({ title }) => text(await createDeck(title, actor)), false);
+  register('presentation_inspect', '读取精简页面/对象快照。返回稳定 ID 和字段版本；可按页、关键词筛选。写入按返回的版本构造 readSet。', {
+    deckId: idSchema, slideId: idSchema.optional(), search: z.string().max(200).optional(),
+    offset: z.number().int().min(0).default(0), limit: z.number().int().min(1).max(100).default(40),
+  }, async ({ deckId, slideId, search, offset, limit }) => {
+    const deck = await getDeck(deckId);
+    const selected = deck.slides.filter(s => !slideId || s.id === slideId);
+    const all = selected.flatMap(slide => slide.elements.filter(e => !search || `${e.name} ${e.text}`.toLowerCase().includes(search.toLowerCase())).map(e => ({
+      slideId: slide.id, objectId: e.id, name: e.name, type: e.type, textPreview: e.text.slice(0, 240), geometry: e.geometry, fieldVersions: e.fieldVersions, version: e.version,
+    })));
+    return text({ deckId, title: deck.title, revision: deck.revision, pageSize: deck.pageSize, fieldVersions: deck.fieldVersions,
+      slides: selected.map(s => ({ id: s.id, name: s.name, background: s.background, version: s.version, fieldVersions: s.fieldVersions, objectCount: s.elements.length })),
+      objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
+  });
+  register('object_get', '读取指定 PPT 对象的文字、几何、样式与版本。返回的 textDependency 可直接用在 setText 提案。', {
+    deckId: idSchema, slideId: idSchema, objectId: idSchema,
+  }, async ({ deckId, slideId, objectId }) => {
+    const deck = await getDeck(deckId);
+    const slide = deck.slides.find(s => s.id === slideId);
+    const element = slide?.elements.find(e => e.id === objectId);
+    if (!element) throw new DocumentError(410, 'TARGET_DELETED', '目标页面或对象不存在');
+    return text({ deckId, slideId, revision: deck.revision, object: element,
+      textDependency: { targetId: objectId, field: 'text', version: element.fieldVersions.text } });
+  });
+  register('slide_preview', '生成指定页面的 PNG 预览；proposalId 可查看待审阅草稿。预览用于检查布局，不能代替 Office 导出兼容验证。', {
+    deckId: idSchema, slideId: idSchema, proposalId: idSchema.optional(),
+  }, async ({ deckId, slideId, proposalId }) => {
+    const proposal = proposalId ? await getProposal(proposalId) : null;
+    if (proposal && proposal.deckId !== deckId) throw new DocumentError(403, 'WRONG_DECK', '提案不属于该文稿');
+    const deck = proposal?.draft ?? await getDeck(deckId);
+    const slide = deck.slides.find(s => s.id === slideId);
+    if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '页面不存在');
+    const png = await renderSlidePng(deck, slide);
+    return { content: [{ type: 'image' as const, data: png.toString('base64'), mimeType: 'image/png' },
+      { type: 'text' as const, text: JSON.stringify({ deckId, slideId, revision: deck.revision, proposalId, width: 960, height: 540 }) }] };
+  });
+  register('proposal_create', '提交一组 PPT 修改作为待审阅提案。前端会立即展示具体操作与草稿；不会改正式稿，也不会自动批准。每个被修改字段必须有 readSet 依赖。', {
+    deckId: idSchema, title: z.string().min(1).max(200), idempotencyKey: idSchema,
+    readSet: z.array(dependencySchema).max(1000), ops: z.array(operationSchema).min(1).max(200),
+  }, async ({ deckId, title, idempotencyKey, readSet, ops }) => {
+    const proposal = await createProposal(deckId, title, { idempotencyKey, readSet, ops }, actor);
+    return text({ proposalId: proposal.id, status: proposal.status, details: proposal.details, warnings: proposal.warnings,
+      message: '草稿已推送到网页，等待用户审阅。正式文稿保持原状态。' });
+  }, false);
+  register('proposal_status', '查询提案是否待审阅、已应用、被拒绝或冲突。不要自行假定用户已批准。', { proposalId: idSchema }, async ({ proposalId }) => {
+    const p = await getProposal(proposalId);
+    return text({ proposalId: p.id, deckId: p.deckId, status: p.status, details: p.details, error: p.error, operationId: p.operationId });
+  });
+  register('proposal_validate', '对尚未执行的操作检查当前版本依赖、结构与越界情况，不写入文稿。', {
+    deckId: idSchema, readSet: z.array(dependencySchema).max(1000), ops: z.array(operationSchema).min(1).max(200),
+  }, async ({ deckId, readSet, ops }) => {
+    const result = applyBatch(await getDeck(deckId), { idempotencyKey: 'validate', readSet, ops });
+    return text({ valid: true, details: result.details, warnings: layoutWarnings(result.deck) });
+  });
+  return server;
+}

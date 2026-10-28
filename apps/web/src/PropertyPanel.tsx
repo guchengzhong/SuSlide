@@ -1,0 +1,73 @@
+import { AlignCenter, AlignLeft, AlignRight, Bold, Image, Layers, MousePointer2, Square, Type } from 'lucide-react';
+import type { Deck, Element, Operation, Slide } from '@mappt/document';
+import { CommitField, IconButton } from './ui.tsx';
+
+type Props = { deck: Deck; slide: Slide; element?: Element; readOnly: boolean;
+  submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string) => void; onEditText: (element: Element) => void };
+export function PropertyPanel({ deck, slide, element, readOnly, submit, onSelect, onEditText }: Props) {
+  const geometry = (field: string, value: string, base: Deck) => {
+    if (element) submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { [field]: Number(value) } }], base);
+  };
+  const style = (patch: Partial<Element['style']>, base = deck) => {
+    if (element) submit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style: patch }], base);
+  };
+  return <div className="property-panel">
+    {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
+    <section className="panel-section">
+      <div className="section-title"><span>{element ? element.name : '页面设置'}</span><span className="tiny-label">{element ? ({ text: '文本', rect: '矩形', ellipse: '椭圆', image: '图片' })[element.type] : '16:9'}</span></div>
+      {!element && <>
+        <label className="field-label">页面名称</label>
+        <CommitField label="页面名称" value={slide.name} deck={deck} disabled={readOnly}
+          onCommit={(name, base) => submit([{ type: 'renameSlide', slideId: slide.id, name }], base)} />
+        <label className="field-label">背景颜色</label>
+        <div className="color-field"><input aria-label="页面背景颜色" type="color" value={slide.background} disabled={readOnly}
+          onChange={event => submit([{ type: 'setBackground', slideId: slide.id, background: event.target.value }])} /><span>{slide.background.toUpperCase()}</span></div>
+        <div className="selection-help"><MousePointer2 size={24} /><p>选择对象以调整属性</p><span>双击画布中的文字即可编辑</span></div>
+      </>}
+      {element && <>
+        <div className="property-grid">
+          {(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field} className="number-field"><span>{['X', 'Y', '宽', '高'][i]}</span>
+            <CommitField label={`对象${field}`} type="number" value={Math.round(element.geometry[field])} deck={deck} disabled={readOnly}
+              onCommit={(value, base) => geometry(field, value, base)} />
+          </label>)}
+        </div>
+        <label className="field-label">旋转角度</label>
+        <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={readOnly} onCommit={(value, base) => geometry('rotation', value, base)} />
+      </>}
+    </section>
+    {element?.type === 'text' && <section className="panel-section">
+      <div className="section-title">文字</div>
+      <div className="font-row"><select aria-label="字体" disabled={readOnly} value={element.style.fontFamily} onChange={event => style({ fontFamily: event.target.value })}>
+        <option value="Noto Sans CJK SC">Noto 简体中文</option><option value="Arial">Arial</option>
+      </select><label className="font-size"><CommitField label="字号" type="number" value={element.style.fontSizePt} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ fontSizePt: Number(value) }, base)} /><span>pt</span></label></div>
+      <div className="text-style-row"><IconButton label="粗体" active={element.style.bold} disabled={readOnly} onClick={() => style({ bold: !element.style.bold })}><Bold size={16} /></IconButton>
+        <div className="button-divider" />
+        {(['left', 'center', 'right'] as const).map((align, index) => {
+          const Icon = [AlignLeft, AlignCenter, AlignRight][index];
+          return <IconButton key={align} label={['左对齐', '居中对齐', '右对齐'][index]} active={element.style.align === align} disabled={readOnly} onClick={() => style({ align })}><Icon size={16} /></IconButton>;
+        })}
+        <input aria-label="文字颜色" className="compact-color" type="color" value={element.style.color} disabled={readOnly} onChange={event => style({ color: event.target.value })} />
+      </div>
+      <label className="field-label">内容</label>
+      <CommitField label="文字内容" multiline value={element.text} deck={deck} disabled={readOnly}
+        onCommit={(text, base) => submit([{ type: 'setText', slideId: slide.id, objectId: element.id, text }], base)} />
+      <button className="text-action" disabled={readOnly} onClick={() => onEditText(element)}>在画布中编辑</button>
+    </section>}
+    {element && element.type !== 'text' && <section className="panel-section">
+      <div className="section-title">外观</div>
+      {element.type !== 'image' && <>
+        <label className="field-label">填充颜色</label><div className="color-field"><input aria-label="填充颜色" type="color" value={element.style.fill} disabled={readOnly} onChange={event => style({ fill: event.target.value })} /><span>{element.style.fill.toUpperCase()}</span></div>
+        <label className="field-label">描边</label><div className="stroke-row"><input aria-label="描边颜色" type="color" value={element.style.stroke} disabled={readOnly} onChange={event => style({ stroke: event.target.value })} /><CommitField label="描边宽度" type="number" value={element.style.strokeWidth} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ strokeWidth: Number(value) }, base)} /></div>
+      </>}
+      <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={readOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />
+    </section>}
+    <section className="panel-section layer-section">
+      <div className="section-title"><span><Layers size={14} /> 页面对象</span><span className="tiny-label">{slide.elements.length}</span></div>
+      {slide.elements.length === 0 && <p className="muted">从工具栏插入第一个对象。</p>}
+      {[...slide.elements].reverse().map(item => {
+        const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
+        return <button className={`layer-row ${element?.id === item.id ? 'selected' : ''}`} key={item.id} onClick={() => onSelect(item.id)}><Icon size={14} /><span>{item.name}</span></button>;
+      })}
+    </section>
+  </div>;
+}

@@ -1,0 +1,58 @@
+import { Check, CheckCircle2, ChevronRight, Copy, Eye, GitCompareArrows, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
+import type { Deck, OperationDetail } from '@mappt/document';
+import type { EventRecord, Proposal } from '../../api/src/store.ts';
+import { IconButton, timeLabel } from './ui.tsx';
+
+const toolLabels: Record<string, string> = {
+  presentation_list: '查看文稿列表', presentation_create: '创建文稿', presentation_inspect: '读取页面结构',
+  object_get: '读取对象', slide_preview: '查看页面预览', proposal_create: '提交修改提案', proposal_status: '查看审阅状态', proposal_validate: '检查修改',
+};
+const statusLabels = { pending: '待审阅', applied: '已应用', rejected: '已拒绝', conflict: '内容冲突' };
+type Props = { deck: Deck; proposals: Proposal[]; events: EventRecord[]; follow: boolean; previewId: string | null;
+  processing: string | null; onFollow: (value: boolean) => void; onPreview: (proposal: Proposal, target?: OperationDetail) => void;
+  onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
+export function AgentPanel({ deck, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
+  const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
+  const pendingCount = proposals.filter(p => p.status === 'pending').length;
+  async function copyPrompt() {
+    const prompt = `请通过 Mappt MCP 操作文稿《${deck.title}》（deckId: ${deck.id}）。先读取页面结构和目标对象版本，把第一页标题改为“和 Agent 一起，让想法成为演示”。只改标题，保留其他对象。通过 proposal_create 提交提案并查看预览，等待我在网页批准。`;
+    try { await navigator.clipboard.writeText(prompt); notify('已复制 Codex 指令，粘贴到连接 Mappt 的 Codex 会话即可'); }
+    catch { notify('剪贴板不可用，请在 Codex 中要求读取当前文稿并提交局部修改提案'); }
+  }
+  return <div className="agent-panel">
+    <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Codex 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
+      <p className="agent-explanation">让 Agent 改写、排版或创建页面。具体修改会实时出现在这里，由你决定是否应用。</p>
+      <button className="copy-prompt" onClick={copyPrompt}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
+    </section>
+    <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
+    <div className="panel-section proposal-section"><div className="section-title"><span>修改提案</span><span className="count-badge">{pendingCount}</span></div>
+      {!proposals.length && <div className="empty-agent"><GitCompareArrows size={29} /><strong>你的创作，你来决定</strong><p>Agent 提交修改后，可以逐项查看变化，再应用到正式文稿。</p></div>}
+      {proposals.map(proposal => <article key={proposal.id} data-testid="proposal-card" className={`proposal-card ${previewId === proposal.id ? 'previewing' : ''}`}>
+        <div className="proposal-top"><span className={`status-pill ${proposal.status}`}>{statusLabels[proposal.status]}</span><time>{timeLabel(proposal.createdAt)}</time></div>
+        <h3>{proposal.title}</h3><p className="proposal-author"><Sparkles size={12} /> {proposal.actor.name} · {proposal.details.length} 项修改</p>
+        <div className="change-list">{proposal.details.map((detail, index) => <div className="change-item" key={index}>
+          <button className="change-label" onClick={() => onPreview(proposal, detail)} title="定位这项修改"><ChevronRight size={12} />{detail.label}</button>
+          {detail.before !== undefined && <div className="diff-before">{detail.before || '空内容'}</div>}
+          {detail.after !== undefined && <div className="diff-after">{detail.after || '空内容'}</div>}
+        </div>)}</div>
+        {proposal.error && <p className="proposal-error">{proposal.error}，正式文稿已保留。</p>}
+        {proposal.warnings.length > 0 && <p className="proposal-warning">{proposal.warnings.length} 项版式提醒，请检查预览。</p>}
+        <button className="preview-proposal" onClick={() => onPreview(proposal)}><Eye size={13} /> 查看草稿预览</button>
+        {proposal.status === 'pending' && <div className="proposal-actions">
+          <button className="apply-button" disabled={processing === proposal.id} onClick={() => onDecide(proposal, 'apply')}><Check size={14} /> 应用修改</button>
+          <button className="reject-button" disabled={processing === proposal.id} onClick={() => onDecide(proposal, 'reject')}><X size={14} /> 拒绝</button>
+        </div>}
+      </article>)}
+    </div>
+    <section className="panel-section activity-section"><div className="section-title"><span>实时操作记录</span><span className="live-dot" /></div>
+      {!agentEvents.length && <p className="muted">Agent 的真实工具操作和修改结果会显示在这里。</p>}
+      {agentEvents.map(event => {
+        const tool = toolLabels[String(event.data.tool)] ?? String(event.data.tool ?? '');
+        const label = event.kind === 'proposal.ready' ? '草稿已更新，等待审阅' : event.kind === 'proposal.applied' ? '修改已应用到正式文稿'
+          : event.kind === 'proposal.rejected' ? '用户拒绝了修改' : event.kind === 'proposal.conflict' ? '目标内容已变化，已阻止覆盖'
+          : `${tool}${event.kind.endsWith('started') ? ' · 执行中' : event.kind.endsWith('failed') ? ' · 失败' : ' · 完成'}`;
+        return <div className="activity-item" key={event.id}><span className={`activity-dot ${event.kind.endsWith('failed') || event.kind.endsWith('conflict') ? 'error' : ''}`}><CheckCircle2 size={12} /></span><div><span>{label}</span><time>{timeLabel(event.at)}</time></div></div>;
+      })}
+    </section>
+  </div>;
+}

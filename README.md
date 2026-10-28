@@ -1,0 +1,157 @@
+# Mappt 本地原型
+
+通用 PPT 编辑器，首轮通过 Codex＋MCP 实现可视化改稿。源码在此目录独立实现。
+
+## 打开与启动
+
+本机访问：<http://localhost:5173>。
+运行环境为 Node.js 24 或更新版本、npm，以及可用的 Podman。
+
+```bash
+cd ~/code/mappt/code
+npm ci
+npm run start:local
+```
+
+`start:local` 生成私有本地配置，启动 PostgreSQL 容器，再在后台启动网页和 API。
+首次需要网络下载 npm 依赖及 `postgres:17-alpine` 镜像。本机已完成这些准备。
+
+```bash
+npm run stop:local          # 停网页与 API，数据库和文档保留
+npm run start:local         # 再次启动
+npm run dev                # 前台开发模式；先停止已有后台服务
+```
+
+- 网页：`127.0.0.1:5173`，Windows 浏览器可通过 localhost 访问。
+- API：`127.0.0.1:3001`；健康检查：`/health`。
+- MCP：`http://127.0.0.1:3001/mcp`，Streamable HTTP。
+- PostgreSQL：`127.0.0.1:5433`，容器 `mappt-postgres`，数据卷 `mappt-postgres-data`。
+- 服务日志：`.local/dev.log`，后台进程记录：`.local/dev.pid`。
+- `.env` 与 Codex 配置包含本地凭证，已忽略并以私有权限保存。
+
+## 使用 Codex
+
+服务启动后，在另一个终端运行：
+
+```bash
+cd ~/code/mappt/code
+./scripts/codex.sh
+```
+
+该命令选择只增加 Mappt 连接的 `mappt-local` CLI profile，并使用现有 Codex 账号。
+在网页切到“Agent”，点击“复制当前文稿的 Codex 指令”，粘贴到 Codex 中。
+也可以直接要求它通过 Mappt MCP 读取某份文稿并提交局部修改。
+
+网页会显示实际工具操作、修改前后内容及草稿。打开“跟随 Agent”可在画布查看目标
+页面及对象，点击具体修改可定位。默认由网页用户批准或拒绝，Agent 无批准工具。
+进行手工编辑时会停止自动跟随，正式稿与草稿明确区分。
+
+本机 `codex` 命令是定制启动器，实际使用 `.codex-research` 配置目录，并带独立
+模型转发。该启动器的模型调用在本次验收中超时；同版本标准 Codex CLI 已真实完成
+读取、校验、提交提案及正式稿复查。本机 `.env` 的 `MAPPT_CODEX_BIN` 已指向通过
+验收的标准 CLI，`scripts/codex.sh` 会使用它；没有替换全局 `codex` 命令。
+
+其他机器通常不需要 `MAPPT_CODEX_BIN`。使用自定义配置目录的启动器时，可在 `.env`
+设置 `MAPPT_CODEX_PROFILE_DIR`，再执行 `npm run setup`。此命令同时创建项目级
+`.codex/config.toml`；项目级配置需要 Codex 信任项目后才加载，命名 profile 可显式选用。
+官方配置参考：<https://developers.openai.com/codex/mcp>。
+
+MCP 工具：
+
+| 工具 | 用途 |
+| --- | --- |
+| `presentation_list` | 文稿列表 |
+| `presentation_create` | 新建空白文稿 |
+| `presentation_inspect` | 分页读取页面及对象摘要、ID、版本 |
+| `object_get` | 获取指定对象及字段版本 |
+| `slide_preview` | 获取正式页或草稿页的 PNG 预览 |
+| `proposal_validate` | 检查结构、依赖版本和越界情况 |
+| `proposal_create` | 提交待审阅修改并实时通知网页 |
+| `proposal_status` | 查询待审阅、已应用、拒绝或冲突状态 |
+
+MCP 连接提供工具调用入口；平台自动唤醒 Codex 和后台任务编排尚未实现。
+
+## 已实现
+
+- 文稿创建、命名与切换；页面新增、复制、删除及排序。
+- 中文多行文本、PNG/JPEG 图片、矩形和椭圆。
+- 对象选中、拖动、缩放、旋转、位置与尺寸设置、基础字体/颜色/透明度。
+- PostgreSQL 自动保存，刷新与服务重启后恢复。
+- WebSocket 同步，两会话可共同编辑；按字段校验版本。
+- 幂等提交、原子修改组、过期提案冲突保护。
+- 浏览器保留未确认修改，重连后重试；冲突候选保留供查看与复制。
+- 本会话撤销/重做；撤销会检查后续字段修改，不整稿覆盖他人内容。
+- Codex MCP 提案、实时草稿预览、逐项定位、批准/拒绝和操作记录。
+- 原生文本框、形状及图片的 PPTX 导出；图片透明度保留。
+- 站内演示、翻页和退出。
+
+## 当前边界
+
+- 这是 localhost 单工作区原型；网页用户与 Agent 使用两种本地凭证。正式登录、
+  邀请、多租户隔离、每个 Agent 的页面授权和完整账号系统尚未实现。
+- 首轮接入 Codex；平台内置模型、多 Agent 后台编排、任务预算和计费尚未实现。
+- 文本目前是单样式多行文本。富文本片段、表格、图表、分组、连接线和复杂模板待扩展。
+- 已有 PPTX 导入、DOCX/PDF 解析、PDF 导出、分享及完整版本管理尚未实现。
+- 撤销按钮的会话栈在刷新后重置；数据库中的操作记录仍保留。
+- 浏览器断线恢复保存已验证，不提供完整离线编辑应用；同一文本字段不逐字符合并。
+- 服务端 PNG 预览使用独立渲染适配器，文字换行与浏览器可能存在偏差。
+- 导出已检查原生 OOXML 对象、中文内容和图片透明度；尚未在指定 PowerPoint/WPS
+  中完成打开、修改、保存、重开测试，不承诺像素级一致。
+- 字体未嵌入 PPTX。默认导出字体为 Noto Sans SC，目标机器可安装附带的 OFL 字体。
+
+## 检查与验收
+
+```bash
+npm test                   # 文档操作行为测试
+npm run test:integration    # 已启动 API/数据库下的 HTTP、MCP、WebSocket 与原生导出检查
+npm run build              # TypeScript 检查与网页生产构建
+```
+
+浏览器验收使用已有 Conda `mappt` 环境：
+
+```bash
+conda activate mappt
+python scripts/check-browser.py
+```
+
+其他环境可安装 `requirements-dev.txt`，并运行 `python -m playwright install chromium`。
+
+需要 Playwright 和 Chromium。脚本优先使用本机已有的 Playwright 浏览器缓存。
+本轮浏览器验收覆盖中文编辑、真实拖动、图片像素与原生导出、透明度、页面管理、
+撤销重做、断网恢复、双会话冲突、实时提案、批准、下载和演示。
+
+`.local/browser-check.json`、`.local/codex-roundtrip.json` 记录验收结果；
+`.local/codex-live-preview.png`、`.local/codex-applied.png` 为真实 Codex 提案的界面截图。
+开发检查会创建独立测试文稿，不使用用户现有文稿。
+
+## 工程结构
+
+```text
+apps/web/                React + Konva 编辑器和审阅界面
+apps/api/                HTTP、WebSocket、MCP 与 PostgreSQL 服务
+packages/document/       数据模型、schema、版本依赖、操作与反向操作
+packages/pptx/           原生 PPTX 导出
+scripts/                 本地启动、Codex 连接与验收脚本
+tests/                   服务端集成测试
+```
+
+数据库事务锁协调同稿提交，JSONB 保存当前文稿；操作记录和待广播事件与文稿在同一
+事务内写入。网页与 MCP 使用不同入口和身份，最终复用文档规则与提案服务。
+
+## 字体和第三方依赖
+
+已提供 Noto Sans SC 常用简体中文子集的常规/粗体字体，许可证位于
+`apps/web/public/fonts/OFL.txt`，来源记录为 `SOURCE.json`。字体来自锁定的
+`@fontsource/noto-sans-sc` 包。浏览器通过 CSS 别名使用该字体，导出使用实际字体名。
+
+如需重新生成字体文件，需要 Python `fonttools` 和 `brotli`：
+
+```bash
+python scripts/prepare_fonts.py
+```
+
+依赖版本由 `package-lock.json` 固定。第三方许可摘要和随附许可副本见
+`THIRD_PARTY_NOTICES.md`、`third-party/`，它们不替代正式发布前的完整依赖审查。
+
+本工程不编译或打包工作区中的 ONLYOFFICE 参考仓库及用户提供的 Skill；它们不属于
+当前构建依赖。源码和本地凭证分开，发布时不应包含 `.env`、`.codex` 私有配置或 `.local`。

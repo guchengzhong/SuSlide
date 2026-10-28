@@ -1,0 +1,126 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import WebSocket from 'ws';
+import { dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
+import { pool } from '../apps/api/src/store.ts';
+
+const base = 'http://127.0.0.1:3001';
+const editor = process.env.MAPPT_EDITOR_TOKEN!;
+const agent = process.env.MAPPT_AGENT_TOKEN!;
+const created: string[] = [];
+const mcp = new Client({ name: 'mappt-integration-test', version: '0.1.0' });
+async function request(path: string, data?: unknown, expected = 200, token = editor) {
+  const response = await fetch(`${base}${path}`, { method: data === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${token}`, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    body: data === undefined ? undefined : JSON.stringify(data) });
+  const result = await response.json();
+  assert.equal(response.status, expected, JSON.stringify(result));
+  return result;
+}
+async function fixture(): Promise<Deck> {
+  const deck = await request('/api/decks', { title: '自动化验证文稿' }) as Deck;
+  created.push(deck.id);
+  const slideId = deck.slides[0].id;
+  const ops: Operation[] = [{ type: 'addElement', slideId,
+    element: makeElement({ id: `title_${deck.id}`, type: 'text', text: '保留的原始标题' }) }];
+  return (await request(`/api/decks/${deck.id}/operations`, batch(deck, ops))).deck;
+}
+function batch(deck: Deck, ops: Operation[], idempotencyKey = `test_${crypto.randomUUID()}`): Batch {
+  return { idempotencyKey, readSet: dependenciesFor(deck, ops), ops };
+}
+async function tool(name: string, args: Record<string, unknown>) {
+  const result = await mcp.callTool({ name, arguments: args });
+  assert.ok(!result.isError, JSON.stringify(result));
+  const content = result.content as { type: string; text?: string }[];
+  return JSON.parse(content.find(c => c.type === 'text')!.text!);
+}
+before(async () => {
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { Authorization: `Bearer ${agent}` } } }));
+});
+after(async () => {
+  await mcp.close();
+  for (const table of ['events', 'proposals', 'operations']) await pool.query(`DELETE FROM ${table} WHERE deck_id=ANY($1::text[])`, [created]);
+  await pool.query('DELETE FROM decks WHERE id=ANY($1::text[])', [created]);
+  await pool.end();
+});
+test('真实 MCP 客户端能发现读取、预览和提案工具，Agent 没有批准工具', async () => {
+  const names = (await mcp.listTools()).tools.map(t => t.name);
+  for (const name of ['presentation_inspect', 'object_get', 'slide_preview', 'proposal_create', 'proposal_status']) assert.ok(names.includes(name));
+  assert.ok(!names.includes('proposal_apply'));
+});
+test('Agent 凭证无法通过人工接口直接改稿，未认证请求被拒绝', async () => {
+  const deck = await fixture();
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'renameDeck', title: '越权' }]), 403, agent);
+  await request(`/api/decks/${deck.id}`, undefined, 401, 'invalid');
+});
+test('幂等重试只生效一次，相同键不同内容被拒绝', async () => {
+  const deck = await fixture();
+  const input = batch(deck, [{ type: 'setText', slideId: deck.slides[0].id, objectId: deck.slides[0].elements[0].id, text: '幂等后的标题' }]);
+  const first = await request(`/api/decks/${deck.id}/operations`, input);
+  const second = await request(`/api/decks/${deck.id}/operations`, input);
+  assert.equal(first.operation.id, second.operation.id);
+  assert.equal(first.deck.revision, second.deck.revision);
+  assert.equal(second.duplicate, true);
+  await request(`/api/decks/${deck.id}/operations`, { ...input, ops: [{ ...input.ops[0], text: '不同内容' }] }, 409);
+});
+test('MCP 提案通过真实 WebSocket 推送草稿事件，批准前不改正式稿，批准后写入', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const socket = new WebSocket('ws://127.0.0.1:3001/api/events/ws');
+  const eventPromise = new Promise<any>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('未收到实时草稿事件')), 10000);
+    socket.on('open', () => socket.send(JSON.stringify({ token: editor })));
+    socket.on('message', data => {
+      const event = JSON.parse(data.toString());
+      if (event.kind === 'proposal.ready' && event.deckId === deck.id) { clearTimeout(timer); resolve(event); }
+    });
+  });
+  try {
+    const object = await tool('object_get', { deckId: deck.id, slideId, objectId });
+    const result = await tool('proposal_create', { deckId: deck.id, title: '修改标题验证', idempotencyKey: `agent_${crypto.randomUUID()}`,
+      readSet: [object.textDependency], ops: [{ type: 'setText', slideId, objectId, text: '来自 MCP 的新标题' }] });
+    const event = await eventPromise;
+    assert.equal(event.data.details[0].before, '保留的原始标题');
+    assert.equal(event.data.details[0].after, '来自 MCP 的新标题');
+    assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements[0].text, '保留的原始标题');
+    const applied = await request(`/api/proposals/${result.proposalId}/apply`, { idempotencyKey: 'approve_test' });
+    assert.equal(applied.deck.slides[0].elements[0].text, '来自 MCP 的新标题');
+    assert.equal((await tool('proposal_status', { proposalId: result.proposalId })).status, 'applied');
+    const preview = await mcp.callTool({ name: 'slide_preview', arguments: { deckId: deck.id, slideId } });
+    assert.ok(!preview.isError, JSON.stringify(preview));
+    assert.equal((preview.content as any[])[0].mimeType, 'image/png');
+  } finally { socket.close(); }
+});
+test('提案预览后人工改同一标题，批准时发生冲突，保留人工内容', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const input = batch(deck, [{ type: 'setText', slideId, objectId, text: '过期的 AI 修改' }]);
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '过期提案', ...input });
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '人工最新内容' }]));
+  const result = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'stale_approval' }, 409);
+  assert.equal(result.proposal.status, 'conflict');
+  assert.equal(result.deck.slides[0].elements[0].text, '人工最新内容');
+});
+test('拒绝提案不改稿；撤销文字保留后续位置修改', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '拒绝验证', ...batch(deck, [{ type: 'setText', slideId, objectId, text: '不要应用' }]) });
+  await request(`/api/proposals/${proposal.proposalId}/reject`, { idempotencyKey: 'reject_test' });
+  assert.equal((await request(`/api/decks/${deck.id}`)).revision, deck.revision);
+  const first = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '撤销这句' }]));
+  await request(`/api/decks/${deck.id}/operations`, batch(first.deck, [{ type: 'setGeometry', slideId, objectId, geometry: { x: 600 } }]));
+  const undone = await request(`/api/decks/${deck.id}/undo/${first.operation.id}`, { idempotencyKey: 'undo_test' });
+  assert.equal(undone.deck.slides[0].elements[0].text, '保留的原始标题');
+  assert.equal(undone.deck.slides[0].elements[0].geometry.x, 600);
+});
+test('导出 PPTX 含真实文本框和形状，保留中文文字；旧版本导出被拒绝', async () => {
+  const deck = await fixture();
+  const ops: Operation[] = [{ type: 'addElement', slideId: deck.slides[0].id, element: makeElement({ id: `rect_${deck.id}`, type: 'rect' }) }];
+  const current = (await request(`/api/decks/${deck.id}/operations`, batch(deck, ops))).deck;
+  const response = await fetch(`${base}/api/decks/${deck.id}/export.pptx?revision=${current.revision}`, { headers: { Authorization: `Bearer ${editor}` } });
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  const check = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));r=E.fromstring(z.read("ppt/slides/slide1.xml"));ns={"p":"http://schemas.openxmlformats.org/presentationml/2006/main","a":"http://schemas.openxmlformats.org/drawingml/2006/main"};assert len(r.findall(".//p:sp",ns))>=2;assert "保留的原始标题" in "".join(t.text or "" for t in r.findall(".//a:t",ns));print("native text and shapes verified")'], { input: bytes, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr);
+  await request(`/api/decks/${deck.id}/export.pptx?revision=1`, undefined, 409);
+});

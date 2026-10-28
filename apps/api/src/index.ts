@@ -1,0 +1,158 @@
+import { timingSafeEqual } from 'node:crypto';
+import Fastify, { type FastifyRequest } from 'fastify';
+import cors from '@fastify/cors';
+import websocket from '@fastify/websocket';
+import type { WebSocket } from 'ws';
+import { z } from 'zod';
+import { imageSize } from 'image-size';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { batchSchema, DocumentError, idSchema, layoutWarnings } from '@mappt/document';
+import { exportPptx } from '@mappt/pptx';
+import * as store from './store.ts';
+import { createMcpServer } from './mcp.ts';
+import { renderSlidePng } from './preview.ts';
+
+const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization'] } });
+const editorToken = process.env.MAPPT_EDITOR_TOKEN;
+const agentToken = process.env.MAPPT_AGENT_TOKEN;
+if (!editorToken || !agentToken || !process.env.DATABASE_URL) throw new Error('Run npm run setup first, then use npm run dev:api');
+function matches(value: string, expected: string) {
+  return value.length === expected.length && timingSafeEqual(Buffer.from(value), Buffer.from(expected));
+}
+function actorFromToken(token: string): store.Actor {
+  if (matches(token, editorToken!)) return { id: 'local-editor', name: '本地用户', role: 'editor' };
+  if (matches(token, agentToken!)) return { id: 'codex', name: 'Codex', role: 'agent' };
+  throw new DocumentError(401, 'UNAUTHORIZED', '访问凭证无效');
+}
+function actorOf(request: FastifyRequest, role?: store.Actor['role']) {
+  const header = request.headers.authorization ?? '';
+  const actor = actorFromToken(header.startsWith('Bearer ') ? header.slice(7) : '');
+  if (role && actor.role !== role) throw new DocumentError(403, 'FORBIDDEN', '该身份无权执行此操作');
+  return actor;
+}
+const params = (request: FastifyRequest) => request.params as Record<string, string>;
+await app.register(cors, { origin: ['http://localhost:5173', 'http://127.0.0.1:5173'], methods: ['GET', 'POST', 'DELETE'] });
+await app.register(websocket, { options: { maxPayload: 8192 } });
+app.addHook('preHandler', async request => {
+  if (request.url.startsWith('/api/') && !request.url.startsWith('/api/events/ws')) actorOf(request, 'editor');
+});
+app.setErrorHandler((error, request, reply) => {
+  if (error instanceof DocumentError) return reply.code(error.status).send({ code: error.code, message: error.message, details: error.details });
+  if (error instanceof z.ZodError) return reply.code(422).send({ code: 'INVALID_INPUT', message: '输入格式不正确', details: error.issues });
+  const status = (error as { statusCode?: number }).statusCode;
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  if (status && status < 500) return reply.code(status).send({ code: 'REQUEST_ERROR', message });
+  request.log.error({ message }, 'Request failed');
+  return reply.code(500).send({ code: 'SERVER_ERROR', message: '服务暂时不可用，请稍后重试' });
+});
+app.get('/health', async () => { await store.pool.query('SELECT 1'); return { ok: true, service: 'mappt', version: '0.1.0' }; });
+app.get('/api/decks', async () => ({ decks: await store.listDecks() }));
+app.post('/api/decks', async request => {
+  const { title } = z.object({ title: z.string().min(1).max(150) }).parse(request.body);
+  return store.createDeck(title, actorOf(request, 'editor'));
+});
+app.get('/api/decks/:id', async request => store.getDeck(params(request).id));
+app.post('/api/decks/:id/operations', async request => store.commit(params(request).id, batchSchema.parse(request.body), actorOf(request, 'editor')));
+app.post('/api/decks/:id/undo/:operationId', async request => {
+  const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
+  return store.undo(params(request).id, params(request).operationId, idempotencyKey, actorOf(request, 'editor'));
+});
+app.get('/api/decks/:id/history', async request => {
+  const { rows } = await store.pool.query('SELECT record FROM operations WHERE deck_id=$1 ORDER BY created_at DESC LIMIT 60', [params(request).id]);
+  return { operations: rows.map(({ record }) => ({ id: record.id, actor: record.actor, revision: record.revision, details: record.details, createdAt: record.createdAt })) };
+});
+app.get('/api/decks/:id/proposals', async request => ({ proposals: await store.listProposals(params(request).id) }));
+app.get('/api/decks/:id/events', async request => ({ events: await store.listEvents(params(request).id) }));
+app.post('/api/proposals/:id/:action', async (request, reply) => {
+  const action = z.enum(['apply', 'reject']).parse(params(request).action);
+  const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
+  const result = await store.decideProposal(params(request).id, action, idempotencyKey, actorOf(request, 'editor'));
+  if (result.proposal.status === 'conflict') return reply.code(409).send({ code: 'VERSION_CONFLICT', message: result.proposal.error, ...result });
+  return result;
+});
+app.post('/api/assets', async request => {
+  const input = z.object({ name: z.string().min(1).max(200), mime: z.enum(['image/png', 'image/jpeg']), data: z.string().max(7_000_000) }).parse(request.body);
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(input.data)) throw new DocumentError(422, 'INVALID_IMAGE', '图片编码无效');
+  const data = Buffer.from(input.data, 'base64');
+  const png = input.mime === 'image/png' && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const jpeg = input.mime === 'image/jpeg' && data[0] === 255 && data[1] === 216 && data[2] === 255;
+  if ((!png && !jpeg) || data.length > 5 * 1024 * 1024) throw new DocumentError(422, 'INVALID_IMAGE', '仅支持 5 MB 以内的 PNG/JPEG 图片');
+  try {
+    const size = imageSize(data);
+    if (!size.width || !size.height || size.width * size.height > 40_000_000) throw new Error('Image too large');
+  } catch { throw new DocumentError(422, 'INVALID_IMAGE', '图片损坏或尺寸超过 4000 万像素'); }
+  return store.saveAsset(input.name, input.mime, data);
+});
+app.get('/api/assets/:id', async (request, reply) => {
+  const asset = await store.getAsset(params(request).id);
+  return reply.header('X-Content-Type-Options', 'nosniff').type(asset.mime).send(asset.data);
+});
+app.get('/api/decks/:id/export.pptx', async (request, reply) => {
+  const deck = await store.getDeck(params(request).id);
+  const query = request.query as { revision?: string };
+  if (query.revision && Number(query.revision) !== deck.revision) throw new DocumentError(409, 'VERSION_CONFLICT', '文稿已更新，请确认新版本后导出');
+  const assets = new Map();
+  for (const slide of deck.slides) for (const element of slide.elements) {
+    if (element.assetId && !assets.has(element.assetId)) assets.set(element.assetId, await store.getAsset(element.assetId));
+  }
+  const bytes = await exportPptx(deck, assets);
+  return reply.type('application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(deck.title)}.pptx`)
+    .header('X-Mappt-Revision', String(deck.revision)).send(bytes);
+});
+app.get('/api/decks/:id/slides/:slideId/preview', async (request, reply) => {
+  const query = request.query as { proposalId?: string };
+  const proposal = query.proposalId ? await store.getProposal(query.proposalId) : null;
+  if (proposal && proposal.deckId !== params(request).id) throw new DocumentError(403, 'WRONG_DECK', '提案不属于此文稿');
+  const deck = proposal?.draft ?? await store.getDeck(params(request).id);
+  const slide = deck.slides.find(s => s.id === params(request).slideId);
+  if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '页面不存在');
+  return reply.type('image/png').send(await renderSlidePng(deck, slide));
+});
+app.get('/api/decks/:id/check', async request => ({ warnings: layoutWarnings(await store.getDeck(params(request).id)) }));
+
+const sockets = new Set<WebSocket>();
+app.get('/api/events/ws', { websocket: true }, socket => {
+  let authenticated = false;
+  const authTimeout = setTimeout(() => socket.close(1008, 'Authentication required'), 5000);
+  socket.on('message', data => {
+    try {
+      const message = JSON.parse(data.toString());
+      const actor = actorFromToken(message.token ?? '');
+      if (actor.role !== 'editor') throw new Error('Editor required');
+      authenticated = true;
+      clearTimeout(authTimeout);
+      sockets.add(socket);
+      socket.send(JSON.stringify({ kind: 'connected', actor }));
+    } catch { socket.close(1008, 'Invalid authentication'); }
+  });
+  socket.on('close', () => { clearTimeout(authTimeout); if (authenticated) sockets.delete(socket); });
+});
+const stopEvents = store.startEventDelivery(event => {
+  const payload = JSON.stringify(event);
+  for (const socket of sockets) {
+    if (socket.readyState === 1) {
+      if (socket.bufferedAmount > 5 * 1024 * 1024) socket.close(1013, 'Reconnect to synchronize');
+      else socket.send(payload);
+    }
+  }
+});
+app.post('/mcp', async (request, reply) => {
+  actorOf(request, 'agent');
+  const server = createMcpServer();
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  await server.connect(transport);
+  reply.hijack();
+  reply.raw.on('close', () => { void transport.close(); void server.close(); });
+  try { await transport.handleRequest(request.raw, reply.raw, request.body); }
+  catch {
+    if (!reply.raw.headersSent) reply.raw.writeHead(500, { 'Content-Type': 'application/json' });
+    if (!reply.raw.writableEnded) reply.raw.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'MCP request failed' }, id: null }));
+  }
+});
+app.route({ method: ['GET', 'DELETE'], url: '/mcp', handler: async (_request, reply) => reply.code(405).header('Allow', 'POST').send({ message: 'Use Streamable HTTP POST' }) });
+await store.initializeStore();
+await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
+const shutdown = async () => { stopEvents(); sockets.forEach(socket => socket.close()); await app.close(); await store.pool.end(); };
+process.on('SIGTERM', () => { void shutdown(); });
+process.on('SIGINT', () => { void shutdown(); });
