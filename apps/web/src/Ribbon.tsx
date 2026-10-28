@@ -2,13 +2,14 @@ import { useEffect, useRef, useState, type ReactNode, type MouseEvent } from 're
 import {
   AlignCenter, AlignLeft, AlignRight, ArrowDown, ArrowDownToLine, ArrowLeftToLine,
   ArrowRightToLine, ArrowUp, ArrowUpToLine, ArrowLeftRight, ArrowUpDown, Bold, BringToFront, Check,
-  ChevronDown, Circle, ClipboardPaste, Copy, Download, FilePlus2, FileText,
+  ChevronDown, Circle, ClipboardPaste, Copy, Crop, Download, FilePlus2, FileText, RefreshCw,
   FolderOpen, Grid2X2, Group as GroupIcon, Ungroup, Eye, EyeOff, Lock, LockOpen, ImagePlus, Italic, IndentDecrease, IndentIncrease, List, ListOrdered, Layers, Magnet, Maximize2, Minus, MousePointer2,
   PanelLeft, PanelRight, Play, Plus, RotateCcw, RotateCw, Ruler, Save, Scissors,
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
+import { imageOptions } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
@@ -21,6 +22,7 @@ export type RibbonAction =
   | 'distributeHorizontal' | 'distributeVertical'
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
+  | 'cropImage' | 'replaceImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = 'blank' | 'title' | 'content' | 'columns';
@@ -51,7 +53,7 @@ const tabs = [
   ['home', '开始'], ['insert', '插入'], ['design', '设计'], ['arrange', '排列'],
   ['slideshow', '放映'], ['view', '视图'], ['agent', 'Agent'],
 ] as const;
-type Tab = typeof tabs[number][0];
+type Tab = typeof tabs[number][0] | 'picture';
 function Group({ title, children, className = '' }: { title: string; children: ReactNode; className?: string }) {
   return <section className={`ribbon-group ${className}`} aria-label={title}>
     <div className="ribbon-group-controls">{children}</div><div className="ribbon-group-title">{title}</div>
@@ -72,6 +74,8 @@ export function Ribbon(p: Props) {
   const [tab, setTab] = useState<Tab>('home');
   const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
+  const visibleTabs: readonly (readonly [Tab, string])[] = p.element?.type === 'image' ? [...tabs.slice(0, 3), ['picture', '图片格式'], ...tabs.slice(3)] : tabs;
+  useEffect(() => { if (p.element?.type === 'image') setTab('picture'); else if (tab === 'picture') setTab('home'); }, [p.element?.id, p.element?.type]);
   const trigger = useRef<HTMLElement | null>(null);
   const textDisabled = p.readOnly || p.locked || p.element?.type !== 'text';
   const objectDisabled = p.readOnly || !p.selectedCount || p.locked;
@@ -146,14 +150,14 @@ export function Ribbon(p: Props) {
         if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
         event.preventDefault();
         const focused = (event.target as HTMLElement).closest('[role="tab"]')?.id;
-        const focusedIndex = tabs.findIndex(item => `ribbon-tab-${item[0]}` === focused);
-        const current = focusedIndex >= 0 ? focusedIndex : tabs.findIndex(item => item[0] === tab);
-        const index = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-        setTab(tabs[index][0]); setMenu(null);
-        if (tabs[index][0] === 'agent') p.onAction('openAgent');
-        root.current?.querySelector<HTMLButtonElement>(`#ribbon-tab-${tabs[index][0]}`)?.focus();
+        const focusedIndex = visibleTabs.findIndex(item => `ribbon-tab-${item[0]}` === focused);
+        const current = focusedIndex >= 0 ? focusedIndex : visibleTabs.findIndex(item => item[0] === tab);
+        const index = event.key === 'Home' ? 0 : event.key === 'End' ? visibleTabs.length - 1 : (current + (event.key === 'ArrowRight' ? 1 : -1) + visibleTabs.length) % visibleTabs.length;
+        setTab(visibleTabs[index][0]); setMenu(null);
+        if (visibleTabs[index][0] === 'agent') p.onAction('openAgent');
+        root.current?.querySelector<HTMLButtonElement>(`#ribbon-tab-${visibleTabs[index][0]}`)?.focus();
       }}>
-        {tabs.map(([id, label]) => <button key={id} id={`ribbon-tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="ribbon-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? 'selected' : ''} onClick={() => { setTab(id); setMenu(null); if (id === 'agent') p.onAction('openAgent'); }}>{id === 'agent' && <Sparkles size={13} />}{label}{id === 'agent' && p.pendingCount > 0 && <span className="ribbon-tab-count">{p.pendingCount}</span>}</button>)}
+        {visibleTabs.map(([id, label]) => <button key={id} id={`ribbon-tab-${id}`} role="tab" aria-selected={tab === id} aria-controls="ribbon-panel" tabIndex={tab === id ? 0 : -1} className={tab === id ? 'selected' : ''} onClick={() => { setTab(id); setMenu(null); if (id === 'agent') p.onAction('openAgent'); }}>{id === 'agent' && <Sparkles size={13} />}{label}{id === 'agent' && p.pendingCount > 0 && <span className="ribbon-tab-count">{p.pendingCount}</span>}</button>)}
       </div>
       <div className="ribbon-context-label">{p.inPreview ? '正在审阅 Agent 草稿' : p.selectedLabel ? `已选择 · ${p.selectedLabel}` : p.selectedCount > 1 ? `已选择 ${p.selectedCount} 个对象` : p.element ? `已选择 · ${p.element.name}` : '选择对象以使用格式工具'}</div>
     </nav>
@@ -188,6 +192,11 @@ export function Ribbon(p: Props) {
         ] as [RibbonAction, string, LucideIcon][]).map(([name, label, Icon]) => <IconButton key={name} label={p.alignmentTarget === 'selection' ? label.replace('页面', '对象') : label} disabled={objectDisabled} onClick={action(name)}><Icon size={17} /></IconButton>)}</div></Group>
         <Group title="旋转"><div className="ribbon-stack"><Button icon={RotateCcw} disabled={singleDisabled} onClick={action('rotateLeft')}>向左旋转 90°</Button><Button icon={RotateCw} disabled={singleDisabled} onClick={action('rotateRight')}>向右旋转 90°</Button></div><Button icon={MousePointer2} disabled={singleDisabled} onClick={action('resetRotation')}>重置角度</Button></Group>
         <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={p.element ? Math.round(p.element.geometry[field]) : ''} placeholder="—" className="ribbon-geometry-input" deck={p.deck} disabled={singleDisabled} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
+      </>}
+      {tab === 'picture' && <>
+        <Group title="图片调整"><Button icon={Crop} large disabled={objectDisabled} onClick={action('cropImage')}>裁剪图片</Button><div className="ribbon-stack"><Button icon={ImagePlus} disabled={objectDisabled} onClick={action('replaceImage')}>替换图片</Button><Button icon={RefreshCw} disabled={objectDisabled} onClick={action('resetImage')}>恢复完整原图</Button></div></Group>
+        <Group title="图框显示"><Button icon={Maximize2} large active={Boolean(p.element && imageOptions(p.element).fit === 'contain')} disabled={objectDisabled} onClick={action('imageContain')}>适应</Button><Button icon={Square} large active={Boolean(p.element && imageOptions(p.element).fit === 'cover')} disabled={objectDisabled} onClick={action('imageCover')}>填充</Button><Button icon={ArrowLeftRight} large active={Boolean(p.element && imageOptions(p.element).fit === 'stretch')} disabled={objectDisabled} onClick={action('imageStretch')}>拉伸</Button></Group>
+        <Group title="图片层级"><div className="ribbon-stack"><Button icon={BringToFront} disabled={objectDisabled} onClick={action('front')}>置于顶层</Button><Button icon={SendToBack} disabled={objectDisabled} onClick={action('back')}>置于底层</Button></div></Group>
       </>}
       {tab === 'slideshow' && <>
         <Group title="开始放映"><Button icon={Play} large onClick={action('presentStart')}>从头开始</Button><Button icon={Play} large onClick={action('presentCurrent')}>从当前页开始</Button></Group>

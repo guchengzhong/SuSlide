@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { richTextSchema, plainText, layoutText } from './text.ts';
+import { imageOptionsSchema, cropSchema, imageFitSchema, imageFitLabels, imageOptions } from './image.ts';
+export { cropSchema, imageFitSchema, imageFitLabels, imageOptionsSchema, imageOptions, imageLayout, fullCrop, type ImageCrop, type ImageOptions, type ImageLayout } from './image.ts';
 export { richTextSchema, paragraphSchema, runStyleSchema, plainText, paragraphsFromText, textParagraphs, hasRichFormatting, normalizeParagraphs, resolveRunStyle, listMarkers, paragraphIndent, layoutText,
   type TextParagraph, type RunStyle, type ResolvedRunStyle, type TextFragment } from './text.ts';
 export { geometryBounds, selectionBounds, alignSelection, distributeSelection, snapTranslation, type Bounds, type Alignment, type SnapGuide } from './geometry.ts';
@@ -37,18 +39,20 @@ export const elementInputSchema = z.object({
   text: z.string().max(10000),
   paragraphs: richTextSchema.optional(),
   assetId: idSchema.optional(),
+  image: imageOptionsSchema.optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
 }).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源')
-  .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致');
+  .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致')
+  .refine(e => !e.image || e.type === 'image', '裁剪和适应方式只用于图片');
 export type ElementInput = z.infer<typeof elementInputSchema>;
 export type Geometry = z.infer<typeof geometrySchema>;
 export type Style = z.infer<typeof styleSchema>;
 export type Element = ElementInput & {
   version: number;
-  fieldVersions: { text: number; geometry: number; style: number; state?: number };
+  fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number };
 };
 export const groupInputSchema = z.object({
   id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
@@ -76,7 +80,7 @@ export type Deck = {
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state']),
+  field: z.enum(['all', 'title', 'slides', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -84,9 +88,12 @@ const geometryPatch = geometrySchema.partial().refine(p => Object.keys(p).length
 const stylePatch = styleSchema.partial().refine(p => Object.keys(p).length > 0, '缺少样式修改');
 export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidden: z.boolean().optional() }).refine(p => Object.keys(p).length > 0, '缺少对象状态修改');
 export type ObjectState = z.infer<typeof objectStateSchema>;
+const imagePatchSchema = z.object({ assetId: idSchema.optional(), crop: cropSchema.optional(), fit: imageFitSchema.optional() }).refine(p => Object.keys(p).length > 0, '缺少图片修改');
+export type ImagePatch = z.infer<typeof imagePatchSchema>;
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
+  z.object({ type: z.literal('setImage'), slideId: idSchema, objectId: idSchema, image: imagePatchSchema }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
   z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
@@ -134,6 +141,7 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
     name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
     text: input.paragraphs ? plainText(input.paragraphs) : input.text ?? '', assetId: input.assetId,
     ...(input.paragraphs ? { paragraphs: structuredClone(input.paragraphs) } : {}),
+    ...(input.image ? { image: structuredClone(input.image) } : {}),
     ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
     geometry: input.geometry ?? { x: 120, y: 120, width: 400, height: 100, rotation: 0 },
     style: input.style ?? { ...defaultStyle },
@@ -176,6 +184,7 @@ export function fieldVersion(deck: Deck, targetId: string, field: Dependency['fi
       if (field === 'all') return element.version;
       if (field === 'text' || field === 'geometry' || field === 'style') return element.fieldVersions[field];
       if (field === 'state') return element.fieldVersions.state ?? 1;
+      if (field === 'image' && element.type === 'image') return element.fieldVersions.image ?? 1;
     }
   }
   throw new DocumentError(410, 'TARGET_DELETED', '依赖字段或对象已不存在', { targetId, field });
@@ -192,6 +201,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
     switch (op.type) {
       case 'setText': add(op.objectId, 'text'); break;
       case 'setRichText': add(op.objectId, 'text'); break;
+      case 'setImage': add(op.objectId, 'image'); break;
       case 'setGeometry': add(op.objectId, 'geometry'); break;
       case 'setStyle': add(op.objectId, 'style'); break;
       case 'setObjectState': add(op.objectId, 'state'); break;
@@ -270,7 +280,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       deck.slides.splice(Math.min(op.index ?? deck.slides.length, deck.slides.length), 0, slide);
       for (const elementInput of op.elements ?? []) {
         const v = assertAvailableId(deck, elementInput.id, Boolean(options.restore));
-        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v } });
+        slide.elements.push({ ...structuredClone(elementInput), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(elementInput.type === 'image' ? { image: v } : {}) } });
       }
       if (op.groups?.length) {
         slide.groups = [];
@@ -345,7 +355,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
         const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
         slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
-          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v } });
+          { ...structuredClone(op.element), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}) } });
         slide.fieldVersions.elements++;
         inverse.unshift({ type: 'deleteElement', slideId: slide.id, objectId: op.element.id });
         details.push({ type: op.type, slideId: slide.id, objectId: op.element.id, label: `新增${op.element.name}`, after: op.element.type === 'text' ? op.element.text : op.element.name });
@@ -380,6 +390,19 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           const text = plainText(op.paragraphs);
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}文字与段落格式`, before: element.text, after: text });
           element.text = text; element.paragraphs = structuredClone(op.paragraphs); element.fieldVersions.text++; element.version++;
+        } else if (op.type === 'setImage') {
+          editable(element);
+          if (element.type !== 'image') throw new DocumentError(422, 'NOT_IMAGE', '该对象不是图片');
+          const previous = imageOptions(element);
+          inverse.unshift({ ...op, image: { ...previous, assetId: element.assetId! } });
+          const summary = (image: typeof previous) => `${imageFitLabels[image.fit]} · (${Math.round(image.crop.x * 100)}%, ${Math.round(image.crop.y * 100)}%) ${Math.round(image.crop.width * 100)}% × ${Math.round(image.crop.height * 100)}%`;
+          const before = summary(previous);
+          if (op.image.assetId) element.assetId = op.image.assetId;
+          element.image = imageOptionsSchema.parse({ crop: op.image.crop ?? previous.crop, fit: op.image.fit ?? previous.fit });
+          const current = element.image;
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.image.assetId ? '替换' : '裁剪或调整'}${element.name}`,
+            before, after: summary(current) });
+          element.fieldVersions.image = (element.fieldVersions.image ?? 1) + 1; element.version++;
         } else if (op.type === 'setGeometry') {
           editable(element);
           inverse.unshift({ ...op, geometry: { ...element.geometry } });

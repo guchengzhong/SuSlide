@@ -1,5 +1,5 @@
 import JSZip from 'jszip';
-import { paragraphIndent, selectionBounds, type Deck, type Element, type Slide } from '@mappt/document';
+import { paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
@@ -34,16 +34,35 @@ function objectState(xml: string, element?: Element): string {
   return xml;
 }
 
-function finalizeSlide(xml: string, slide: Slide): string {
+function imageMetadata(xml: string, nextId: () => number, element?: Element, layout?: ImageLayout): string {
+  if (element?.type !== 'image' || !element.image || !layout) return xml;
+  const percent = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 100000);
+  const c = layout.crop, d = layout.destination, g = element.geometry;
+  const source = `<a:srcRect l="${percent(c.x)}" t="${percent(c.y)}" r="${percent(1 - c.x - c.width)}" b="${percent(1 - c.y - c.height)}"/>`;
+  const stretch = '<a:stretch><a:fillRect/></a:stretch>';
+  if (!/<a:stretch>/.test(xml)) throw new Error(`Missing generated picture fill for ${element.id}`);
+  const withCrop = /<a:srcRect\b[^>]*\/>/.test(xml) ? xml.replace(/<a:srcRect\b[^>]*\/>/, source) : xml.replace('<a:stretch>', source + '<a:stretch>');
+  const picture = withCrop.replace(/<a:stretch>[\s\S]*?<\/a:stretch>/, stretch);
+  if (Math.abs(d.x) < .001 && Math.abs(d.y) < .001 && Math.abs(d.width - g.width) < .001 && Math.abs(d.height - g.height) < .001) return picture;
+  // WPS ignores fillRect insets on pictures. Keep the frame as a transparent native
+  // group and place the original cropped picture inside it; no pixels are baked.
+  const frameWidth = emu(g.width), frameHeight = emu(g.height), rotation = Math.round(((g.rotation % 360 + 360) % 360) * 60000);
+  const child = picture.replace(/<a:xfrm\b[^>]*>[\s\S]*?<\/a:xfrm>/, `<a:xfrm><a:off x="${emu(d.x)}" y="${emu(d.y)}"/><a:ext cx="${emu(d.width)}" cy="${emu(d.height)}"/></a:xfrm>`)
+    .replace(/(<p:cNvPr\b[^>]*?)\s+hidden="[^"]*"/, '$1');
+  const bounds = `<p:sp><p:nvSpPr><p:cNvPr id="${nextId()}" name="Image frame bounds"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${frameWidth}" cy="${frameHeight}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp>`;
+  return `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${nextId()}" name="${escape(element.id)} frame"${element.hidden ? ' hidden="1"' : ''}/><p:cNvGrpSpPr>${element.locked ? '<a:grpSpLocks noMove="1" noResize="1" noRot="1"/>' : ''}</p:cNvGrpSpPr><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm${rotation ? ` rot="${rotation}"` : ''}><a:off x="${emu(g.x)}" y="${emu(g.y)}"/><a:ext cx="${frameWidth}" cy="${frameHeight}"/><a:chOff x="0" y="0"/><a:chExt cx="${frameWidth}" cy="${frameHeight}"/></a:xfrm></p:grpSpPr>${bounds}${child}</p:grpSp>`;
+}
+
+function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, ImageLayout>): string {
   // PptxGenJS 4.0.1 emits our four supported object types as flat p:sp/p:pic nodes.
   // Only these generated nodes are wrapped; user text is XML-escaped by the exporter.
   const objectPattern = /<p:(sp|pic)\b[\s\S]*?<\/p:\1>/g;
+  let nextId = Math.max(0, ...[...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)].map(match => Number(match[1]))) + 1;
   const nodes = [...xml.matchAll(objectPattern)].map(match => {
     const id = /<p:cNvPr\b[^>]*\bname="([^"]*)"/.exec(match[0])?.[1];
     const element = slide.elements.find(e => e.id === id);
-    return { xml: paragraphMetadata(objectState(match[0], element), element), id };
+    return { xml: imageMetadata(paragraphMetadata(objectState(match[0], element), element), () => nextId++, element, imageLayouts.get(id ?? '')), id };
   });
-  let nextId = Math.max(0, ...[...xml.matchAll(/<p:cNvPr\b[^>]*\bid="(\d+)"/g)].map(match => Number(match[1]))) + 1;
   const replacements = new Map(nodes.filter(node => node.id).map(node => [node.id!, node.xml]));
   const grouped = new Set<string>();
   for (const group of slide.groups ?? []) {
@@ -66,8 +85,8 @@ function finalizeSlide(xml: string, slide: Slide): string {
   });
 }
 
-export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs));
+export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
+  const needsMetadata = (slide: Slide) => Boolean(slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image));
   if (!deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -75,7 +94,7 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck): Promis
     const filename = `ppt/slides/slide${index + 1}.xml`;
     const entry = zip.file(filename);
     if (!entry) throw new Error(`Missing generated slide ${filename}`);
-    zip.file(filename, finalizeSlide(await entry.async('string'), slide));
+    zip.file(filename, finalizeSlide(await entry.async('string'), slide, imageLayouts));
   }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

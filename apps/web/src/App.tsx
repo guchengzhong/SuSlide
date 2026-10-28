@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, LoaderCircle, Maximize2, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { alignSelection, distributeSelection, expandSelection, hasRichFormatting, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
+import { ImageCropDialog } from './ImageCropDialog.tsx';
 import { PropertyPanel } from './PropertyPanel.tsx';
 import { AgentPanel, copyCodexInstruction } from './AgentPanel.tsx';
 import { Ribbon, type RibbonAction, type SlideLayout, type ViewOptions, type PagePalette } from './Ribbon.tsx';
@@ -27,6 +28,7 @@ export function App() {
   const [processing, setProcessing] = useState<string | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
+  const [imageEdit, setImageEdit] = useState<{ element: Element; slideId: string; base: Deck } | null>(null);
   const [fitWidth, setFitWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true });
@@ -38,6 +40,7 @@ export function App() {
   const [pendingOpen, setPendingOpen] = useState(false);
   const area = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
+  const imageReplacement = useRef<{ element: Element; slideId: string; base: Deck } | null>(null);
   const dragBase = useRef<Deck | undefined>(undefined);
   const moveQueue = useRef(Promise.resolve());
   const moveEpoch = useRef(0);
@@ -88,7 +91,7 @@ export function App() {
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -198,8 +201,9 @@ export function App() {
   async function uploadImage(file?: File) {
     if (!file || !slide || readOnly) return;
     if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) { notify('请选择 5 MB 以内的 PNG 或 JPEG 图片'); return; }
-    const base = deckRef.current!;
-    const targetSlide = slide.id;
+    const replacement = imageReplacement.current;
+    const base = replacement?.base ?? deckRef.current!;
+    const targetSlide = replacement?.slideId ?? slide.id;
     try {
       const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
       const image = new window.Image();
@@ -207,13 +211,25 @@ export function App() {
       image.src = url;
       try { await image.decode(); } finally { URL.revokeObjectURL(url); }
       const asset = await api('/api/assets', { method: 'POST', body: JSON.stringify({ name: file.name, mime: file.type, data }) });
+      if (replacement) {
+        if (await edit([{ type: 'setImage', slideId: targetSlide, objectId: replacement.element.id, image: { assetId: asset.id, crop: { ...fullCrop }, fit: imageOptions(replacement.element).fit } }], base)) setSelectedId(replacement.element.id);
+        return;
+      }
       const ratio = image.naturalWidth / image.naturalHeight;
-      const width = Math.max(4, Math.min(600, 400 * ratio)), height = Math.max(4, width / ratio);
+      const width = Math.max(4, Math.min(600, 400 * ratio)), height = Math.max(4, Math.min(400, 600 / ratio));
       const item = makeElement({ id: uid('image'), type: 'image', assetId: asset.id, name: file.name,
+        image: { crop: { ...fullCrop }, fit: 'contain' },
         geometry: { x: Math.round((1280 - width) / 2), y: Math.round((720 - height) / 2), width, height, rotation: 0 } });
       if (await edit([{ type: 'addElement', slideId: targetSlide, element: item }], base)) setSelectedId(item.id);
     } catch (error) { notify(error instanceof Error ? error.message : '图片上传失败'); }
-    finally { if (imageInput.current) imageInput.current.value = ''; }
+    finally { imageReplacement.current = null; if (imageInput.current) imageInput.current.value = ''; }
+  }
+  function editImage(value: Element) {
+    if (!deck || !slide || readOnly || value.type !== 'image' || value.locked) return;
+    setFollow(false); setSelectedId(value.id); setImageEdit({ element: structuredClone(value), slideId: slide.id, base: structuredClone(deck) });
+  }
+  function changeImage(image: ImagePatch) {
+    if (slide && element?.type === 'image' && !element.locked && !readOnly) void edit([{ type: 'setImage', slideId: slide.id, objectId: element.id, image }], deckRef.current ?? undefined);
   }
   async function download() {
     if (!deck) return;
@@ -267,7 +283,7 @@ export function App() {
     }
     void edit([{ type: 'setRichText', slideId: slide.id, objectId: element.id, paragraphs }]);
   }
-  function changeGeometry(geometry: Partial<Geometry>, base = deck ?? undefined) {
+  function changeGeometry(geometry: Partial<Geometry>, base = deckRef.current ?? undefined) {
     if (slide && element && !element.locked) void edit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry }], base);
   }
   function changeObjectState(ids: string[], state: ObjectState) {
@@ -385,11 +401,18 @@ export function App() {
     if (action === 'addSlide' || action === 'duplicateSlide') { void addSlide(action === 'duplicateSlide', layout); return; }
     if (action === 'deleteSlide') { if (slide && !readOnly && !slide.elements.some(e => e.locked)) void edit([{ type: 'deleteSlide', slideId: slide.id }], deck ?? undefined); return; }
     if (action === 'addText' || action === 'addRect' || action === 'addEllipse') { void addElement(action === 'addText' ? 'text' : action === 'addRect' ? 'rect' : 'ellipse'); return; }
-    if (action === 'addImage') { imageInput.current?.click(); return; }
+    if (action === 'addImage') { imageReplacement.current = null; imageInput.current?.click(); return; }
+    if (action === 'cropImage') { if (element) editImage(element); return; }
+    if (action === 'replaceImage') { if (element?.type === 'image' && !readOnly && !element.locked && deck && slide) { imageReplacement.current = { element: structuredClone(element), slideId: slide.id, base: structuredClone(deck) }; imageInput.current?.click(); } return; }
+    if (action === 'resetImage') { changeImage({ crop: { ...fullCrop }, fit: 'contain' }); return; }
+    if (action === 'imageContain' || action === 'imageCover' || action === 'imageStretch') { changeImage({ fit: action === 'imageContain' ? 'contain' : action === 'imageCover' ? 'cover' : 'stretch' }); return; }
     if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') { changeLayer(action); return; }
     if (action.startsWith('align')) { alignObject(action); return; }
     if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly && !selectionLocked && slide) commitGeometries(translateUnits(slide, distributeSelection(units, action === 'distributeHorizontal' ? 'x' : 'y'))); return; }
-    if (action === 'rotateLeft' || action === 'rotateRight' || action === 'resetRotation') { if (element) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (element.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return; }
+    if (action === 'rotateLeft' || action === 'rotateRight' || action === 'resetRotation') {
+      const current = deckRef.current?.slides.find(s => s.id === slide?.id)?.elements.find(e => e.id === element?.id);
+      if (current) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (current.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return;
+    }
     if (action === 'presentStart' || action === 'presentCurrent') { if (action === 'presentStart' && viewDeck) setSlideId(viewDeck.slides[0].id); setPresenting(true); return; }
     if (action === 'openProperties' || action === 'openAgent') { openPanel(action === 'openAgent' ? 'agent' : 'properties'); return; }
     if (action === 'copyAgentPrompt') { if (deck) void copyCodexInstruction(deck, notify); return; }
@@ -472,7 +495,7 @@ export function App() {
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state"><LoaderCircle size={24} className="spin" /><span>{loading ? '正在打开演示…' : '暂时无法打开文稿，请检查本地服务'}</span><button onClick={() => { void workspace.refresh(); }}>重新连接</button></div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
           <SlideCanvas slide={slide} width={canvasWidth} selectedIds={selection.map(item => item.id)} agentTargetIds={agentTargets} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
-            onSelect={selectObjects} onEditText={editText}
+            onSelect={selectObjects} onEditText={editText} onEditImage={editImage}
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
             onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
             onContextMenu={point => setCanvasMenu(point)} />
@@ -483,7 +506,7 @@ export function App() {
       </div>
       {view.inspector && <aside className={`right-sidebar ${tab === 'agent' ? 'agent-active' : ''}`}><div className="right-tabs"><button className={tab === 'properties' ? 'selected' : ''} onClick={() => setTab('properties')}>属性</button><button className={tab === 'agent' ? 'selected' : ''} onClick={() => setTab('agent')}><Sparkles size={13} /> Agent{pendingCount > 0 && <span>{pendingCount}</span>}</button></div>
         <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly}
-          submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} onState={changeObjectState} />
+          submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} onEditImage={editImage} onImage={changeImage} onAction={perform} onState={changeObjectState} />
           : <AgentPanel deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
             onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
@@ -491,6 +514,9 @@ export function App() {
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
+    {imageEdit && <ImageCropDialog key={imageEdit.element.id} deck={imageEdit.base} element={imageEdit.element}
+      onClose={() => { setImageEdit(null); area.current?.focus({ preventScroll: true }); }}
+      onApply={async options => Boolean(await edit([{ type: 'setImage', slideId: imageEdit.slideId, objectId: imageEdit.element.id, image: options }], imageEdit.base))} />}
     {workspace.message && <div className="toast" role="status"><AlertCircle size={17} /><span>{workspace.message}</span><button aria-label="关闭提示" onClick={() => notify('')}><X size={14} /></button></div>}
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}
     {presenting && slide && <div className="presentation-overlay"><div className="presentation-top"><span>{deck?.title}</span><button onClick={() => setPresenting(false)}><X size={18} /> 退出演示</button></div><div className="presentation-slide"><SlideCanvas slide={slide} width={Math.min(innerWidth - 100, (innerHeight - 150) * 16 / 9)} /></div><div className="presentation-controls"><IconButton label="上一页" disabled={viewDeck?.slides[0]?.id === slide.id} onClick={() => { const index = viewDeck!.slides.indexOf(slide); if (index > 0) setSlideId(viewDeck!.slides[index - 1].id); }}><ChevronLeft size={20} /></IconButton><span>{viewDeck!.slides.indexOf(slide) + 1} / {viewDeck!.slides.length}</span><IconButton label="下一页" disabled={viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => { const index = viewDeck!.slides.indexOf(slide); if (viewDeck!.slides[index + 1]) setSlideId(viewDeck!.slides[index + 1].id); }}><ChevronRight size={20} /></IconButton></div></div>}

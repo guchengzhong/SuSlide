@@ -1,8 +1,11 @@
 import type { Deck, Dependency, Element, Operation, Slide } from './index.ts';
+import { imageOptions } from './image.ts';
 
 function elementValue(element: Element) {
-  const { version, fieldVersions, ...value } = element;
-  return { ...value, locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null,
+  const { version, fieldVersions, image, ...value } = element;
+  const options = imageOptions(element);
+  const customImage = element.type === 'image' && (options.fit !== 'stretch' || options.crop.x !== 0 || options.crop.y !== 0 || options.crop.width !== 1 || options.crop.height !== 1);
+  return { ...value, locked: Boolean(element.locked), hidden: Boolean(element.hidden), paragraphs: element.paragraphs ?? null, ...(customImage ? { image: options } : {}),
     style: { italic: false, underline: false, lineHeight: 1.2, valign: 'top', ...element.style } };
 }
 const groupValue = (group: NonNullable<Slide['groups']>[number]) => ({ id: group.id, name: group.name, objectIds: [...group.objectIds].sort() });
@@ -35,6 +38,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     if (field === 'style') return elementValue(element).style;
     if (field === 'geometry') return element.geometry;
     if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
+    if (field === 'image') return { assetId: element.assetId, ...imageOptions(element) };
   }
   return undefined;
 }
@@ -61,5 +65,5 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (!('objectId' in op) || op.objectId !== targetId) return false;
   if (op.type === 'deleteElement') return true;
   return field === 'text' ? op.type === 'setText' || op.type === 'setRichText'
-    : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'state' && op.type === 'setObjectState';
+    : field === 'geometry' ? op.type === 'setGeometry' : field === 'style' ? op.type === 'setStyle' : field === 'image' ? op.type === 'setImage' : field === 'state' && op.type === 'setObjectState';
 }

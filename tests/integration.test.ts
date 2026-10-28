@@ -11,6 +11,7 @@ const base = 'http://127.0.0.1:3001';
 const editor = process.env.MAPPT_EDITOR_TOKEN!;
 const agent = process.env.MAPPT_AGENT_TOKEN!;
 const created: string[] = [];
+const createdAssets: string[] = [];
 const mcp = new Client({ name: 'mappt-integration-test', version: '0.1.0' });
 async function request(path: string, data?: unknown, expected = 200, token = editor) {
   const response = await fetch(`${base}${path}`, { method: data === undefined ? 'GET' : 'POST',
@@ -44,6 +45,7 @@ after(async () => {
   await mcp.close();
   for (const table of ['events', 'proposals', 'operations']) await pool.query(`DELETE FROM ${table} WHERE deck_id=ANY($1::text[])`, [created]);
   await pool.query('DELETE FROM decks WHERE id=ANY($1::text[])', [created]);
+  await pool.query('DELETE FROM assets WHERE id=ANY($1::text[])', [createdAssets]);
   await pool.end();
 });
 test('真实 MCP 客户端能发现读取、预览和提案工具，Agent 没有批准工具', async () => {
@@ -211,4 +213,22 @@ test('对象创建、组合、整组移动可连续撤销与重做，结构与 I
   const redoMove = await request(`/api/decks/${deck.id}/undo/${undoMove.operation.id}`, { idempotencyKey: 'structure_redo_move' });
   assert.ok(redoMove.deck.slides[0].elements.every((e: any) => e.geometry.x === 400));
   assert.deepEqual(redoMove.deck.slides[0].groups[0].objectIds, [titleId, objectId]);
+});
+
+test('MCP 图片元数据与独立版本可用；旧裁剪不覆盖替换，缺失资源被拒绝', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = `picture_${deck.id}`;
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+  const first = await request('/api/assets', { name: 'original.png', mime: 'image/png', data });
+  const replacement = await request('/api/assets', { name: 'replacement.png', mime: 'image/png', data });
+  createdAssets.push(first.id, replacement.id);
+  const seeded = (await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'addElement', slideId, element: makeElement({ id: objectId, type: 'image', assetId: first.id }) }]))).deck as Deck;
+  const object = await tool('object_get', { deckId: deck.id, slideId, objectId });
+  assert.equal(object.asset.width, 1); assert.equal(object.asset.height, 1); assert.equal(object.imageDependency.field, 'image');
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '替换前的裁剪', idempotencyKey: 'old_image_crop', readSet: [object.imageDependency], ops: [{ type: 'setImage', slideId, objectId, image: { fit: 'cover' } }] });
+  const latest = (await request(`/api/decks/${deck.id}/operations`, batch(seeded, [{ type: 'setImage', slideId, objectId, image: { assetId: replacement.id } }]))).deck as Deck;
+  const conflict = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_old_image' }, 409);
+  assert.equal(conflict.proposal.status, 'conflict');
+  assert.equal(conflict.deck.slides[0].elements.find((e: any) => e.id === objectId).assetId, replacement.id);
+  await request(`/api/decks/${deck.id}/operations`, batch(latest, [{ type: 'setImage', slideId, objectId, image: { assetId: 'missing_image_asset' } }]), 422);
+  assert.equal((await request(`/api/decks/${deck.id}`)).revision, latest.revision);
 });

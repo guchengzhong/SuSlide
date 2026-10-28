@@ -1,17 +1,20 @@
 import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Square, Type } from 'lucide-react';
-import { layoutText, selectionUnits, type Deck, type Element, type ObjectState, type Operation, type Slide } from '@mappt/document';
+import { imageFitLabels, imageOptions, layoutText, selectionUnits, type Deck, type Element, type ImagePatch, type ObjectState, type Operation, type Slide } from '@mappt/document';
 import { CommitField, IconButton } from './ui.tsx';
 import { measureText } from './text.ts';
+import type { RibbonAction } from './Ribbon.tsx';
 
 type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean;
   submit: (ops: Operation[], base?: Deck) => void; onSelect: (id: string, additive?: boolean) => void; onEditText: (element: Element) => void;
+  onEditImage: (element: Element) => void; onImage: (image: ImagePatch) => void; onAction: (action: RibbonAction) => void;
   onState: (ids: string[], state: ObjectState) => void };
-export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText, onState }: Props) {
+export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, submit, onSelect, onEditText, onEditImage, onImage, onAction, onState }: Props) {
   const multiple = selectedIds.length > 1;
   const group = slide.groups?.find(g => g.objectIds.length === selectedIds.length && g.objectIds.every(id => selectedIds.includes(id)));
   const fieldReadOnly = readOnly || Boolean(element?.locked);
   const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
   const textLayout = element?.type === 'text' ? layoutText(element, measureText) : undefined;
+  const picture = element?.type === 'image' ? imageOptions(element) : undefined;
   function controls(ids: string[], name: string) {
     const members = slide.elements.filter(e => ids.includes(e.id));
     const locked = members.some(e => e.locked), hidden = members.every(e => e.hidden), controlsDisabled = readOnly;
@@ -23,7 +26,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
   const style = (patch: Partial<Element['style']>, base = deck) => {
     if (element) submit([{ type: 'setStyle', slideId: slide.id, objectId: element.id, style: patch }], base);
   };
-  return <div className="property-panel">
+  return <div className="property-panel"><div className="property-fields">
     {readOnly && <div className="notice purple">正在查看 Agent 草稿，返回正式稿后可编辑。</div>}
     {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，解锁后可编辑或删除。</div>}
     <section className="panel-section">
@@ -69,6 +72,11 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
       {textLayout?.overflow && <div className="text-overflow-warning" role="status"><span>文字超出文本框，请调整大小、字号或行距。</span>{textLayout.height > element.geometry.height && textLayout.height <= 1440 && <button disabled={fieldReadOnly} onClick={() => submit([{ type: 'setGeometry', slideId: slide.id, objectId: element.id, geometry: { height: Math.max(4, Math.ceil(textLayout.height)) } }])}>适应文字高度</button>}</div>}
       <button className="text-action" disabled={fieldReadOnly} onClick={() => onEditText(element)}>在画布中编辑</button>
     </section>}
+    {element?.type === 'image' && picture && <section className="panel-section image-panel"><div className="section-title">图片</div>
+      <label className="field-label">图框显示方式</label><select className="field-input" aria-label="图片显示方式" value={picture.fit} disabled={fieldReadOnly} onChange={event => onImage({ fit: event.target.value as typeof picture.fit })}>{(['contain', 'cover', 'stretch'] as const).map(fit => <option key={fit} value={fit}>{imageFitLabels[fit]}</option>)}</select>
+      <div className="image-panel-actions"><button disabled={fieldReadOnly} onClick={() => onEditImage(element)}>裁剪图片</button><button disabled={fieldReadOnly} onClick={() => onAction('replaceImage')}>替换图片</button></div>
+      <button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('resetImage')}>恢复完整原图</button><p className="rich-text-help">保留图框与原图，可重新调整裁剪。</p>
+    </section>}
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>
       {element.type !== 'image' && <>
@@ -77,7 +85,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
       </>}
       <label className="field-label">不透明度</label><CommitField label="不透明度" type="number" min={0} max={100} value={Math.round(element.style.opacity * 100)} deck={deck} disabled={fieldReadOnly} onCommit={(value, base) => style({ opacity: Number(value) / 100 }, base)} />
     </section>}
-    <section className="panel-section layer-section">
+    </div><section className="panel-section layer-section">
       <div className="section-title"><span><Layers size={14} /> 页面对象</span><span className="tiny-label">{slide.elements.length}</span></div>
       {slide.elements.length === 0 && <p className="muted">从工具栏插入第一个对象。</p>}
       {selectionUnits(slide, slide.elements.map(e => e.id)).reverse().map(unit => {
@@ -85,7 +93,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, sub
         const rows = [...unit.objectIds].reverse().map(id => {
           const item = slide.elements.find(e => e.id === id)!;
           const Icon = item.type === 'text' ? Type : item.type === 'image' ? Image : Square;
-          return <div className={`layer-entry ${item.hidden ? 'is-hidden' : ''}`} key={item.id}><button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onDoubleClick={() => { if (item.type === 'text' && !readOnly && !item.locked) onEditText(item); }}><Icon size={14} /><span>{item.name}</span></button>{controls([item.id], item.name)}</div>;
+          return <div className={`layer-entry ${item.hidden ? 'is-hidden' : ''}`} key={item.id}><button className={`layer-row ${selectedIds.includes(item.id) ? 'selected' : ''}`} aria-pressed={selectedIds.includes(item.id)} onClick={event => onSelect(item.id, event.shiftKey || event.ctrlKey || event.metaKey)} onDoubleClick={() => { if (!readOnly && !item.locked) { if (item.type === 'text') onEditText(item); if (item.type === 'image') onEditImage(item); } }}><Icon size={14} /><span>{item.name}</span></button>{controls([item.id], item.name)}</div>;
         });
         return combined ? <div className="layer-group" key={unit.id}><div className="layer-entry"><button className={`layer-row group-row ${unit.objectIds.every(id => selectedIds.includes(id)) ? 'selected' : ''}`} aria-label={unit.name} aria-pressed={unit.objectIds.every(id => selectedIds.includes(id))} onClick={event => onSelect(unit.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Group size={14} /><span>{unit.name}</span><small>{unit.objectIds.length}</small></button>{controls(unit.objectIds, unit.name)}</div><div className="group-members">{rows}</div></div> : rows;
       })}

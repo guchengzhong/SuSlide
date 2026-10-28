@@ -1,6 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
-import { layoutText, type Deck, type Slide } from '@mappt/document';
+import { imageSize } from 'image-size';
+import { imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -43,7 +44,8 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
     } else if (element.type === 'image') {
       const asset = await getAsset(element.assetId!);
-      content = `<image href="data:${asset.mime};base64,${asset.data.toString('base64')}" width="${g.width}" height="${g.height}" preserveAspectRatio="none"/>`;
+      const size = imageSize(asset.data), { source: source, destination: d } = imageLayout(imageOptions(element), g, { width: size.width!, height: size.height! });
+      content = `<svg x="${d.x}" y="${d.y}" width="${d.width}" height="${d.height}" viewBox="${source.x} ${source.y} ${source.width} ${source.height}" preserveAspectRatio="none" overflow="hidden"><image href="data:${asset.mime};base64,${asset.data.toString('base64')}" width="${size.width}" height="${size.height}" preserveAspectRatio="none"/></svg>`;
     } else if (element.type === 'ellipse') {
       content = `<ellipse cx="${g.width / 2}" cy="${g.height / 2}" rx="${g.width / 2}" ry="${g.height / 2}" fill="${s.fill}" stroke="${s.stroke}" stroke-width="${s.strokeWidth}"/>`;
     } else {

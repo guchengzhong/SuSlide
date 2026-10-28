@@ -14,7 +14,14 @@ export function CommitField({ value, deck, onCommit, multiline = false, label, .
   const focused = useRef(false);
   const base = useRef(deck);
   const original = useRef(String(value));
-  useEffect(() => { if (!focused.current) setDraft(String(value)); }, [value]);
+  useEffect(() => {
+    if (!focused.current) setDraft(String(value));
+    else if (draft === original.current) {
+      // A field reached by Tab may focus before the previous field finishes saving.
+      // Refresh its baseline while untouched; keep the original baseline once typing starts.
+      base.current = deck; original.current = String(value); setDraft(String(value));
+    }
+  }, [value, deck]);
   const common = {
     value: draft, 'aria-label': label, disabled: props.disabled, readOnly: props.readOnly, className: props.className ?? 'field-input',
     onFocus: () => { focused.current = true; base.current = deck; original.current = String(value); },

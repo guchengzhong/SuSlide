@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
-import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Image as KonvaImage, Transformer } from 'react-konva';
-import { expandSelection, geometryBounds, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Transformer } from 'react-konva';
+import { expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 import { measureText, textFont } from './text.ts';
 
-const cache = new Map<string, Promise<HTMLImageElement>>();
-function UploadedImage({ assetId, ...props }: any) {
+function UploadedImage({ assetId, options, ...props }: any) {
   const [image, setImage] = useState<HTMLImageElement>();
   useEffect(() => {
     let active = true;
-    if (!cache.has(assetId)) cache.set(assetId, assetImage(assetId));
-    cache.get(assetId)!.then(value => { if (active) setImage(value); }).catch(() => { cache.delete(assetId); });
+    setImage(undefined);
+    void assetImage(assetId).then(value => { if (active) setImage(value); }).catch(() => {});
     return () => { active = false; };
   }, [assetId]);
-  return <KonvaImage image={image} {...props} />;
+  return <Shape {...props} fill="#000000" sceneFunc={context => {
+    if (!image) return;
+    const { source: s, destination: d } = imageLayout(options, props, { width: image.naturalWidth, height: image.naturalHeight });
+    context.drawImage(image, s.x, s.y, s.width, s.height, d.x, d.y, d.width, d.height);
+  }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, props.width, props.height); context.fillStrokeShape(shape); }} />;
 }
 type CanvasProps = {
   slide: Slide;
@@ -27,13 +30,14 @@ type CanvasProps = {
   snap?: boolean;
   onSelect?: (ids: string[]) => void;
   onEditText?: (element: Element) => void;
+  onEditImage?: (element: Element) => void;
   onGeometryStart?: () => void;
   onGeometry?: (changes: { id: string; geometry: Geometry }[]) => void;
   onContextMenu?: (point: { x: number; y: number }, ids: string[]) => void;
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[] };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [], readOnly = true, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const nodes = useRef(new Map<string, Konva.Node>());
   const stage = useRef<Konva.Stage>(null);
   const transformer = useRef<Konva.Transformer>(null);
@@ -184,7 +188,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
           draggable: !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),
-          onDblClick: () => { if (!readOnly && !element.locked && element.type === 'text') onEditText?.(element); },
+          onDblClick: () => { if (!readOnly && !element.locked) { if (element.type === 'text') onEditText?.(element); if (element.type === 'image') onEditImage?.(element); } },
           onDragStart: () => startGesture('drag', element.id),
           onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => dragMove(element.id, event),
           onDragEnd: finishGesture,
@@ -205,7 +209,7 @@ export function SlideCanvas({ slide, width, selectedIds = [], agentTargetIds = [
           }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
         if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={element.text}
           fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
-        if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} {...props} ref={ref} />;
+        if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} options={imageOptions(element)} {...props} ref={ref} />;
         if (element.type === 'ellipse') return <Ellipse key={element.id} ref={ref} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
           offsetX={0} offsetY={0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
         return <Rect key={element.id} ref={ref} {...props} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
