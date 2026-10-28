@@ -1,7 +1,7 @@
 import { Resvg } from '@resvg/resvg-js';
 import path from 'node:path';
 import { imageSize } from 'image-size';
-import { footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
+import { logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, layoutText, type Deck, type Slide } from '@mappt/document';
 import { getAsset } from './store.ts';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -21,7 +21,7 @@ function lines(text: string, width: number, size: number): string[] {
 export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> {
   slide = resolvedSlide(slide);
   const body: string[] = [`<rect width="1280" height="720" fill="${slide.background}"/>`];
-  for (const element of [...slide.elements, ...footerElements(deck, slide).map(f => f.element)]) {
+  for (const element of [...slide.elements, ...footerElements(deck, slide).map(f => f.element), ...logoElements(deck, slide)]) {
     if (element.hidden) continue;
     const g = element.geometry, s = element.style;
     const transform = `translate(${g.x} ${g.y}) rotate(${g.rotation} ${g.width / 2} ${g.height / 2})`;
@@ -43,6 +43,8 @@ export async function renderSlidePng(deck: Deck, slide: Slide): Promise<Buffer> 
       const text = wrapped.map((line, i) => `<tspan x="${x}" y="${offset + fontSize * (0.94 + i * (s.lineHeight ?? 1.2))}">${escape(line)}</tspan>`).join('');
       const family = s.fontFamily === 'Noto Sans CJK SC' ? 'Noto Sans SC' : s.fontFamily;
       content = `<defs><clipPath id="clip-${element.id}"><rect width="${g.width}" height="${g.height}"/></clipPath></defs><text clip-path="url(#clip-${element.id})" fill="${s.color}" font-family="${escape(family)}, sans-serif" font-size="${fontSize}" font-weight="${s.bold ? 700 : 400}" font-style="${s.italic ? 'italic' : 'normal'}" text-decoration="${s.underline ? 'underline' : 'none'}" text-anchor="${anchor}">${text}</text>`;
+    } else if (element.type === 'image' && !element.assetId) {
+      content = '';
     } else if (element.type === 'image') {
       const asset = await getAsset(element.assetId!);
       const size = imageSize(asset.data), { source: source, destination: d } = imageLayout(imageOptions(element), g, { width: size.width!, height: size.height! });

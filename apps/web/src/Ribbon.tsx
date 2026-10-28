@@ -9,7 +9,7 @@ import {
   ZoomOut, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
 import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
-import { attachedLine, imageOptions } from '@mappt/document';
+import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
 import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
@@ -22,8 +22,8 @@ export type RibbonAction =
   | 'distributeHorizontal' | 'distributeVertical'
   | 'rotateLeft' | 'rotateRight' | 'resetRotation'
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
-  | 'cropImage' | 'replaceImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
-  | 'restoreThemeStyle' | 'themeBackground' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
+  | 'cropImage' | 'replaceImage' | 'clearImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
+  | 'restoreThemeStyle' | 'themeBackground' | 'editLogo' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
   | 'presentStart' | 'presentCurrent' | 'openProperties' | 'openAgent'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
 export type SlideLayout = import('@mappt/document').LayoutName;
@@ -113,7 +113,6 @@ export function Ribbon(p: Props) {
     return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboard); };
   }, [menu]);
   const action = (name: RibbonAction) => () => act(name);
-  const layoutLabels: Record<SlideLayout, string> = { blank: '空白', title: '标题页', content: '标题与正文', columns: '双栏内容' };
   const menuItem = (label: string, Icon: LucideIcon, name: RibbonAction, disabled = false, shortcut?: string) =>
     <button role="menuitem" disabled={disabled} onClick={action(name)}><Icon size={16} /><span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}</button>;
   const slideControls = <>
@@ -177,10 +176,10 @@ export function Ribbon(p: Props) {
         <Group title="基础形状"><div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={RectangleHorizontal} disabled={p.readOnly} onClick={action('addRoundRect')}>圆角矩形</Button></div><div className="ribbon-stack"><Button icon={Circle} disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button><Button icon={Triangle} disabled={p.readOnly} onClick={action('addTriangle')}>三角形</Button></div></Group>
         <Group title="线条与连接"><div className="ribbon-stack"><Button icon={Minus} disabled={p.readOnly} onClick={action('addLine')}>直线</Button><Button icon={MoveUpRight} disabled={p.readOnly} onClick={action('addArrow')}>箭头</Button></div><Button icon={Cable} large disabled={p.readOnly || p.selectedCount !== 2} onClick={action('connectObjects')}>连接所选对象</Button></Group>
         <Group title="页眉与页脚"><Button icon={Hash} large disabled={p.readOnly} onClick={action('editFooter')}>页码与页脚</Button></Group>
-        <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}</Group>
+        <Group title="新建页面版式" className="layout-gallery">{(['title', 'content', 'columns'] as SlideLayout[]).map(layout => <button key={layout} disabled={p.readOnly} className="layout-choice" onClick={() => p.onNewSlide(layout)}><span className={`layout-mini ${layout}`}><i /><i /><i /></span><span>{layoutLabels[layout]}</span></button>)}<Button icon={LayoutTemplate} disabled={p.readOnly} aria-haspopup="menu" onClick={event => toggleMenu('layouts', event)}>更多版式</Button></Group>
       </>}
       {tab === 'design' && <>
-        <Group title="整稿样式"><Button icon={Palette} large disabled={p.readOnly} onClick={action('editTheme')}>整稿主题</Button></Group>
+        <Group title="整稿样式"><Button icon={Palette} large disabled={p.readOnly} onClick={action('editTheme')}>整稿主题</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('editLogo')}>整稿 Logo</Button></Group>
         <Group title="当前页配色" className="palette-gallery">{pagePalettes.map(palette => <button key={palette.name} aria-label={palette.name} disabled={p.readOnly} className="palette-choice" onClick={() => p.onPalette(palette)} title={`应用${palette.name}到当前页，保留内容与位置`}><span className="palette-mini" aria-hidden="true" style={{ background: palette.background }}><b style={{ color: palette.heading }}>Aa</b><i style={{ background: palette.accent }} /><i style={{ background: palette.text }} /></span><span>{palette.name}</span></button>)}</Group>
         <Group title="背景"><div className="ribbon-stack"><label className={`ribbon-background-control ${p.readOnly ? 'disabled' : ''}`}><span style={{ background: p.slide.background }} /><span>背景颜色</span><ColorInput key={p.slide.id} aria-label="功能区页面背景" disabled={p.readOnly} value={p.slide.background} onChange={event => p.onBackground(event.target.value)} /></label><Button icon={Square} disabled={p.readOnly} onClick={() => p.onBackground('#FFFFFF')}>恢复白色</Button><Button icon={Palette} disabled={p.readOnly || !p.deck.theme} onClick={action('themeBackground')}>使用主题背景</Button></div></Group>
         <Group title="页面"><div className="ribbon-page-ratio"><span /><div>宽屏<br /><strong>16:9</strong></div></div></Group>
@@ -198,7 +197,8 @@ export function Ribbon(p: Props) {
         <Group title="位置与大小"><div className="ribbon-geometry-grid">{(['x', 'y', 'width', 'height'] as const).map((field, i) => <label key={field}><span>{['X', 'Y', '宽', '高'][i]}</span><CommitField label={`功能区${field}`} type="number" value={p.element ? Math.round(p.element.geometry[field]) : ''} placeholder="—" className="ribbon-geometry-input" deck={p.deck} disabled={singleDisabled || (p.element?.type === 'line' && field === 'height')} onCommit={(value, base) => p.onGeometry({ [field]: Number(value) }, base)} /></label>)}</div></Group>
       </>}
       {tab === 'picture' && <>
-        <Group title="图片调整"><Button icon={Crop} large disabled={objectDisabled} onClick={action('cropImage')}>裁剪图片</Button><div className="ribbon-stack"><Button icon={ImagePlus} disabled={objectDisabled} onClick={action('replaceImage')}>替换图片</Button><Button icon={RefreshCw} disabled={objectDisabled} onClick={action('resetImage')}>恢复完整原图</Button></div></Group>
+        <Group title="图片调整"><Button icon={Crop} large disabled={objectDisabled || !p.element?.assetId} onClick={action('cropImage')}>裁剪图片</Button><div className="ribbon-stack"><Button icon={ImagePlus} disabled={objectDisabled} onClick={action('replaceImage')}>{p.element?.assetId ? '替换图片' : '添加图片'}</Button><Button icon={RefreshCw} disabled={objectDisabled || !p.element?.assetId} onClick={action('resetImage')}>恢复完整原图</Button></div></Group>
+        <Group title="图框内容"><Button icon={Trash2} large disabled={objectDisabled || !p.element?.assetId} onClick={action('clearImage')}>清空图框</Button></Group>
         <Group title="图框显示"><Button icon={Maximize2} large active={Boolean(p.element && imageOptions(p.element).fit === 'contain')} disabled={objectDisabled} onClick={action('imageContain')}>适应</Button><Button icon={Square} large active={Boolean(p.element && imageOptions(p.element).fit === 'cover')} disabled={objectDisabled} onClick={action('imageCover')}>填充</Button><Button icon={ArrowLeftRight} large active={Boolean(p.element && imageOptions(p.element).fit === 'stretch')} disabled={objectDisabled} onClick={action('imageStretch')}>拉伸</Button></Group>
         <Group title="图片层级"><div className="ribbon-stack"><Button icon={BringToFront} disabled={objectDisabled} onClick={action('front')}>置于顶层</Button><Button icon={SendToBack} disabled={objectDisabled} onClick={action('back')}>置于底层</Button></div></Group>
       </>}
@@ -220,7 +220,7 @@ export function Ribbon(p: Props) {
     </div>
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
       {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck')}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}</>}
-      {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(['blank', 'title', 'content', 'columns'] as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
+      {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(Object.keys(layoutSlots) as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
       {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
     </div>}
   </div>;

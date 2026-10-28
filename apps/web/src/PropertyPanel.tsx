@@ -54,7 +54,7 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
         <CommitField label="旋转角度" type="number" value={element.geometry.rotation} deck={deck} disabled={fieldReadOnly || attachedLine(element)} onCommit={(value, base) => geometry('rotation', value, base)} />
       </>}
     </section>
-    {role && element && <section className="panel-section"><div className="section-title">{placeholderLabels[role]}占位符</div><p className="rich-text-help">切换版式时按此角色排版，重置版式可恢复位置和字号。转为普通文本框后可自由组合。</p><button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('detachPlaceholder')}>转为普通文本框</button></section>}
+    {role && element && <section className="panel-section"><div className="section-title">{placeholderLabels[role]}占位符</div><p className="rich-text-help">{element.type === 'image' ? '重置版式可恢复图框位置和尺寸，保留原图与裁剪。' : '切换版式时按此角色排版，重置版式可恢复位置和字号。'}转为普通对象后可自由组合。</p><button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('detachPlaceholder')}>{element.type === 'image' ? element.assetId ? '转为普通图片' : '转为普通图框' : '转为普通文本框'}</button></section>}
     {element?.connector && <section className="panel-section connector-panel"><div className="section-title">连接与箭头</div>
       <p className="rich-text-help">拖动线两端的圆点，可吸附到对象边缘。连接后随目标移动。</p>
       {(['start', 'end'] as const).map(which => {
@@ -89,8 +89,8 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
     </section>}
     {element?.type === 'image' && picture && <section className="panel-section image-panel"><div className="section-title">图片</div>
       <label className="field-label">图框显示方式</label><select className="field-input" aria-label="图片显示方式" value={picture.fit} disabled={fieldReadOnly} onChange={event => onImage({ fit: event.target.value as typeof picture.fit })}>{(['contain', 'cover', 'stretch'] as const).map(fit => <option key={fit} value={fit}>{imageFitLabels[fit]}</option>)}</select>
-      <div className="image-panel-actions"><button disabled={fieldReadOnly} onClick={() => onEditImage(element)}>裁剪图片</button><button disabled={fieldReadOnly} onClick={() => onAction('replaceImage')}>替换图片</button></div>
-      <button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('resetImage')}>恢复完整原图</button><p className="rich-text-help">保留图框与原图，可重新调整裁剪。</p>
+      <div className="image-panel-actions"><button disabled={fieldReadOnly || !element.assetId} onClick={() => onEditImage(element)}>裁剪图片</button><button disabled={fieldReadOnly} onClick={() => onAction('replaceImage')}>{element.assetId ? '替换图片' : '添加图片'}</button></div>
+      <button className="text-action" disabled={fieldReadOnly || !element.assetId} onClick={() => onAction('resetImage')}>恢复完整原图</button><p className="rich-text-help">{element.assetId ? '保留图框与原图，可重新调整裁剪。' : '双击图框或点击添加图片，保留图框位置与尺寸。'}</p>{element.assetId && <button className="text-action" disabled={fieldReadOnly} onClick={() => onAction('clearImage')}>清空图框</button>}
     </section>}
     {element && element.type !== 'text' && <section className="panel-section">
       <div className="section-title">外观</div>

@@ -6,6 +6,7 @@ import { SlideCanvas } from './Canvas.tsx';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
 import { ImageCropDialog } from './ImageCropDialog.tsx';
+import { LogoDialog } from './LogoDialog.tsx';
 import { LayoutDialog } from './LayoutDialog.tsx';
 import { ThemeDialog } from './ThemeDialog.tsx';
 import { FooterDialog } from './FooterDialog.tsx';
@@ -31,6 +32,7 @@ export function App() {
   const [processing, setProcessing] = useState<string | null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
+  const [logoBase, setLogoBase] = useState<Deck | null>(null);
   const [layoutBase, setLayoutBase] = useState<{ deck: Deck; slideId: string } | null>(null);
   const [themeBase, setThemeBase] = useState<Deck | null>(null);
   const [footerBase, setFooterBase] = useState<Deck | null>(null);
@@ -58,9 +60,12 @@ export function App() {
   const busy = useRef(false);
   const activeEdits = useRef(0);
   const commandContext = useRef('');
+  const lastPage = useRef({ deckId: '', index: 0 });
   const proposal = proposals.find(p => p.id === previewId);
   const viewDeck = proposal?.draft ?? deck;
-  const sourceSlide = viewDeck?.slides.find(s => s.id === slideId) ?? viewDeck?.slides[0];
+  const fallbackIndex = lastPage.current.deckId === viewDeck?.id ? Math.min(lastPage.current.index, (viewDeck?.slides.length ?? 1) - 1) : 0;
+  const sourceSlide = viewDeck?.slides.find(s => s.id === slideId) ?? viewDeck?.slides[fallbackIndex];
+  if (viewDeck && sourceSlide) lastPage.current = { deckId: viewDeck.id, index: viewDeck.slides.findIndex(s => s.id === sourceSlide.id) };
   const slide = useMemo(() => sourceSlide ? resolvedSlide(sourceSlide) : undefined, [sourceSlide]);
   const selection = slide?.elements.filter(item => selectedIds.includes(item.id)) ?? [];
   const selectionLocked = selection.some(item => item.locked);
@@ -101,7 +106,7 @@ export function App() {
   }, [loading]);
   useEffect(() => {
     setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
-    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); latestFollowed.current = null;
+    setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
     setPreviewId(value.id); openPanel('agent'); setTextEdit(null);
@@ -231,6 +236,7 @@ export function App() {
   }
   function editImage(value: Element) {
     if (!deck || !slide || readOnly || value.type !== 'image' || value.locked) return;
+    if (!value.assetId) { imageReplacement.current = { element: structuredClone(value), slideId: slide.id, base: structuredClone(deck) }; imageInput.current?.click(); return; }
     setFollow(false); setSelectedId(value.id); setImageEdit({ element: structuredClone(value), slideId: slide.id, base: structuredClone(deck) });
   }
   function changeImage(image: ImagePatch) {
@@ -410,6 +416,7 @@ export function App() {
       else notify('所有修改已自动保存');
       return;
     }
+    if (action === 'editLogo') { if (deck && !readOnly) setLogoBase(structuredClone(deck)); return; }
     if (action === 'editLayout') { if (deck && slide && !readOnly) setLayoutBase({ deck: structuredClone(deck), slideId: slide.id }); return; }
     if (action === 'resetLayout') {
       if (deck && slide?.layout && !readOnly) { const layout = { type: slide.layout.type, slots: Object.fromEntries(layoutSlots[slide.layout.type].map(spec => [spec.role, slide.layout?.slots[spec.role] ?? uid('object')])) }; void edit([{ type: 'applyLayout', slideId: slide.id, layout }]); } return;
@@ -446,6 +453,7 @@ export function App() {
     if (action === 'addImage') { imageReplacement.current = null; imageInput.current?.click(); return; }
     if (action === 'cropImage') { if (element) editImage(element); return; }
     if (action === 'replaceImage') { if (element?.type === 'image' && !readOnly && !element.locked && deck && slide) { imageReplacement.current = { element: structuredClone(element), slideId: slide.id, base: structuredClone(deck) }; imageInput.current?.click(); } return; }
+    if (action === 'clearImage') { changeImage({ assetId: null, crop: { ...fullCrop } }); return; }
     if (action === 'resetImage') { changeImage({ crop: { ...fullCrop }, fit: 'contain' }); return; }
     if (action === 'imageContain' || action === 'imageCover' || action === 'imageStretch') { changeImage({ fit: action === 'imageContain' ? 'contain' : action === 'imageCover' ? 'cover' : 'stretch' }); return; }
     if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') { changeLayer(action); return; }
@@ -557,6 +565,7 @@ export function App() {
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><span>版本 {deck?.revision ?? '—'}</span><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
     {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
+    {logoBase && <LogoDialog deck={logoBase} onClose={() => { setLogoBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async logo => Boolean(await edit([{ type: 'setLogo', logo }], logoBase))} />}
     {layoutBase && <LayoutDialog deck={layoutBase.deck} slideId={layoutBase.slideId} onClose={() => { setLayoutBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async layout => Boolean(await edit([{ type: 'applyLayout', slideId: layoutBase.slideId, layout }], layoutBase.deck))} />}
     {themeBase && <ThemeDialog deck={themeBase} onClose={() => { setThemeBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async theme => Boolean(await edit([{ type: 'setTheme', theme }], themeBase))} />}
     {footerBase && <FooterDialog deck={footerBase} onClose={() => { setFooterBase(null); area.current?.focus({ preventScroll: true }); }} onApply={async footer => Boolean(await edit([{ type: 'setFooter', footer }], footerBase))} />}

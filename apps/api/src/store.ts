@@ -44,7 +44,7 @@ async function readDeck(db: DB, id: string, lock = false): Promise<Deck> {
   return rows[0].state;
 }
 async function checkAssets(db: DB, ops: Operation[]) {
-  const ids = ops.flatMap(op => op.type === 'addElement' ? [op.element.assetId] : op.type === 'setImage' ? [op.image.assetId] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.assetId) : []).filter((id): id is string => Boolean(id));
+  const ids = ops.flatMap(op => op.type === 'setLogo' ? [op.logo?.assetId] : op.type === 'addElement' ? [op.element.assetId] : op.type === 'setImage' ? [op.image.assetId] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.assetId) : []).filter((id): id is string => Boolean(id));
   for (const id of new Set(ids)) {
     const { rowCount } = await db.query('SELECT id FROM assets WHERE id=$1', [id]);
     if (!rowCount) throw new DocumentError(422, 'ASSET_NOT_FOUND', '图片资源不存在', { assetId: id });

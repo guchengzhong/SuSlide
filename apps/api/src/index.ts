@@ -4,7 +4,7 @@ import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
-import { imageSize } from 'image-size';
+import { uploadImageAsset } from './assets.ts';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { batchSchema, DocumentError, idSchema, layoutWarnings } from '@mappt/document';
 import { exportPptx } from '@mappt/pptx';
@@ -70,19 +70,7 @@ app.post('/api/proposals/:id/:action', async (request, reply) => {
   if (result.proposal.status === 'conflict') return reply.code(409).send({ code: 'VERSION_CONFLICT', message: result.proposal.error, ...result });
   return result;
 });
-app.post('/api/assets', async request => {
-  const input = z.object({ name: z.string().min(1).max(200), mime: z.enum(['image/png', 'image/jpeg']), data: z.string().max(7_000_000) }).parse(request.body);
-  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(input.data)) throw new DocumentError(422, 'INVALID_IMAGE', '图片编码无效');
-  const data = Buffer.from(input.data, 'base64');
-  const png = input.mime === 'image/png' && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  const jpeg = input.mime === 'image/jpeg' && data[0] === 255 && data[1] === 216 && data[2] === 255;
-  if ((!png && !jpeg) || data.length > 5 * 1024 * 1024) throw new DocumentError(422, 'INVALID_IMAGE', '仅支持 5 MB 以内的 PNG/JPEG 图片');
-  try {
-    const size = imageSize(data);
-    if (!size.width || !size.height || size.width * size.height > 40_000_000) throw new Error('Image too large');
-  } catch { throw new DocumentError(422, 'INVALID_IMAGE', '图片损坏或尺寸超过 4000 万像素'); }
-  return store.saveAsset(input.name, input.mime, data);
-});
+app.post('/api/assets', async request => uploadImageAsset(request.body));
 app.get('/api/assets/:id', async (request, reply) => {
   const asset = await store.getAsset(params(request).id);
   return reply.header('X-Content-Type-Options', 'nosniff').type(asset.mime).send(asset.data);
@@ -92,6 +80,7 @@ app.get('/api/decks/:id/export.pptx', async (request, reply) => {
   const query = request.query as { revision?: string };
   if (query.revision && Number(query.revision) !== deck.revision) throw new DocumentError(409, 'VERSION_CONFLICT', '文稿已更新，请确认新版本后导出');
   const assets = new Map();
+  if (deck.logo) assets.set(deck.logo.assetId, await store.getAsset(deck.logo.assetId));
   for (const slide of deck.slides) for (const element of slide.elements) {
     if (element.assetId && !assets.has(element.assetId)) assets.set(element.assetId, await store.getAsset(element.assetId));
   }

@@ -287,3 +287,40 @@ test('MCP 可同批建立版式并填写新占位符，布局连续撤销保留�
   const undoContent = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_layout_content' });
   assert.equal(undoContent.deck.slides[0].layout, undefined); assert.equal(undoContent.deck.slides[0].elements.length, 1); assert.equal(undoContent.deck.slides[0].elements[0].text, '布局后手工保留的标题');
 });
+
+test('Agent 可上传资源并同批建立/填入图片占位符，清空后旧填图被拒绝', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id;
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+  const asset = await tool('image_upload', { deckId: deck.id, name: 'agent-original.png', mime: 'image/png', data }); createdAssets.push(asset.id);
+  assert.equal(asset.width, 1); assert.equal(asset.height, 1); assert.ok(asset.byteLength > 0); assert.equal((await request(`/api/decks/${deck.id}`)).revision, deck.revision);
+  const bad = await mcp.callTool({ name: 'image_upload', arguments: { deckId: deck.id, name: 'bad.png', mime: 'image/png', data: '%%' } }); assert.equal(bad.isError, true);
+  const snapshot = await tool('presentation_inspect', { deckId: deck.id }), pictureId = `slot_${deck.id}`, bodyId = `slot_body_${deck.id}`;
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: 'Agent 建立图文页', idempotencyKey: 'create_picture_slot', readSet: snapshot.slides[0].layoutDependencies,
+    ops: [{ type: 'applyLayout', slideId, layout: { type: 'picture', slots: { title: titleId, body: bodyId, picture: pictureId } } }, { type: 'setImage', slideId, objectId: pictureId, image: { assetId: asset.id } }] });
+  assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements.length, 1);
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_picture_slot' });
+  const object = await tool('object_get', { deckId: deck.id, slideId, objectId: pictureId }); assert.equal(object.placeholderRole, 'picture'); assert.equal(object.asset.id, asset.id);
+  const stale = await tool('proposal_create', { deckId: deck.id, title: '过期图片设置', idempotencyKey: 'stale_picture_options', readSet: [object.imageDependency], ops: [{ type: 'setImage', slideId, objectId: pictureId, image: { fit: 'contain' } }] });
+  const clear = await request(`/api/decks/${deck.id}/operations`, batch(applied.deck, [{ type: 'setImage', slideId, objectId: pictureId, image: { assetId: null } }]));
+  assert.equal(clear.deck.slides[0].elements.find((e: any) => e.id === pictureId).emptyImage, true);
+  const conflict = await request(`/api/proposals/${stale.proposalId}/apply`, { idempotencyKey: 'approve_stale_picture' }, 409); assert.equal(conflict.proposal.status, 'conflict');
+  const empty = await tool('object_get', { deckId: deck.id, slideId, objectId: pictureId }); assert.equal(empty.object.emptyImage, true); assert.equal(empty.asset, undefined); assert.equal(empty.imageDependency.field, 'image');
+  const restored = await request(`/api/decks/${deck.id}/undo/${clear.operation.id}`, { idempotencyKey: 'undo_clear_picture' }); assert.equal(restored.deck.slides[0].elements.find((e: any) => e.id === pictureId).assetId, asset.id);
+});
+
+test('MCP 统一 Logo 有独立资源/版本保护，批准与撤销保留其他正文修改', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
+  const asset = await tool('image_upload', { deckId: deck.id, name: 'brand.png', mime: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==' }); createdAssets.push(asset.id);
+  const snapshot = await tool('presentation_inspect', { deckId: deck.id }); assert.equal(snapshot.logo, null);
+  const logo = { assetId: asset.id, box: { x: 1080, y: 24, width: 120, height: 48 }, opacity: .75, showOnFirstSlide: true };
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: 'Agent 更新 Logo', idempotencyKey: 'logo_proposal', readSet: [snapshot.logoDependency], ops: [{ type: 'setLogo', logo }] });
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '同时手工更新的正文' }]));
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_logo' }); assert.equal(applied.deck.logo.assetId, asset.id); assert.equal(applied.deck.slides[0].elements[0].text, '同时手工更新的正文');
+  const undone = await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_shared_logo' }); assert.equal(undone.deck.logo, undefined); assert.equal(undone.deck.slides[0].elements[0].text, '同时手工更新的正文');
+  const redone = await request(`/api/decks/${deck.id}/undo/${undone.operation.id}`, { idempotencyKey: 'redo_shared_logo' });
+  const fresh = await tool('presentation_inspect', { deckId: deck.id }), stale = await tool('proposal_create', { deckId: deck.id, title: '旧 Logo', idempotencyKey: 'stale_shared_logo', readSet: [fresh.logoDependency], ops: [{ type: 'setLogo', logo: { ...logo, opacity: .5 } }] });
+  const removed = (await request(`/api/decks/${deck.id}/operations`, batch(redone.deck, [{ type: 'setLogo', logo: null }]))).deck as Deck;
+  await request(`/api/proposals/${stale.proposalId}/apply`, { idempotencyKey: 'approve_stale_logo' }, 409);
+  await request(`/api/decks/${deck.id}/operations`, batch(removed, [{ type: 'setLogo', logo: { ...logo, assetId: 'missing_logo_asset' } }]), 422);
+  assert.equal((await request(`/api/decks/${deck.id}`)).revision, removed.revision);
+});

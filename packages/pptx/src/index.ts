@@ -1,6 +1,6 @@
 import pptxgen from 'pptxgenjs';
 import { imageSize } from 'image-size';
-import { footerElements, resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
+import { logoElements, footerElements, resolvedSlide, imageLayout, imageOptions, listMarkers, resolveRunStyle, type Deck, type Element, type ImageLayout } from '@mappt/document';
 import { addNativeObjectMetadata } from './groups.ts';
 
 export type ImageAsset = { id: string; mime: string; data: Buffer };
@@ -31,7 +31,7 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
     const page = resolvedSlide(source);
     const slide = pptx.addSlide();
     slide.background = { color: page.background.slice(1) };
-    for (const element of [...page.elements, ...footerElements(deck, page).map(f => f.element)]) {
+    for (const element of [...page.elements, ...footerElements(deck, page).map(f => f.element), ...logoElements(deck, page)]) {
       const g = element.geometry;
       const style = element.style;
       const position = { x: g.x / 96, y: g.y / 96, w: g.width / 96, h: g.height / 96,
@@ -42,6 +42,10 @@ export async function exportPptx(deck: Deck, assets: Map<string, ImageAsset>) {
           lineSpacingMultiple: style.lineHeight ?? 1.2, color: style.color.slice(1), align: style.align, valign: style.valign ?? 'top',
           margin: 0, breakLine: false, paraSpaceAfter: 0, transparency: (1 - style.opacity) * 100, lang: 'zh-CN' });
       } else if (element.type === 'image') {
+        if (!element.assetId) {
+          slide.addShape(pptx.ShapeType.rect, { ...position, fill: { color: 'FFFFFF', transparency: 100 }, line: { color: 'FFFFFF', transparency: 100 } });
+          continue;
+        }
         const asset = assets.get(element.assetId!);
         if (!asset) throw new Error(`Missing image asset: ${element.assetId}`);
         const size = imageSize(asset.data);

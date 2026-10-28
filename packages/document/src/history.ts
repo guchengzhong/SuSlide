@@ -19,7 +19,8 @@ function slideValue(slide: Slide) {
 export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'targetId' | 'field'>): unknown {
   const { targetId, field } = dependency;
   if (targetId === deck.id) {
-    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue), ...(deck.theme ? { theme: deck.theme } : {}), ...(JSON.stringify(footerOptions(deck)) !== JSON.stringify(defaultFooter) ? { footer: footerOptions(deck) } : {}) };
+    if (field === 'all') return { id: deck.id, title: deck.title, pageSize: deck.pageSize, slides: deck.slides.map(slideValue), ...(deck.theme ? { theme: deck.theme } : {}), ...(deck.logo ? { logo: deck.logo } : {}), ...(JSON.stringify(footerOptions(deck)) !== JSON.stringify(defaultFooter) ? { footer: footerOptions(deck) } : {}) };
+    if (field === 'logo') return deck.logo ?? null;
     if (field === 'theme') return deck.theme ?? null;
     if (field === 'footer') return footerOptions(deck);
     if (field === 'title') return deck.title;
@@ -44,7 +45,7 @@ export function dependencyValue(deck: Deck, dependency: Pick<Dependency, 'target
     if (field === 'connector') return element.connector;
     if (field === 'geometry') return element.geometry;
     if (field === 'state') return { locked: Boolean(element.locked), hidden: Boolean(element.hidden) };
-    if (field === 'image') return { assetId: element.assetId, ...imageOptions(element) };
+    if (field === 'image') return { assetId: element.assetId ?? null, ...(element.emptyImage ? { emptyImage: true } : {}), ...imageOptions(element) };
   }
   return undefined;
 }
@@ -57,6 +58,7 @@ export function operationAffectsDependency(deck: Deck, op: Operation, dependency
   if (op.type === 'setTheme') return (field === 'theme' && targetId === deck.id) || (op.applyToContent !== false && Boolean(slide) && ['style', 'background', 'all'].includes(field));
   if (op.type === 'addSlide' || op.type === 'deleteSlide') return (field === 'slides' && targetId === deck.id) || slide?.id === op.slideId;
   if (field === 'slides') return targetId === deck.id && op.type === 'reorderSlides';
+  if (field === 'logo') return targetId === deck.id && op.type === 'setLogo';
   if (field === 'footer') return targetId === deck.id && op.type === 'setFooter';
   if (field === 'title') return targetId === deck.id && op.type === 'renameDeck';
   if (field === 'all') {

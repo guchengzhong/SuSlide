@@ -55,7 +55,7 @@ test('拒绝跨页/组合/非文本/重复角色；锁定占位符不能被改�
   assert.throws(() => apply(cross, [{ type: 'setLayout', slideId: 'slide', layout: { type: 'title', slots: { title: 'foreign' } } }]));
   const detached = apply(deck, detachPlaceholders(deck.slides[0], ['title'])).deck;
   const grouped = apply(detached, [{ type: 'groupElements', slideId: 'slide', groupId: 'grouped_text', name: '组合', objectIds: ['title', 'custom'] }]).deck;
-  assert.throws(() => apply(grouped, [{ type: 'applyLayout', slideId: 'slide', layout: content }]), /未锁定、未组合/);
+  assert.throws(() => apply(grouped, [{ type: 'applyLayout', slideId: 'slide', layout: content }]), /未锁定且未组合/);
   assert.throws(() => apply(deck, [{ type: 'groupElements', slideId: 'slide', groupId: 'group', name: '非法组合', objectIds: ['title', 'custom'] }]), /占位符不能组合/);
   const locked = apply(deck, [{ type: 'setObjectState', slideId: 'slide', objectId: 'title', state: { locked: true } }]).deck;
   assert.throws(() => apply(locked, [{ type: 'applyLayout', slideId: 'slide', layout: content }]));

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
 import { measureText, textFont } from './text.ts';
 
@@ -246,6 +246,12 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
         if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={prompt || element.text}
           fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={prompt ? '#8893A6' : s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
+        if (element.type === 'image' && !element.assetId) return <Shape key={element.id} ref={ref} {...props} opacity={element.hidden ? 0 : 1} fill="#8893A6" sceneFunc={(context, shape) => {
+          if (readOnly && !showPlaceholders) return;
+          const w = shape.width(), h = shape.height();
+          context.save(); context.setAttr('strokeStyle', '#A9B2C2'); context.setAttr('lineWidth', 1 / scale); context.setLineDash([6 / scale, 5 / scale]); context.strokeRect(1, 1, w - 2, h - 2); context.setLineDash([]);
+          context.setAttr('font', `${Math.min(24, Math.max(12, w / 18))}px Noto Sans SC`); context.setAttr('fillStyle', '#8893A6'); context.setAttr('textAlign', 'center'); context.fillText('双击添加图片', w / 2, h / 2 + 8); context.restore();
+        }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
         if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} options={imageOptions(element)} {...props} ref={ref} />;
         if (element.type === 'line') return <Shape key={element.id} ref={ref} {...props} stroke={s.stroke} strokeWidth={s.strokeWidth} fill={s.stroke}
           sceneFunc={(context, shape) => {
@@ -259,6 +265,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
       })}
       {deck && footerElements(deck, slide).map(({ element: e }) => <Text key={e.id} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} text={e.text} fontFamily={e.style.fontFamily} fontSize={e.style.fontSizePt * 96 / 72} fill={e.style.color} align={e.style.align} verticalAlign="middle" listening={false} />)}
+      {deck && logoElements(deck, slide).map(e => <UploadedImage key={e.id} assetId={e.assetId} options={imageOptions(e)} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} opacity={e.style.opacity} listening={false} />)}
       {showGuides && <><Line points={[640, 0, 640, 720]} stroke="#D28CAA" strokeWidth={1 / scale} dash={[6 / scale, 5 / scale]} listening={false} /><Line points={[0, 360, 1280, 360]} stroke="#D28CAA" strokeWidth={1 / scale} dash={[6 / scale, 5 / scale]} listening={false} /></>}
       {snapGuides.map(guide => <Line key={guide.axis} points={guide.axis === 'x' ? [guide.position, 0, guide.position, 720] : [0, guide.position, 1280, guide.position]}
         stroke="#C5532F" strokeWidth={1 / scale} dash={[4 / scale, 3 / scale]} listening={false} />)}

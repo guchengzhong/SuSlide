@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { slideLayoutSchema, layoutOperations, layoutLabels, placeholderRole, type SlideLayout } from './layouts.ts';
+import { logoSchema, type Logo } from './logo.ts';
+export { logoSchema, logoElements, defaultLogoBox, type Logo } from './logo.ts';
+import { slideLayoutSchema, layoutOperations, layoutLabels, layoutSlots, layoutChangedObjectIds, placeholderRole, type SlideLayout } from './layouts.ts';
 export { slideLayoutSchema, layoutNameSchema, placeholderRoleSchema, layoutOperations, layoutLabels, placeholderLabels, layoutSlots, placeholderRole, detachPlaceholders, copySlideLayout, type SlideLayout, type LayoutName, type PlaceholderRole } from './layouts.ts';
 import { themeSchema, themeBindingsSchema, themeBindings, themeOperations, themedStyle, type Theme } from './theme.ts';
 export { themeSchema, themeBindingsSchema, themeBindings, defaultThemeBindings, themedStyle, themeOperations, themeOptions, themes, defaultTheme, type Theme, type ThemeBindings } from './theme.ts';
@@ -48,13 +50,15 @@ export const elementInputSchema = z.object({
   text: z.string().max(10000),
   paragraphs: richTextSchema.optional(),
   assetId: idSchema.optional(),
+  emptyImage: z.literal(true).optional(),
   image: imageOptionsSchema.optional(),
   connector: connectorSchema.optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
   style: styleSchema,
-}).refine(e => e.type !== 'image' || Boolean(e.assetId), '图片必须引用已上传的资源')
+}).refine(e => e.type !== 'image' || (Boolean(e.assetId) !== Boolean(e.emptyImage)), '图片必须引用资源，或显式声明为空图框')
+  .refine(e => !e.emptyImage || e.type === 'image', '空图框仅用于图片对象')
   .refine(e => !e.paragraphs || (e.type === 'text' && plainText(e.paragraphs) === e.text), '段落必须属于文本框，且纯文本需与段落内容一致')
   .refine(e => !e.image || e.type === 'image', '裁剪和适应方式只用于图片')
   .refine(e => (e.type === 'line') === Boolean(e.connector), '直线必须提供 connector 端点，其他对象不使用 connector');
@@ -89,13 +93,14 @@ export type Deck = {
   pageSize: { width: 1280; height: 720 };
   slides: Slide[];
   footer?: Footer;
+  logo?: Logo;
   theme?: Theme;
-  fieldVersions: { title: number; slides: number; footer?: number; theme?: number };
+  fieldVersions: { title: number; slides: number; footer?: number; logo?: number; theme?: number };
   deletedIds: Record<string, number>;
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
-  field: z.enum(['all', 'title', 'slides', 'footer', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
+  field: z.enum(['all', 'title', 'slides', 'footer', 'logo', 'theme', 'layout', 'name', 'background', 'elements', 'groups', 'text', 'geometry', 'style', 'state', 'image', 'connector']),
   version: z.number().int().positive(),
 });
 export type Dependency = z.infer<typeof dependencySchema>;
@@ -103,7 +108,7 @@ const geometryPatch = geometrySchema.partial().refine(p => Object.keys(p).length
 const stylePatch = styleSchema.partial().refine(p => Object.keys(p).length > 0, '缺少样式修改');
 export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidden: z.boolean().optional() }).refine(p => Object.keys(p).length > 0, '缺少对象状态修改');
 export type ObjectState = z.infer<typeof objectStateSchema>;
-const imagePatchSchema = z.object({ assetId: idSchema.optional(), crop: cropSchema.optional(), fit: imageFitSchema.optional() }).refine(p => Object.keys(p).length > 0, '缺少图片修改');
+const imagePatchSchema = z.object({ assetId: idSchema.nullable().optional(), crop: cropSchema.optional(), fit: imageFitSchema.optional() }).refine(p => Object.keys(p).length > 0, '缺少图片修改');
 export type ImagePatch = z.infer<typeof imagePatchSchema>;
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
@@ -126,6 +131,7 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('applyLayout'), slideId: idSchema, layout: slideLayoutSchema }),
   z.object({ type: z.literal('setLayout'), slideId: idSchema, layout: slideLayoutSchema.nullable() }),
   z.object({ type: z.literal('setTheme'), theme: themeSchema.nullable(), applyToContent: z.boolean().optional() }),
+  z.object({ type: z.literal('setLogo'), logo: logoSchema.nullable() }),
   z.object({ type: z.literal('setFooter'), footer: footerSchema }),
   z.object({ type: z.literal('renameDeck'), title: z.string().min(1).max(150) }),
 ]);
@@ -164,6 +170,7 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
     id: input.id, type: input.type,
     name: input.name ?? (input.type === 'text' ? '文本框' : input.type === 'image' ? '图片' : '形状'),
     text: input.paragraphs ? plainText(input.paragraphs) : input.text ?? '', assetId: input.assetId,
+    ...(input.emptyImage ? { emptyImage: true } : {}),
     ...(input.paragraphs ? { paragraphs: structuredClone(input.paragraphs) } : {}),
     ...(input.type === 'line' ? { connector: input.connector ? structuredClone(input.connector) : { start, end, endArrow: false } } : {}),
     ...(input.image ? { image: structuredClone(input.image) } : {}),
@@ -194,6 +201,7 @@ function elementOf(deck: Deck, slideId: string, id: string): Element {
 export function fieldVersion(deck: Deck, targetId: string, field: Dependency['field']): number {
   if (targetId === deck.id) {
     if (field === 'all') return deck.revision;
+    if (field === 'logo') return deck.fieldVersions.logo ?? 1;
     if (field === 'theme') return deck.fieldVersions.theme ?? 1;
     if (field === 'footer') return deck.fieldVersions.footer ?? 1;
     if (field === 'title' || field === 'slides') return deck.fieldVersions[field];
@@ -236,7 +244,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'setLayout': {
         add(op.slideId, 'layout'); add(op.slideId, 'groups');
         const previous = deck.slides.find(s => s.id === op.slideId)?.layout;
-        for (const objectId of [...Object.values(previous?.slots ?? {}), ...Object.values(op.layout?.slots ?? {})]) if (objectId && !inBatch.has(objectId)) add(objectId, 'state');
+        for (const objectId of layoutChangedObjectIds(previous, op.layout)) if (!inBatch.has(objectId)) add(objectId, 'state');
         break;
       }
       case 'setText': add(op.objectId, 'text'); break;
@@ -257,6 +265,7 @@ export function dependenciesFor(deck: Deck, ops: Operation[]): Dependency[] {
       case 'renameSlide': add(op.slideId, 'name'); break;
       case 'setBackground': add(op.slideId, 'background'); break;
       case 'setTheme': add(deck.id, op.applyToContent === false ? 'theme' : 'all'); break;
+      case 'setLogo': add(deck.id, 'logo'); break;
       case 'setFooter': add(deck.id, 'footer'); break;
       case 'renameDeck': add(deck.id, 'title'); break;
     }
@@ -330,6 +339,12 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (op.theme) deck.theme = structuredClone(op.theme); else delete deck.theme;
       deck.fieldVersions.theme = (deck.fieldVersions.theme ?? 1) + 1;
       details.push({ type: op.type, slideId: deck.slides[0].id, label: '切换整稿主题', before, after: op.theme?.name ?? '默认样式' });
+    } else if (op.type === 'setLogo') {
+      inverse.unshift({ type: 'setLogo', logo: deck.logo ? structuredClone(deck.logo) : null });
+      const before = deck.logo ? '显示整稿 Logo' : '未设置 Logo';
+      if (op.logo) deck.logo = structuredClone(op.logo); else delete deck.logo;
+      deck.fieldVersions.logo = (deck.fieldVersions.logo ?? 1) + 1;
+      details.push({ type: op.type, slideId: deck.slides[op.logo?.showOnFirstSlide === false ? Math.min(1, deck.slides.length - 1) : 0].id, label: op.logo ? '设置整稿 Logo' : '移除整稿 Logo', before, after: op.logo ? op.logo.showOnFirstSlide ? '所有页面显示' : '首页隐藏，其他页面显示' : '不显示 Logo' });
     } else if (op.type === 'setFooter') {
       const previous = footerOptions(deck);
       inverse.unshift({ type: 'setFooter', footer: previous });
@@ -379,7 +394,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
     } else {
       const slide = slideOf(deck, op.slideId);
       if (op.type === 'setLayout') {
-        const ids = new Set([...Object.values(slide.layout?.slots ?? {}), ...Object.values(op.layout?.slots ?? {})]);
+        const ids = layoutChangedObjectIds(slide.layout, op.layout);
         for (const id of ids) { const element = slide.elements.find(e => e.id === id); if (element) editable(element); }
         inverse.unshift({ type: 'setLayout', slideId: slide.id, layout: slide.layout ? structuredClone(slide.layout) : null });
         const before = slide.layout ? layoutLabels[slide.layout.type] : '自由排版';
@@ -387,7 +402,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         slide.fieldVersions.layout = (slide.fieldVersions.layout ?? 1) + 1;
         details.push({ type: op.type, slideId: slide.id, objectIds: Object.values(op.layout?.slots ?? {}).filter((id): id is string => Boolean(id)), label: '调整页面版式与占位符', before, after: op.layout ? layoutLabels[op.layout.type] : '自由排版' });
       } else if (op.type === 'groupElements') {
-        if (op.objectIds.some(id => placeholderRole(slide, id))) throw new DocumentError(422, 'PLACEHOLDER_GROUP', '占位符不能组合，请先转为普通文本框');
+        if (op.objectIds.some(id => placeholderRole(slide, id))) throw new DocumentError(422, 'PLACEHOLDER_GROUP', '占位符不能组合，请先转为普通对象');
         if (new Set(op.objectIds).size !== op.objectIds.length || op.objectIds.some(id => !slide.elements.some(e => e.id === id))) throw new DocumentError(422, 'INVALID_GROUP', '组合必须引用当前页中不同的对象');
         if (slide.groups?.some(g => g.objectIds.some(id => op.objectIds.includes(id)))) throw new DocumentError(422, 'OVERLAPPING_GROUPS', '对象已有组合，请先解组');
         const version = assertAvailableId(deck, op.groupId, Boolean(options.restore));
@@ -472,15 +487,16 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         } else if (op.type === 'setImage') {
           editable(element);
           if (element.type !== 'image') throw new DocumentError(422, 'NOT_IMAGE', '该对象不是图片');
-          const previous = imageOptions(element);
-          inverse.unshift({ ...op, image: { ...previous, assetId: element.assetId! } });
+          const previous = imageOptions(element), previousAsset = element.assetId;
+          inverse.unshift({ ...op, image: { ...previous, assetId: element.assetId ?? null } });
           const summary = (image: typeof previous) => `${imageFitLabels[image.fit]} · (${Math.round(image.crop.x * 100)}%, ${Math.round(image.crop.y * 100)}%) ${Math.round(image.crop.width * 100)}% × ${Math.round(image.crop.height * 100)}%`;
-          const before = summary(previous);
-          if (op.image.assetId) element.assetId = op.image.assetId;
+          const before = previousAsset ? `原图 · ${summary(previous)}` : '空图框';
+          if (op.image.assetId === null) { delete element.assetId; element.emptyImage = true; }
+          else if (op.image.assetId) { element.assetId = op.image.assetId; delete element.emptyImage; }
           element.image = imageOptionsSchema.parse({ crop: op.image.crop ?? previous.crop, fit: op.image.fit ?? previous.fit });
           const current = element.image;
-          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.image.assetId ? '替换' : '裁剪或调整'}${element.name}`,
-            before, after: summary(current) });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.image.assetId === null ? '清空' : op.image.assetId ? previousAsset ? '替换' : '填入' : '裁剪或调整'}${element.name}`,
+            before, after: element.assetId ? `${previousAsset !== element.assetId ? previousAsset ? '已替换原图 · ' : '已填入原图 · ' : ''}${summary(current)}` : '空图框' });
           element.fieldVersions.image = (element.fieldVersions.image ?? 1) + 1; element.version++;
         } else if (op.type === 'setConnector') {
           editable(element);
@@ -518,9 +534,9 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
   }
   deck.slides.forEach(slide => {
     checkGroups(slide);
-    if (slide.layout) for (const id of Object.values(slide.layout.slots)) {
-      const element = slide.elements.find(e => e.id === id);
-      if (!element || element.type !== 'text' || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合的文本框；删除前先移除占位符绑定', { objectId: id });
+    if (slide.layout) for (const [role, id] of Object.entries(slide.layout.slots)) {
+      const element = slide.elements.find(e => e.id === id), spec = layoutSlots[slide.layout.type].find(s => s.role === role);
+      if (!element || element.type !== spec?.kind || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
     }
     for (const element of slide.elements) if (element.connector) {
       for (const endpoint of [element.connector.start, element.connector.end]) if ('objectId' in endpoint) {

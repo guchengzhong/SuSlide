@@ -1,19 +1,21 @@
 import type JSZip from 'jszip';
 import { layoutSlots, placeholderRole, type Deck, type LayoutName, type PlaceholderRole } from '@mappt/document';
 const emu = (value: number) => Math.round(value * 9525);
-const kinds: Record<PlaceholderRole, string> = { title: 'title', subtitle: 'subTitle', body: 'body', body2: 'body' };
-const indexes: Record<PlaceholderRole, number> = { title: 0, subtitle: 1, body: 2, body2: 3 };
-const names: LayoutName[] = ['blank', 'title', 'content', 'columns'];
+const kinds: Record<PlaceholderRole, string> = { title: 'title', subtitle: 'subTitle', body: 'body', body2: 'body', picture: 'pic' };
+const indexes: Record<PlaceholderRole, number> = { title: 0, subtitle: 1, body: 2, body2: 3, picture: 4 };
+const names = Object.keys(layoutSlots) as LayoutName[];
 const ph = (role: PlaceholderRole) => `<p:ph type="${kinds[role]}" idx="${indexes[role]}"/>`;
 function layoutXml(name: LayoutName, themed: boolean): string {
   const shapes = layoutSlots[name].map((spec, index) => {
-    const g = spec.geometry, heading = spec.role === 'title';
+    const g = spec.geometry;
+    if (spec.kind === 'image') return `<p:sp><p:nvSpPr><p:cNvPr id="${index + 2}" name="picture"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${ph(spec.role)}</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(g.x)}" y="${emu(g.y)}"/><a:ext cx="${emu(g.width)}" cy="${emu(g.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr></p:sp>`;
+    const heading = spec.role === 'title';
     const color = themed ? `<a:schemeClr val="${heading ? 'dk1' : 'dk2'}"/>` : `<a:srgbClr val="${heading ? '17213B' : '68748D'}"/>`;
     const font = themed ? heading ? '+mj' : '+mn' : 'Noto Sans SC';
     const textStyle = `<a:solidFill>${color}</a:solidFill><a:latin typeface="${themed ? font + '-lt' : font}"/><a:ea typeface="${themed ? font + '-ea' : font}"/>`;
     return `<p:sp><p:nvSpPr><p:cNvPr id="${index + 2}" name="${spec.role}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${ph(spec.role)}</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(g.x)}" y="${emu(g.y)}"/><a:ext cx="${emu(g.width)}" cy="${emu(g.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/><a:lstStyle/><a:p><a:pPr algn="${spec.align === 'center' ? 'ctr' : 'l'}"><a:defRPr sz="${spec.fontSizePt * 100}" b="${spec.bold ? 1 : 0}">${textStyle}</a:defRPr></a:pPr><a:endParaRPr lang="zh-CN"/></a:p></p:txBody></p:sp>`;
   }).join('');
-  const type = { blank: 'blank', title: 'title', content: 'tx', columns: 'twoColTx' }[name];
+  const type = { blank: 'blank', title: 'title', content: 'tx', columns: 'twoColTx', agenda: 'tx', section: 'secHead', picture: 'picTx', closing: 'title' }[name];
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="${type}" preserve="1"><p:cSld name="Mappt_${name}"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
 }
 export async function addLayoutMetadata(zip: JSZip, deck: Deck) {
@@ -39,7 +41,7 @@ export async function addLayoutMetadata(zip: JSZip, deck: Deck) {
   for (const [index, slide] of deck.slides.entries()) {
     const filename = `ppt/slides/slide${index + 1}.xml`, entry = zip.file(filename)!;
     let xml = await entry.async('string');
-    xml = xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, node => {
+    xml = xml.replace(/<p:(sp|pic)\b[\s\S]*?<\/p:\1>/g, node => {
       const id = /<p:cNvPr\b[^>]*\bname="([^"]*)"/.exec(node)?.[1], role = id && placeholderRole(slide, id);
       return role ? node.replace(/<p:nvPr\b[^>]*(?:\/>|>[\s\S]*?<\/p:nvPr>)/, `<p:nvPr>${ph(role)}</p:nvPr>`) : node;
     });

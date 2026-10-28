@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 import { addLayoutMetadata } from './layouts.ts';
 import { addThemeMetadata } from './theme.ts';
 import { randomUUID } from 'node:crypto';
-import { footerElements, resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
+import { logoElements, placeholderRole, footerElements, resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
@@ -24,7 +24,7 @@ function paragraphMetadata(xml: string, element?: Element): string {
 function objectState(xml: string, element?: Element): string {
   if (element?.hidden) xml = xml.replace(/<p:cNvPr\b[^>]*>/, tag => tag.replace(/\/?\>$/, ending => ` hidden="1"${ending}`));
   if (element?.locked) {
-    const kind = element.type === 'image' ? 'Pic' : 'Sp', lockKind = kind.toLowerCase();
+    const kind = element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = kind.toLowerCase();
     const lockAttrs = 'noMove="1" noResize="1" noRot="1"';
     const tagPattern = new RegExp(`<p:cNv${kind}Pr\\b[^>]*(?:/>|>[\\s\\S]*?</p:cNv${kind}Pr>)`);
     xml = xml.replace(tagPattern, tag => {
@@ -37,7 +37,7 @@ function objectState(xml: string, element?: Element): string {
   return xml;
 }
 
-function imageMetadata(xml: string, nextId: () => number, element?: Element, layout?: ImageLayout): string {
+function imageMetadata(xml: string, nextId: () => number, element?: Element, layout?: ImageLayout, picturePlaceholder = false): string {
   if (element?.type !== 'image' || !element.image || !layout) return xml;
   const percent = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 100000);
   const c = layout.crop, d = layout.destination, g = element.geometry;
@@ -47,6 +47,14 @@ function imageMetadata(xml: string, nextId: () => number, element?: Element, lay
   const withCrop = /<a:srcRect\b[^>]*\/>/.test(xml) ? xml.replace(/<a:srcRect\b[^>]*\/>/, source) : xml.replace('<a:stretch>', source + '<a:stretch>');
   const picture = withCrop.replace(/<a:stretch>[\s\S]*?<\/a:stretch>/, stretch);
   if (Math.abs(d.x) < .001 && Math.abs(d.y) < .001 && Math.abs(d.width - g.width) < .001 && Math.abs(d.height - g.height) < .001) return picture;
+  if (picturePlaceholder) {
+    // Native picture placeholders cannot be grouped. WPS maps a picture fill to
+    // this inner path while retaining its outer frame and four connection sites.
+    const w = emu(g.width), h = emu(g.height), x = emu(d.x), y = emu(d.y), right = emu(d.x + d.width), bottom = emu(d.y + d.height);
+    const geometry = `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst><a:cxn ang="16200000"><a:pos x="hc" y="0"/></a:cxn><a:cxn ang="10800000"><a:pos x="0" y="vc"/></a:cxn><a:cxn ang="5400000"><a:pos x="hc" y="h"/></a:cxn><a:cxn ang="0"><a:pos x="w" y="vc"/></a:cxn></a:cxnLst><a:rect l="l" t="t" r="r" b="b"/><a:pathLst><a:path w="${w}" h="${h}"><a:moveTo><a:pt x="${x}" y="${y}"/></a:moveTo><a:lnTo><a:pt x="${right}" y="${y}"/></a:lnTo><a:lnTo><a:pt x="${right}" y="${bottom}"/></a:lnTo><a:lnTo><a:pt x="${x}" y="${bottom}"/></a:lnTo><a:close/></a:path></a:pathLst></a:custGeom>`;
+    if (!/<a:prstGeom\b/.test(picture)) throw new Error(`Missing generated picture geometry ${element.id}`);
+    return picture.replace(/<a:prstGeom\b[^>]*>[\s\S]*?<\/a:prstGeom>/, geometry);
+  }
   // WPS ignores fillRect insets on pictures. Keep the frame as a transparent native
   // group and place the original cropped picture inside it; no pixels are baked.
   const frameWidth = emu(g.width), frameHeight = emu(g.height), rotation = Math.round(((g.rotation % 360 + 360) % 360) * 60000);
@@ -85,7 +93,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
   const nodes = [...xml.matchAll(objectPattern)].map(match => {
     const id = /<p:cNvPr\b[^>]*\bname="([^"]*)"/.exec(match[0])?.[1];
     const element = slide.elements.find(e => e.id === id);
-    return { xml: imageMetadata(paragraphMetadata(objectState(match[0], element), element), () => nextId++, element, imageLayouts.get(id ?? '')), id };
+    return { xml: imageMetadata(paragraphMetadata(objectState(match[0], element), element), () => nextId++, element, imageLayouts.get(id ?? ''), Boolean(id && placeholderRole(slide, id) === 'picture')), id };
   });
   const targets = new Map<string, number>();
   for (const node of nodes) if (node.id) {
@@ -120,7 +128,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
+  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector));
   if (!deck.theme && !deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -128,7 +136,7 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLa
     const filename = `ppt/slides/slide${index + 1}.xml`;
     const entry = zip.file(filename);
     if (!entry) throw new Error(`Missing generated slide ${filename}`);
-    let xml = finalizeSlide(await entry.async('string'), slide, imageLayouts);
+    let xml = finalizeSlide(await entry.async('string'), { ...slide, elements: [...slide.elements, ...logoElements(deck, slide)] }, imageLayouts);
     const number = footerElements(deck, slide).find(f => f.kind === 'slideNumber');
     if (number) xml = xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, node => node.includes(`name="${number.element.id}"`)
       ? node.replace('<a:r>', `<a:fld id="{${randomUUID().toUpperCase()}}" type="slidenum">`).replace('</a:r>', '</a:fld>') : node);
