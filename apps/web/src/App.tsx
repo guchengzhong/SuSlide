@@ -37,6 +37,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [agentCellFocus, setAgentCellFocus] = useState<string | null>(null);
   const [follow, setFollow] = useState(false);
+  const [followAgentId,setFollowAgentId] = useState<string|null>(null);
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const [processing, setProcessing] = useState<string | null>(null);
@@ -124,7 +125,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     return () => observer.disconnect();
   }, [loading]);
   useEffect(() => {
-    setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);
+    setSlideId(deck?.slides[0]?.id ?? null); setSelectedId(null); setPreviewId(null);setFollow(false);setFollowAgentId(null);
     setUndoStack([]); setRedoStack([]); setTextEdit(null); setImageEdit(null); setFooterBase(null); setThemeBase(null); setLayoutBase(null); setLogoBase(null); setTableEdit(null); setChartEdit(null); setVersionsOpen(false); setShareOpen(false); setCommentContext(null); setCollaborationOpen(false); setPresenter(null); latestFollowed.current = null;
   }, [deck?.id]);
   function showProposal(value: Proposal, target?: OperationDetail) {
@@ -137,9 +138,11 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     setSelectedIds(detail?.objectIds ?? targetSlide?.groups?.find(g => g.id === detail?.objectId)?.objectIds ?? (detail?.objectId ? [detail.objectId] : []));
   }
   useEffect(() => {
-    if (!follow || !proposals[0] || proposals[0].status !== 'pending' || latestFollowed.current === proposals[0].id) return;
-    latestFollowed.current = proposals[0].id; showProposal(proposals[0]);
-  }, [proposals, follow]);
+    if(!follow)return;const next=followAgentId?proposals.find(p=>p.actor.id===followAgentId&&p.status==='pending'):proposals[0];
+    if(!next||next.status!=='pending'||latestFollowed.current===next.id)return;
+    if(textEdit||tableEdit||chartEdit||imageEdit||logoBase||layoutBase||themeBase||footerBase||versionsOpen||collaborationOpen||shareOpen||presenter){setFollow(false);notify('正在编辑或查看内容，已暂停跟随 Agent。新提案仍可在右侧审阅。');return}
+    latestFollowed.current=next.id;showProposal(next);
+  }, [proposals, follow, followAgentId, textEdit, tableEdit, chartEdit, imageEdit, logoBase, layoutBase, themeBase, footerBase, versionsOpen, collaborationOpen, shareOpen, presenter]);
   async function edit(ops: Operation[], base?: Deck, idempotencyKey?: string) {
     if (readOnly) { if (workspace.access && !workspace.access.canEdit) notify('当前没有编辑权限，候选内容仍保留。'); return null; }
     setFollow(false);
@@ -611,7 +614,10 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
         <div className="right-panel-content" onFocusCapture={() => { if (tab === 'properties') setFollow(false); }}>{deck && slide && (tab === 'properties' ? <PropertyPanel deck={deck} slide={slide} element={element} selectedIds={selection.map(item => item.id)} readOnly={readOnly} readOnlyLabel={!workspace.access?.canEdit && workspace.access ? `当前为${roleLabels[workspace.access.role]}，可以查看与导出文稿。` : proposal ? '正在查看 Agent 草稿，返回正式稿后可编辑。' : processing === 'undo' ? '正在撤销或重做，完成后即可编辑。' : '正在打开文稿…'}
           submit={(ops, base) => { void edit(ops, base); }} onSelect={chooseObject} onEditText={editText} onEditImage={editImage} onImage={changeImage} onAction={perform} onState={changeObjectState} />
           : tab==='comments' ? <CommentsPanel key={`${session.user.id}:${deck.id}`} deck={deck} slideId={slide.id} userId={session.user.id} canComment={Boolean(workspace.access?.canComment)} connected={workspace.connected} events={events} onLocate={id=>{setFollow(false);setPreviewId(null);setSlideId(id);setSelectedIds([]);}} onContext={(versionId,slideId)=>{setCommentContext({versionId,slideId});setVersionsOpen(true)}} refreshSummary={workspace.refreshComments} notify={notify}/> : <AgentPanel canReview={Boolean(workspace.access?.canEdit)} deck={deck} proposals={proposals} events={events} follow={follow} previewId={previewId} processing={processing}
-            onFollow={setFollow} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
+            userId={session.user.id} slideId={slide.id} selectedIds={selection.map(e=>e.id)} canRun={Boolean(workspace.access?.canEdit)&&!proposal&&!loading&&!processing} tasks={workspace.tasks} refreshTasks={workspace.refreshTasks}
+            onTaskCreated={task=>{if(deckRef.current?.id===task.deckId&&workspace.access?.canEdit&&!proposal){latestFollowed.current=null;setFollowAgentId(task.agentId);setFollow(true)}}}
+            onTaskProposal={id=>{const context=deck.id;void workspace.loadProposal(id).then(p=>{if(deckRef.current?.id===context&&p.deckId===context){setFollow(false);setFollowAgentId(null);showProposal(p)}}).catch(e=>notify(e.message))}}
+            onFollow={value=>{setFollowAgentId(null);setFollow(value)}} onPreview={showProposal} onDecide={(p, action) => { void decide(p, action); }} refresh={() => { void workspace.refresh(); }} notify={notify} />)}</div>
       </aside>}
     </main>
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><button className="status-notes" aria-label="显示演讲者备注" aria-pressed={view.notes} disabled={!deck} onClick={() => perform('toggleNotes')}><FileText size={12}/>备注</button><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><button className="status-version" aria-label="查看版本记录" disabled={loading || Boolean(processing)} onClick={() => perform('versionHistory')}>版本 {deck?.revision ?? '—'}</button><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>

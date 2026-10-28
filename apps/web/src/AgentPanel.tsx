@@ -1,7 +1,10 @@
 import { AlertCircle, Check, CheckCircle2, ChevronRight, Clock3, Copy, Eye, GitCompareArrows, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import type { Deck, OperationDetail } from '@mappt/document';
 import type { EventRecord, Proposal } from '../../api/src/store.ts';
 import { IconButton, timeLabel } from './ui.tsx';
+import { TaskPanel } from './TaskPanel.tsx';
+import type { AgentTask } from '../../api/src/tasks.ts';
 
 const toolLabels: Record<string, string> = {
   presentation_list: '查看文稿列表', presentation_create: '创建文稿', presentation_inspect: '读取页面结构',
@@ -18,12 +21,16 @@ export async function copyCodexInstruction(deck: Deck, notify: (text: string) =>
   catch { notify('剪贴板不可用，请在 Codex 中要求读取当前文稿并提交局部修改提案'); }
 }
 type Props = { deck: Deck; canReview: boolean; proposals: Proposal[]; events: EventRecord[]; follow: boolean; previewId: string | null;
+  userId:string;slideId:string;selectedIds:string[];canRun:boolean;tasks:AgentTask[];refreshTasks:()=>Promise<void>;onTaskCreated:(task:AgentTask)=>void;onTaskProposal:(id:string)=>void;
   processing: string | null; onFollow: (value: boolean) => void; onPreview: (proposal: Proposal, target?: OperationDetail) => void;
   onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
-export function AgentPanel({ deck, canReview, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify }: Props) {
+export function AgentPanel({ deck, canReview, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify, userId,slideId,selectedIds,canRun,tasks,refreshTasks,onTaskCreated,onTaskProposal }: Props) {
+  const panel=useRef<HTMLDivElement>(null);
+  useEffect(()=>{if(!previewId||panel.current?.querySelector('.task-compose')?.contains(document.activeElement))return;Array.from(panel.current?.querySelectorAll<HTMLElement>('[data-proposal-id]')??[]).find(e=>e.dataset.proposalId===previewId)?.scrollIntoView({block:'nearest'})},[previewId]);
   const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
-  return <div className={`agent-panel ${proposals.length ? 'has-proposals' : ''}`}>
+  return <div ref={panel} className={`agent-panel ${proposals.length ? 'has-proposals' : ''}`}>
+    <TaskPanel key={`${userId}:${deck.id}`} deck={deck} userId={userId} slideId={slideId} selectedIds={selectedIds} canRun={canRun} canEdit={canReview} tasks={tasks} refresh={refreshTasks} onCreated={onTaskCreated} onProposal={onTaskProposal} notify={notify}/>
     <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Codex 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
       <p className="agent-explanation">让 Agent 改写、排版或创建页面。具体修改会实时出现在这里，由你决定是否应用。</p>
       <button className="copy-prompt" onClick={() => { void copyCodexInstruction(deck, notify); }}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
@@ -31,7 +38,7 @@ export function AgentPanel({ deck, canReview, proposals, events, follow, preview
     <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
     <div className="panel-section proposal-section"><div className="section-title"><span>修改提案</span><span className="count-badge">{pendingCount}</span></div>
       {!proposals.length && <div className="empty-agent"><GitCompareArrows size={29} /><strong>你的创作，你来决定</strong><p>Agent 提交修改后，可以逐项查看变化，再应用到正式文稿。</p></div>}
-      {proposals.map(proposal => <article key={proposal.id} data-testid="proposal-card" className={`proposal-card ${previewId === proposal.id ? 'previewing' : ''}`}>
+      {proposals.map(proposal => <article key={proposal.id} data-testid="proposal-card" data-proposal-id={proposal.id} className={`proposal-card ${previewId === proposal.id ? 'previewing' : ''}`}>
         <div className="proposal-top"><span className={`status-pill ${proposal.status}`}>{statusLabels[proposal.status]}</span><time>{timeLabel(proposal.createdAt)}</time></div>
         <h3>{proposal.title}</h3><p className="proposal-author"><Sparkles size={12} /> {proposal.actor.name} · {proposal.details.length} 项修改</p>
         <div className="change-list">{proposal.details.map((detail, index) => <div className="change-item" key={index}>
@@ -52,11 +59,12 @@ export function AgentPanel({ deck, canReview, proposals, events, follow, preview
       {!agentEvents.length && <p className="muted">Agent 的真实工具操作和修改结果会显示在这里。</p>}
       {agentEvents.map(event => {
         const tool = toolLabels[String(event.data.tool)] ?? String(event.data.tool ?? '');
+        const finished=events.some(e=>e.data.callId&&e.data.callId===event.data.callId&&['agent.tool.completed','agent.tool.failed'].includes(e.kind)),closed=tasks.some(t=>t.agentId===event.actor.id&&!['queued','running'].includes(t.status));
         const label = event.kind === 'proposal.ready' ? '草稿已更新，等待审阅' : event.kind === 'proposal.applied' ? '修改已应用到正式文稿'
           : event.kind === 'proposal.rejected' ? '用户拒绝了修改' : event.kind === 'proposal.conflict' ? '目标内容已变化，已阻止覆盖'
-          : `${tool}${event.kind.endsWith('started') ? ' · 执行中' : event.kind.endsWith('failed') ? ' · 失败' : ' · 完成'}`;
+          : `${tool}${event.kind.endsWith('started') ? finished?' · 已开始':closed?' · 调用已中断':' · 执行中' : event.kind.endsWith('failed') ? ' · 失败' : ' · 完成'}`;
         const failed = event.kind.endsWith('failed') || event.kind.endsWith('conflict');
-        const working = event.kind.endsWith('started');
+        const working = event.kind.endsWith('started')&&!finished&&!closed;
         const Icon = failed ? AlertCircle : working ? Clock3 : CheckCircle2;
         return <div className="activity-item" key={event.id}><span className={`activity-dot ${failed ? 'error' : working ? 'working' : event.kind === 'proposal.applied' ? 'applied' : ''}`}><Icon size={13} /></span><div><span>{label}</span><time>{timeLabel(event.at)}</time></div></div>;
       })}

@@ -20,6 +20,7 @@ This prototype uses the dependencies below. Original license files supplied by d
 | react | 19.3.1 | MIT | runtime |
 | react-dom | 19.3.1 | MIT | runtime |
 | react-konva | 19.3.2 | MIT | runtime |
+| smol-toml | 1.9.1 | BSD-3-Clause | runtime |
 | zod | 4.6.7 | MIT | runtime |
 | @types/node | 26.6.5 | MIT | development |
 | @types/pg | 8.23.1 | MIT | development |

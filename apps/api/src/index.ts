@@ -14,6 +14,7 @@ import * as auth from './auth.ts';
 import * as comments from './comments.ts';
 import * as sharing from './sharing.ts';
 import { exportPdf } from './pdf.ts';
+import * as tasks from './tasks.ts';
 
 const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'], serializers:{req:(r:any)=>({method:r.method,url:String(r.url??'').replace(/\/api\/public\/shares\/[^/?]+/,'/api/public/shares/[link]')})} } });
 const editorToken = process.env.MAPPT_EDITOR_TOKEN;
@@ -89,6 +90,11 @@ app.get('/api/decks/:id/comments/summary', async request => comments.commentSumm
 app.get('/api/decks/:id/comments', async request => { const query=z.object({slideId:idSchema.optional(),before:z.string().regex(/^[0-9]{1,18}$/).optional(),limit:z.coerce.number().int().min(1).max(50).default(30)}).parse(request.query); return comments.listComments(params(request).id,accessOf(request),query); });
 app.get('/api/decks/:id/comments/:threadId', async request => comments.getComment(params(request).id,params(request).threadId,accessOf(request)));
 app.post('/api/decks/:id/comments', async request => comments.changeComment(params(request).id,request.body,accessOf(request)));
+app.get('/api/agent-runner',async()=>tasks.taskRunnerInfo());
+app.get('/api/decks/:id/tasks',async request=>tasks.listTasks(params(request).id,accessOf(request)));
+app.post('/api/decks/:id/tasks',async request=>tasks.createTask(params(request).id,request.body,accessOf(request)));
+app.get('/api/decks/:id/tasks/:taskId',async request=>tasks.getTask(params(request).id,params(request).taskId,accessOf(request)));
+app.post('/api/decks/:id/tasks/:taskId/stop',async request=>tasks.cancelTask(params(request).id,params(request).taskId,accessOf(request)));
 app.get('/api/decks/:id/shares',async request=>sharing.listShares(params(request).id,accessOf(request)));
 app.post('/api/decks/:id/shares',async request=>sharing.createShare(params(request).id,request.body,accessOf(request)));
 app.post('/api/decks/:id/shares/:shareId/revoke',async request=>sharing.revokeShare(params(request).id,params(request).shareId,accessOf(request)));
@@ -126,6 +132,7 @@ app.post('/api/decks/:id/versions/:versionId/fork', async request => {
 });
 app.get('/api/decks/:id/proposals', async request => ({ proposals: await store.listProposals(params(request).id) }));
 app.get('/api/decks/:id/events', async request => ({ events: await store.listEvents(params(request).id) }));
+app.get('/api/proposals/:id',async request=>store.getProposal(params(request).id,accessOf(request)));
 app.post('/api/proposals/:id/:action', async (request, reply) => {
   const action = z.enum(['apply', 'reject']).parse(params(request).action);
   const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
@@ -243,7 +250,10 @@ await store.initializeStore();
 await auth.initializeAuth();
 await comments.initializeComments();
 await sharing.initializeSharing();
+await tasks.initializeTasks();
 await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
-const shutdown = async () => { stopEvents(); for (const socket of sockets.keys()) socket.close(); await app.close(); await store.pool.end(); };
+tasks.startTasks();
+let shutdownPromise:Promise<void>|undefined;
+const shutdown = () => shutdownPromise??= (async () => { stopEvents(); for (const socket of sockets.keys()) socket.close();try{await tasks.stopTasks()}finally{await app.close();await store.pool.end()} })();
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });

@@ -121,6 +121,12 @@ test('旧记录只回填真实事件快照，重复初始化保持版本 ID 与�
   assert.equal((await request(path + '/versions/' + versions.versions[0].id)).deck.title, edited.title);
   await initializeStore(); assert.deepEqual((await request(path + '/versions')).versions.map((v: any) => v.id), versions.versions.map((v: any) => v.id)); assert.deepEqual(await request('/api/decks/deck_welcome'), welcome);
 });
+test('版本回填与文稿删除并发时等待父行确认，不向已经删除的文稿插入历史版本',async()=>{
+  const deck=await fixture(),db=await pool.connect();let migration:Promise<void>|undefined;
+  try{await db.query('BEGIN');const pid=(await db.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;for(const table of ['events','proposals','operations'])await db.query(`DELETE FROM ${table} WHERE deck_id=$1`,[deck.id]);await db.query('DELETE FROM decks WHERE id=$1',[deck.id]);
+    migration=initializeStore();let blocked=false;for(let n=0;n<100&&!blocked;n++){blocked=Boolean((await pool.query('SELECT 1 FROM pg_stat_activity a WHERE $1=ANY(pg_blocking_pids(a.pid))',[pid])).rowCount);if(!blocked)await new Promise(r=>setTimeout(r,10))}assert.equal(blocked,true,'Backfill must observe the concurrent parent deletion');await db.query('COMMIT');await migration;assert.equal((await pool.query('SELECT id FROM deck_versions WHERE deck_id=$1',[deck.id])).rowCount,0);
+  }finally{await db.query('ROLLBACK');db.release();if(migration)await migration.catch(()=>{})}
+});
 test('真实 MCP 按格子读写，插行后定位稳定、不同格可并发，同格过期提案被拒绝', async () => {
   const base = await fixture(), slideId = base.slides[0].id; let n = 0;
   const table = createTable(`table_${base.id}`, 3, 2, () => `part_${base.id}_${++n}`, [['项目', '数量'], ['A', '001'], ['B', '20']]);

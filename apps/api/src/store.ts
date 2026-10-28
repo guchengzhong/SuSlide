@@ -82,20 +82,22 @@ export async function initializeStore() {
     ops: [title, subtitle, accent].map(element => ({ type: 'addElement' as const, slideId: 'slide_welcome', element })) }).deck;
   await pool.query('INSERT INTO decks(id,state) VALUES($1,$2) ON CONFLICT DO NOTHING', [built.id, built]);
   // Recover only actual recorded states. Unrecorded old revisions are never invented.
-  await pool.query(`INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
+  await pool.query(`WITH locked_decks AS MATERIALIZED (SELECT id FROM decks FOR KEY SHARE)
+    INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
     SELECT DISTINCT ON (e.deck_id,(e.data->'deck'->>'revision')::integer)
       'version_' || md5(e.deck_id || ':' || (e.data->'deck'->>'revision')),e.deck_id,(e.data->'deck'->>'revision')::integer,e.data->'deck',
       jsonb_strip_nulls(jsonb_build_object('actor',e.actor,'kind',CASE WHEN o.record ? 'undoOf' THEN 'undo' ELSE 'edit' END,
         'summary',COALESCE(o.record->'details'->0->>'label','历史修改'),'operationId',e.data->'operationId','undoOf',o.record->'undoOf',
         'sourceActor',o.record->'source'->'actor','proposalId',o.record->'source'->'proposalId')),e.created_at
-    FROM events e JOIN decks d ON d.id=e.deck_id LEFT JOIN operations o ON o.id=e.data->>'operationId'
+    FROM events e JOIN locked_decks d ON d.id=e.deck_id LEFT JOIN operations o ON o.id=e.data->>'operationId'
     WHERE e.kind='operation.committed' AND jsonb_typeof(e.data->'deck')='object' AND e.data->'deck'->>'id'=e.deck_id
     ORDER BY e.deck_id,(e.data->'deck'->>'revision')::integer,e.id
     ON CONFLICT(deck_id,revision) DO NOTHING`);
-  await pool.query(`INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
+  await pool.query(`WITH locked_decks AS MATERIALIZED (SELECT id,state,updated_at FROM decks FOR KEY SHARE)
+    INSERT INTO deck_versions(id,deck_id,revision,state,record,created_at)
     SELECT 'version_' || md5(id || ':' || (state->>'revision')),id,(state->>'revision')::integer,state,
       jsonb_build_object('actor',jsonb_build_object('id','system','name','系统','role','editor'),'kind','baseline','summary','接入版本记录时的文稿'),updated_at
-    FROM decks WHERE true ON CONFLICT(deck_id,revision) DO NOTHING`);
+    FROM locked_decks WHERE true ON CONFLICT(deck_id,revision) DO NOTHING`);
 }
 export async function listDecks(access?: Access) {
   const { rows } = access ? await pool.query(`SELECT d.id,d.state->>'title' AS title,(d.state->>'revision')::int AS revision,jsonb_array_length(d.state->'slides') AS slide_count,d.updated_at,d.workspace_id,w.name AS workspace_name,
@@ -236,6 +238,7 @@ export async function createProposal(deckId: string, title: string, input: Batch
       if (rows[0].request_hash !== requestHash) throw new DocumentError(409, 'IDEMPOTENCY_MISMATCH', '提案编号已用于不同内容');
       return rows[0].record as Proposal;
     }
+    if(access?.agent?.taskId&&(await db.query('SELECT count(*)::integer AS n FROM proposals WHERE actor_id=$1',[actor.id])).rows[0].n>=3)throw new DocumentError(422,'TASK_PROPOSAL_LIMIT','每个网页任务最多提交 3 份修改提案');
     await checkAssets(db, batch.ops, access);
     const result = applyBatch(deck, batch, { actorRole: actor.role });
     const now = new Date().toISOString();

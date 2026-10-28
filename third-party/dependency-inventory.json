@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-28T22:36:57.618Z",
+  "generatedAt": "2026-10-28T23:32:48.207Z",
   "scope": "Installed package-lock metadata and direct dependency license files; not a complete legal audit.",
   "direct": [
     {
@@ -160,6 +160,16 @@
       "repository": "git+ssh://git@github.com/konvajs/react-konva.git",
       "licenseFiles": [
         "third-party/react-konva/LICENSE"
+      ]
+    },
+    {
+      "name": "smol-toml",
+      "version": "1.9.1",
+      "scope": "runtime",
+      "license": "BSD-3-Clause",
+      "repository": "github:squirrelchat/smol-toml",
+      "licenseFiles": [
+        "third-party/smol-toml/LICENSE"
       ]
     },
     {
@@ -2504,6 +2514,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/side-channel-weakmap/-/side-channel-weakmap-1.0.2.tgz",
       "integrity": "sha512-WPS/HvHQTYnHisLo9McqBHOJk2FkHO/tlpvldyrnem4aeQp4hai3gythswg6p01oSoTl58rcpiFAjF2br2Ak2A=="
+    },
+    {
+      "location": "node_modules/smol-toml",
+      "version": "1.9.1",
+      "license": "BSD-3-Clause",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/smol-toml/-/smol-toml-1.9.1.tgz",
+      "integrity": "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ=="
     },
     {
       "location": "node_modules/sonic-boom",

@@ -13,7 +13,7 @@ export const memberRoleSchema = z.enum(['editor', 'commenter', 'viewer']);
 export type MemberRole = z.infer<typeof roleSchema>;
 export const roleLabels: Record<MemberRole, string> = { owner: '所有者', editor: '编辑者', commenter: '评论者', viewer: '查看者' };
 export type User = { id: string; username: string; name: string; defaultWorkspaceId: string };
-export type Access = { user: User; actor: Actor; admin?: boolean; sessionHash?: string; agent?: { id: string; deckId?: string; slideIds: string[] | null; legacy?: boolean } };
+export type Access = { user: User; actor: Actor; admin?: boolean; sessionHash?: string; agent?: { id: string; deckId?: string; slideIds: string[] | null; objectIds?: string[] | null; taskId?: string | null; reviewOnly?: boolean; legacy?: boolean } };
 export type DeckAccess = { role: MemberRole; workspaceId: string; workspaceName: string; workspaceRole: MemberRole | null; canEdit: boolean; canComment: boolean; canManage: boolean; canCreate: boolean };
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const uid = (kind: string) => `${kind}_${randomBytes(12).toString('hex')}`;
@@ -36,6 +36,9 @@ export async function initializeAuth() {
     ALTER TABLE assets ADD COLUMN IF NOT EXISTS deck_id text REFERENCES decks(id) ON DELETE SET NULL;
     CREATE TABLE IF NOT EXISTS deck_grants(deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,user_id text NOT NULL REFERENCES users(id) ON DELETE CASCADE,role text NOT NULL CHECK(role IN ('editor','commenter','viewer')),PRIMARY KEY(deck_id,user_id));
     CREATE TABLE IF NOT EXISTS agent_credentials(id text PRIMARY KEY,name text NOT NULL,token_hash text UNIQUE NOT NULL,deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,created_by text NOT NULL REFERENCES users(id),slide_ids jsonb,revoked boolean NOT NULL DEFAULT false,created_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS object_ids jsonb;
+    ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS task_id text;
+    ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS execution_active boolean NOT NULL DEFAULT true;
     CREATE INDEX IF NOT EXISTS decks_workspace ON decks(workspace_id);
     CREATE INDEX IF NOT EXISTS sessions_expiry ON user_sessions(expires_at);
   `);
@@ -53,9 +56,9 @@ async function userById(id: string): Promise<User> { const { rows } = await pool
 export async function tokenAccess(token: string): Promise<Access> {
   if (process.env.MAPPT_EDITOR_TOKEN && matches(token, process.env.MAPPT_EDITOR_TOKEN)) { const user = await userById('local-editor'); return { user, actor: { id: user.id, name: user.name, role: 'editor' }, admin: true }; }
   if (process.env.MAPPT_AGENT_TOKEN && matches(token, process.env.MAPPT_AGENT_TOKEN)) { const user = await userById('local-editor'); return { user, actor: { id: 'codex', name: 'Codex', role: 'agent' }, agent: { id: 'codex', legacy: true, slideIds: null } }; }
-  const { rows } = await pool.query('SELECT a.*,u.id AS user_id,u.username,u.name AS user_name,u.default_workspace_id FROM agent_credentials a JOIN users u ON u.id=a.created_by WHERE a.token_hash=$1 AND NOT a.revoked', [hash(token)]);
+  const { rows } = await pool.query('SELECT a.*,u.id AS user_id,u.username,u.name AS user_name,u.default_workspace_id FROM agent_credentials a JOIN users u ON u.id=a.created_by WHERE a.token_hash=$1 AND NOT a.revoked AND a.execution_active', [hash(token)]);
   if (!rows[0]) throw new DocumentError(401, 'UNAUTHORIZED', '访问凭证无效或已撤销'); const a = rows[0];
-  return { user: { id: a.user_id, username: a.username, name: a.user_name, defaultWorkspaceId: a.default_workspace_id }, actor: { id: a.id, name: a.name, role: 'agent' }, agent: { id: a.id, deckId: a.deck_id, slideIds: a.slide_ids } };
+  return { user: { id: a.user_id, username: a.username, name: a.user_name, defaultWorkspaceId: a.default_workspace_id }, actor: { id: a.id, name: a.name, role: 'agent' }, agent: { id: a.id, deckId: a.deck_id, slideIds: a.slide_ids, objectIds: a.object_ids, taskId: a.task_id } };
 }
 export async function sessionAccess(cookie: string | undefined): Promise<Access | null> {
   const token = cookie?.split(';').map(p => p.trim()).find(p => p.startsWith(cookieName + '='))?.slice(cookieName.length + 1); if (!token) return null;
@@ -82,7 +85,11 @@ export async function deckAccess(db: DB, deckId: string, access: Access, lock = 
   if (!rows[0]) throw new DocumentError(404, 'DECK_NOT_FOUND', '找不到这份文稿'); const r = rows[0];
   if (access.agent) {
     if (access.agent.legacy ? r.workspace_id !== defaultWorkspaceId : access.agent.deckId !== deckId) throw new DocumentError(403, 'AGENT_SCOPE', 'Agent 凭证未授权这份文稿');
-    if (!access.agent.legacy && !(await db.query('SELECT id FROM agent_credentials WHERE id=$1 AND NOT revoked', [access.agent.id])).rowCount) throw new DocumentError(403, 'AGENT_REVOKED', 'Agent 授权已撤销');
+    if (!access.agent.legacy) {
+      const credential=(await db.query('SELECT execution_active FROM agent_credentials WHERE id=$1 AND NOT revoked',[access.agent.id])).rows[0];
+      if(!credential)throw new DocumentError(403,'AGENT_REVOKED','Agent 授权已撤销');
+      if(!credential.execution_active&&!access.agent.reviewOnly)throw new DocumentError(403,'AGENT_INACTIVE','任务已结束，执行凭证不能继续调用');
+    }
   }
   const isOwner = access.admin || r.workspace_owner === access.user.id || r.owner_id === access.user.id && canEdit(r.workspace_role);
   const role: MemberRole | null = isOwner ? 'owner' : r.workspace_role ? r.grant_role ?? r.workspace_role : null;
@@ -98,6 +105,10 @@ export function assertSlide(access: Access, slideId: string) { if (access.agent?
 export function scopedDeck(deck: Deck, access: Access): Deck { return access.agent?.slideIds ? { ...deck, slides: deck.slides.filter(s => access.agent!.slideIds!.includes(s.id)) } : deck; }
 export async function assertAgentOps(db: DB, deckId: string, access: Access, ops: Operation[], source?: Deck) {
   await assertDeck(db, deckId, access, 'edit', true);
+  if(access.agent?.objectIds){
+    const allowed=new Set(access.agent.objectIds),types=new Set(['setText','setRichText','setGeometry','setStyle','setImage','setConnector','setTableCell','setTableCells','setTableOptions','setTableGrid','insertTableRow','deleteTableRow','insertTableColumn','deleteTableColumn','setChartData','setChartSeries','setChartOptions']);
+    for(const op of ops)if(!types.has(op.type)||!('objectId'in op)||!allowed.has(op.objectId))throw new DocumentError(403,'AGENT_OBJECT_SCOPE','本任务只允许修改所选对象的内容、样式、几何或数据');
+  }
   if (access.agent?.slideIds) {
     const deck: Deck = source ?? (await db.query('SELECT state FROM decks WHERE id=$1', [deckId])).rows[0].state;
     const ids = (d: Deck) => new Set([d.id, ...d.slides.flatMap(s => [s.id, ...(s.groups ?? []).map(g => g.id), ...s.elements.flatMap(e => [e.id, ...(e.table ? tableIds(e.table).map(t => t.id) : []), ...(e.chart?.series.map(s => s.id) ?? [])])])]);
@@ -120,7 +131,7 @@ export async function proposalAgentAccess(db: DB, actor: Actor): Promise<Access 
   if (actor.role !== 'agent') return null;
   if (actor.id === 'codex') { const user = await userById('local-editor'); return { user, actor, agent: { id: 'codex', legacy: true, slideIds: null } }; }
   const { rows } = await db.query('SELECT a.*,u.username,u.name AS user_name,u.default_workspace_id FROM agent_credentials a JOIN users u ON u.id=a.created_by WHERE a.id=$1 AND NOT a.revoked', [actor.id]);
-  if (!rows[0]) throw new DocumentError(403, 'AGENT_REVOKED', '原 Agent 授权已撤销'); const a = rows[0]; return { user: { id: a.created_by, username: a.username, name: a.user_name, defaultWorkspaceId: a.default_workspace_id }, actor, agent: { id: a.id, deckId: a.deck_id, slideIds: a.slide_ids } };
+  if (!rows[0]) throw new DocumentError(403, 'AGENT_REVOKED', '原 Agent 授权已撤销'); const a = rows[0]; return { user: { id: a.created_by, username: a.username, name: a.user_name, defaultWorkspaceId: a.default_workspace_id }, actor, agent: { id: a.id, deckId: a.deck_id, slideIds: a.slide_ids, objectIds:a.object_ids,taskId:a.task_id,reviewOnly:true } };
 }
 export async function assertAsset(db: DB, assetId: string, access: Access) {
   if (access.admin) return;
@@ -204,7 +215,7 @@ export async function setDeckMember(deckId: string, userId: string, role: Exclud
     if (role) await db.query('INSERT INTO deck_grants(deck_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(deck_id,user_id) DO UPDATE SET role=excluded.role', [deckId, userId, role]); else await db.query('DELETE FROM deck_grants WHERE deck_id=$1 AND user_id=$2', [deckId, userId]);
     await db.query("INSERT INTO events(deck_id,kind,actor,data) VALUES($1,'access.changed',$2,$3)", [deckId, access.actor, { userId }]); return { ok: true }; });
 }
-export async function listAgents(deckId: string, access: Access) { await assertDeck(pool, deckId, access, 'edit'); const { rows } = await pool.query('SELECT id,name,created_by AS "createdBy",slide_ids AS "slideIds",revoked,created_at AS "createdAt" FROM agent_credentials WHERE deck_id=$1 ORDER BY created_at DESC', [deckId]); return rows; }
+export async function listAgents(deckId: string, access: Access) { await assertDeck(pool, deckId, access, 'edit'); const { rows } = await pool.query('SELECT id,name,created_by AS "createdBy",slide_ids AS "slideIds",revoked,execution_active AS "executionActive",created_at AS "createdAt" FROM agent_credentials WHERE deck_id=$1 ORDER BY created_at DESC', [deckId]); return rows; }
 export async function createAgent(deckId: string, name: string, slideIds: string[] | null, access: Access) {
   return transaction(async db => { await assertDeck(db, deckId, access, 'edit', true); if (access.agent) throw new DocumentError(403, 'FORBIDDEN', 'Agent 不能再创建凭证');
     if (slideIds) { const { rows } = await db.query('SELECT state FROM decks WHERE id=$1', [deckId]); if (!slideIds.length || slideIds.some(id => !rows[0].state.slides.some((s: any) => s.id === id))) throw new DocumentError(422, 'INVALID_AGENT_PAGES', '授权页面必须属于当前文稿'); }
