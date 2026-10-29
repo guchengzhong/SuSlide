@@ -44,10 +44,9 @@ export async function imageUpload(file: File) {
 export async function previewSignature(file: File) {
   const image = await createImageBitmap(file);
   try {
-    const canvas = document.createElement('canvas'); canvas.width = image.width; canvas.height = image.height;
-    const context = canvas.getContext('2d')!; context.drawImage(image, 0, 0);
-    const pixels = [];
-    for (let y = 1; y <= 5; y++) for (let x = 1; x <= 5; x++) pixels.push(...context.getImageData(Math.floor(image.width*x/6), Math.floor(image.height*y/6), 1, 1).data);
-    return { width: image.width, height: image.height, pixels };
+    const canvas = document.createElement('canvas'); canvas.width = 5; canvas.height = 5;
+    const context = canvas.getContext('2d', { willReadFrequently: true })!; context.imageSmoothingEnabled = false;
+    for (let y = 1; y <= 5; y++) for (let x = 1; x <= 5; x++) context.drawImage(image, Math.floor(image.width*x/6), Math.floor(image.height*y/6), 1, 1, x-1, y-1, 1, 1);
+    return { width: image.width, height: image.height, pixels: Array.from(context.getImageData(0,0,5,5).data) };
   } finally { image.close(); }
 }

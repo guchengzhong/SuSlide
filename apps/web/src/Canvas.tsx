@@ -24,6 +24,7 @@ type CanvasProps = {
   deck?: Deck;
   width: number;
   selectedIds?: string[];
+  editingTextId?: string;
   agentTargetIds?: string[];
   agentCellId?: string;
   readOnly?: boolean;
@@ -43,7 +44,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[]; desired?: Map<string, Geometry>; transform?: { id: string; matrix: Konva.Transform } };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], editingTextId, agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
   const slide = useMemo(()=>resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide),[inputSlide,endpointDraft]);
@@ -243,7 +244,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         const props = {
           id: element.id, x: g.x + g.width / 2, y: g.y + g.height / 2,
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
-          rotation: g.rotation, opacity: element.hidden ? 0 : s.opacity, listening: !element.hidden,
+          rotation: g.rotation, opacity: element.hidden || element.id === editingTextId ? 0 : s.opacity, listening: !element.hidden,
           draggable: !attachedLine(element) && !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),

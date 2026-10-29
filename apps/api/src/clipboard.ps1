@@ -3,23 +3,21 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-try {
-  $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+function Read-Clipboard($request) {
+  $bitmap = $null
+  try {
   $data = [Windows.Forms.Clipboard]::GetDataObject()
-  if (!$data) { [Console]::WriteLine('{}'); exit 0 }
+  if (!$data) { return @{} }
   $formats = $data.GetFormats($false)
   $nativeFormat = $formats | Where-Object { $_ -eq 'Art::GVML ClipFormat' } | Select-Object -First 1
-  $png = $null; $bitmap = $null
+  if (!$nativeFormat -and !$request.image) { return @{} }
+  $png = $null
   if ($formats -contains 'PNG') {
     $stream = $data.GetData('PNG', $false)
     if ($stream -is [IO.MemoryStream] -and $stream.Length -le 5242880) { $png = $stream.ToArray(); $bitmap = [Drawing.Bitmap]::new([IO.MemoryStream]::new($png)) }
   }
   if (!$bitmap -and $data.GetDataPresent([Windows.Forms.DataFormats]::Bitmap)) {
     $bitmap = $data.GetData([Windows.Forms.DataFormats]::Bitmap)
-    if ($bitmap.Width * $bitmap.Height -le 40000000) {
-      $buffer = [IO.MemoryStream]::new(); $bitmap.Save($buffer, [Drawing.Imaging.ImageFormat]::Png)
-      if ($buffer.Length -le 5242880) { $png = $buffer.ToArray() }; $buffer.Dispose()
-    }
   }
   $matches = $request.empty -and !$request.preview -and !$request.text
   if ($request.preview -and $bitmap -and $bitmap.Width -eq $request.preview.width -and $bitmap.Height -eq $request.preview.height) {
@@ -34,8 +32,16 @@ try {
   $result = @{}
   if ($matches) {
     if ($nativeFormat) { $native = $data.GetData($nativeFormat,$false); if ($native -is [IO.MemoryStream] -and $native.Length -le 5242880) { $result.gvml = [Convert]::ToBase64String($native.ToArray()) } }
-    if ($png) { $result.image = [Convert]::ToBase64String($png) }
+    if (!$png -and $request.image -and $bitmap -and $bitmap.Width * $bitmap.Height -le 40000000) {
+      $buffer = [IO.MemoryStream]::new(); $bitmap.Save($buffer, [Drawing.Imaging.ImageFormat]::Png)
+      if ($buffer.Length -le 5242880) { $png = $buffer.ToArray() }; $buffer.Dispose()
+    }
+    if ($png -and $request.image) { $result.image = [Convert]::ToBase64String($png) }
   }
-  if ($bitmap) { $bitmap.Dispose() }
-  [Console]::WriteLine(($result | ConvertTo-Json -Compress))
-} catch { [Console]::WriteLine('{}') }
+  return $result
+  } finally { if ($bitmap) { $bitmap.Dispose() } }
+}
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try { [Console]::WriteLine(((Read-Clipboard ($line | ConvertFrom-Json)) | ConvertTo-Json -Compress)) }
+  catch { [Console]::WriteLine('{}') }
+}

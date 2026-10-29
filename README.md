@@ -657,3 +657,8 @@ Ctrl/Command+C、X、V 接通系统剪贴板，支持跨标签页 Mappt 对象�
 临时多选分别显示对象边框，仅选上、下对象不会把中间对象加入选择。缩略图缓存减少
 选择时的重绘，删除了无引用的旧工具栏 CSS 和未使用导入，未新增依赖。
 完整行为、WPS 实测、性能基线与限制见 [UX-ACCEPTANCE.md](docs/UX-ACCEPTANCE.md)。
+
+彩色圆角标签的底色、白字、内边距、居中和软换行现已保留，双击编辑不会用页面底色盖住标签。
+本机剪贴板运行时复用，已有图片时省去预览重复编码和传输，粘贴立即显示进度状态。
+新增 `scripts/check-office-text.py` 和 `scripts/check-native-office-text.py` 验证真实 WPS 彩色标签及保存重开；
+连续读取及完整粘贴的实测时间分别记录在 [UX-ACCEPTANCE.md](docs/UX-ACCEPTANCE.md)。

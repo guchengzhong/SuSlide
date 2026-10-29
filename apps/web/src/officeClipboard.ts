@@ -85,33 +85,47 @@ export async function officeClipboard(base64: string, upload: (file: File) => Pr
       images.push({element:item,path:embed}); result.elements.push(item); return [item.id];
     }
     const preset=child(props,'prstGeom')?.getAttribute('prst');
-    const textbox=descendant(node,'cNvSpPr')?.getAttribute('txBox')==='1';
-    if (!textbox) {
-      const type=({rect:'rect',roundRect:'roundRect',triangle:'triangle',ellipse:'ellipse',line:'line'} as Record<string,ElementInput['type']>)[preset??''];
-      if (!type || child(props,'gradFill') || child(props,'custGeom')) throw unsupported();
-      const item=makeElement({id:id(),name,type,geometry});
-      const style=child(node,'style');
-      item.style.fill=color(child(props,'solidFill'),color(child(style,'fillRef'),'#4874CB'));
-      const ln=child(props,'ln');item.style.stroke=color(child(ln,'solidFill'),color(child(style,'lnRef'),'#365799'));item.style.strokeWidth=child(ln,'noFill')?0:Math.min(20,number(ln,'w',12700)/9525);
+    const textbox=['1','true'].includes(descendant(node,'cNvSpPr')?.getAttribute('txBox')??'');
+    const style=child(node,'style'), fillRef=child(style,'fillRef');
+    const hasFill=!child(props,'noFill') && Boolean(child(props,'solidFill') || fillRef && number(fillRef,'idx')>0);
+    if (child(props,'gradFill') || child(props,'blipFill') || child(props,'pattFill')) throw unsupported();
+    if (!textbox || hasFill) {
+      const type=({rect:'rect',roundRect:'roundRect',triangle:'triangle',ellipse:'ellipse',line:'line'} as Record<string,ElementInput['type']>)[preset??(textbox?'rect':'')];
+      if (!type || child(props,'custGeom')) throw unsupported();
+      const item=makeElement({id:id(),name:textbox?`${name} 背景`:name,type,geometry});
+      item.style.fill=color(child(props,'solidFill'),color(fillRef,'#4874CB'));
+      const ln=child(props,'ln');item.style.stroke=color(child(ln,'solidFill'),color(child(style,'lnRef'),'#365799'));item.style.strokeWidth=child(ln,'noFill')||!ln&&!child(style,'lnRef')?0:Math.min(20,number(ln,'w',12700)/9525);
+      const fillColor=child(props,'solidFill')?.firstElementChild;
+      if (child(fillColor,'alpha')) item.style.opacity=number(child(fillColor,'alpha'),'val',100000)/100000;
       if (child(props,'noFill') && type!=='line') throw unsupported();
       if (type==='line') { const a=new DOMPoint(-w/2,-h/2).matrixTransform(m),b=new DOMPoint(w/2,h/2).matrixTransform(m);item.connector={start:{x:a.x,y:a.y},end:{x:b.x,y:b.y},endArrow:Boolean(child(ln,'tailEnd')&&child(ln,'tailEnd')?.getAttribute('type')!=='none')}; }
       result.elements.push(item);ids.push(item.id);
     }
     const body=descendant(node,'txBody');
     if (body) {
-      const defaults=child(child(body,'lstStyle'),'lvl1pPr');
-      const paragraphs:TextParagraph[]=children(body,'p').map(p=>{
+      const listStyle=child(body,'lstStyle');
+      const paragraphs:TextParagraph[]=children(body,'p').flatMap(p=>{
         const pp=child(p,'pPr');
-        const base={...font(child(defaults,'defRPr')),...font(child(pp,'defRPr'))};
-        const runs=children(p,'r').map(r=>({text:child(r,'t')?.textContent??'',style:{...base,...font(child(r,'rPr'))}}));
-        if (children(p,'br').length || children(p,'fld').length) throw unsupported();
+        const defaults=child(listStyle,`lvl${number(pp,'lvl')+1}pPr`);
+        const base={...font(child(child(listStyle,'defPPr'),'defRPr')),...font(child(defaults,'defRPr')),...font(child(pp,'defRPr'))};
+        const lines:TextParagraph['runs'][]=[[]];
+        for (const r of Array.from(p.children)) {
+          if (r.localName==='br') lines.push([]);
+          else if (['r','fld'].includes(r.localName)) lines.at(-1)!.push({text:child(r,'t')?.textContent??'',style:{...base,...font(child(r,'rPr'))}});
+        }
         const align=({l:'left',ctr:'center',r:'right'} as const)[(pp?.getAttribute('algn')??defaults?.getAttribute('algn')??'l') as 'l'];
-        return {runs:runs.length?runs:[{text:''}],align:align??'left',...(child(pp,'buChar')?{list:'bullet' as const}:{}),...(child(pp,'buAutoNum')?{list:'number' as const}:{}),level:Math.min(4,number(pp,'lvl'))};
+        return lines.map(runs=>({runs:runs.length?runs:[{text:'',style:base}],align:align??'left',...(child(pp,'buChar')?{list:'bullet' as const}:{}),...(child(pp,'buAutoNum')?{list:'number' as const}:{}),level:Math.min(4,number(pp,'lvl'))}));
       });
       if (paragraphs.some(p=>p.runs.some(r=>r.text))) {
-        const text=makeElement({id:id(),name:textbox?name:`${name} 文字`,type:'text',text:plainText(paragraphs),paragraphs,geometry:{...geometry}});
-        const bodyPr=child(body,'bodyPr');text.style.valign=({t:'top',ctr:'middle',b:'bottom'} as const)[(bodyPr?.getAttribute('anchor')??'t') as 't']??'top';
-        text.style.fontSizePt=18;text.style.color=color(child(child(node,'style'),'fontRef'),'#000000');
+        const bodyPr=child(body,'bodyPr');
+        const left=number(bodyPr,'lIns',91440)/9525,right=number(bodyPr,'rIns',91440)/9525,top=number(bodyPr,'tIns',45720)/9525,bottom=number(bodyPr,'bIns',45720)/9525;
+        const radians=geometry.rotation*Math.PI/180,dx=(left-right)/2,dy=(top-bottom)/2;
+        const tw=Math.max(4,width-left-right),th=Math.max(4,height-top-bottom);
+        const text=makeElement({id:id(),name:textbox?name:`${name} 文字`,type:'text',text:plainText(paragraphs),paragraphs,
+          geometry:{...geometry,x:m.e+dx*Math.cos(radians)-dy*Math.sin(radians)-tw/2,y:m.f+dx*Math.sin(radians)+dy*Math.cos(radians)-th/2,width:tw,height:th}});
+        text.style.valign=({t:'top',ctr:'middle',b:'bottom'} as const)[(bodyPr?.getAttribute('anchor')??'t') as 't']??'top';
+        const first=paragraphs.flatMap(p=>p.runs).find(r=>r.text)?.style;
+        Object.assign(text.style,{fontSizePt:18,color:color(child(style,'fontRef'),'#000000'),align:paragraphs[0].align},first);
         result.elements.push(text);ids.push(text.id);
       }
     }

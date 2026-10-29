@@ -3,7 +3,7 @@ import { listMarkers, normalizeParagraphs, resolveRunStyle, textParagraphs, type
 
 export type ParagraphCommand = 'bullet' | 'number' | 'indent' | 'outdent';
 export type TextEditorHandle = { paragraphs: () => TextParagraph[]; changed: () => boolean; style: (patch: Partial<Style>) => void; paragraph: (command: ParagraphCommand) => void; history: (redo: boolean) => void };
-type Props = { element: Element; scale: number; background: string; onFinish: (save: boolean) => void; onSelectionStyle: (style: Partial<Style>) => void };
+type Props = { element: Element; scale: number; onFinish: (save: boolean) => void; onSelectionStyle: (style: Partial<Style>) => void };
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const precise = (value: number) => Math.round(value * 1000) / 1000;
 function hexColor(value: string) {
@@ -89,7 +89,7 @@ function readParagraphs(root: HTMLElement, scale: number): TextParagraph[] {
   return result.length ? result : [{ runs: [{ text: '' }] }];
 }
 
-export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEditor({ element, scale, background, onFinish, onSelectionStyle }, ref) {
+export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEditor({ element, scale, onFinish, onSelectionStyle }, ref) {
   const root = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
   const initial = useRef('');
@@ -177,7 +177,7 @@ export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEdito
   const style: CSSProperties = { left: g.x * scale, top: g.y * scale, width: g.width * scale, height: g.height * scale,
     fontSize: s.fontSizePt * 96 / 72 * scale, fontFamily: s.fontFamily, fontWeight: s.bold ? 700 : 400,
     fontStyle: s.italic ? 'italic' : 'normal', lineHeight: s.lineHeight ?? 1.2, textAlign: s.align,
-    color: s.color, background, transform: `rotate(${g.rotation}deg)`, display: 'flex', flexDirection: 'column',
+    color: s.color, background: 'transparent', transform: `rotate(${g.rotation}deg)`, display: 'flex', flexDirection: 'column',
     justifyContent: s.valign === 'middle' ? 'center' : s.valign === 'bottom' ? 'flex-end' : 'flex-start' };
   return <div className="canvas-text-input rich-text-shell" style={style} onMouseDown={event => { if (event.target === event.currentTarget) root.current?.focus(); }}><div ref={root} className="rich-text-editor" role="textbox" aria-label="画布文字编辑" aria-multiline="true"
     contentEditable suppressContentEditableWarning spellCheck={false} dangerouslySetInnerHTML={{ __html: initialHtml.current }}

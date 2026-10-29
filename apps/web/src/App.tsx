@@ -64,6 +64,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
   const pasteBusy = useRef(false);
+  const [pasting,setPasting] = useState(false);
   const pasteContext = useRef('');
   const area = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
@@ -375,7 +376,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   }
   async function pasteContent(data: PasteData) {
     if (!deck || !slide || readOnly || pasteBusy.current) return;
-    pasteBusy.current = true;
+    pasteBusy.current = true; setPasting(true);
     const base = structuredClone(deck), targetSlide = slide.id, context = pasteContext.current;
     try {
       const own = readObjects(data);
@@ -383,7 +384,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       let files = data.files.filter(f => ['image/png','image/jpeg'].includes(f.type));
       // Native Office data is only available to the local operator, on an explicit paste.
       if (session.user.id === 'local-editor' && (files.length || !data.html || /mso-|office|powerpoint|wps/i.test(data.html))) {
-        const native = await api(`/api/decks/${base.id}/clipboard`, {method:'POST',body:JSON.stringify({text:data.text.slice(0,10000), preview:files[0] ? await previewSignature(files[0]) : undefined, empty:!data.text&&!data.html&&!data.files.length})}).catch(()=>({}));
+        const native = await api(`/api/decks/${base.id}/clipboard`, {method:'POST',body:JSON.stringify({text:data.text.slice(0,10000), preview:files[0] ? await previewSignature(files[0]) : undefined, empty:!data.text&&!data.html&&!data.files.length,image:!files.length})}).catch(()=>({}));
         if (native.gvml) {
           try {
             const { officeClipboard } = await import('./officeClipboard.ts');
@@ -411,7 +412,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       } else notify('剪贴板中没有可粘贴的对象、PNG/JPEG 图片或文字');
       if (context !== pasteContext.current) notify('页面已切换，请在目标页面重新粘贴');
     } catch(error) { notify(error instanceof Error ? error.message : '粘贴失败'); }
-    finally { pasteBusy.current = false; }
+    finally { pasteBusy.current = false; setPasting(false); }
   }
   async function pasteSystem() {
     const context = pasteContext.current;
@@ -649,16 +650,16 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
         </button>)}
       </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => perform('duplicateSlide')}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => perform('deleteSlide')}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => perform('addSlide')}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
-        <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
+        <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{pasting && <span role="status"><LoaderCircle size={13} className="spin"/>正在粘贴…</span>}{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state">{loading && <LoaderCircle size={24} className="spin" />}<span>{loading ? '正在打开演示…' : '当前工作空间还没有文稿'}</span>{!loading && canCreateDocument && <button onClick={() => { void workspace.create(); }}>新建演示文稿</button>}</div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
-          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selectedIds.filter(id=>selection.some(e=>e.id===id))} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
+          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selectedIds.filter(id=>selection.some(e=>e.id===id))} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} editingTextId={textEdit?.element.id} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
             onSelect={selectObjects} onEditText={editText} onEditImage={editImage} onEditTable={editTable} onEditChart={editChart}
             onConnector={(objectId, connector) => { if (slide) void edit([{ type: 'setConnector', slideId: slide.id, objectId, connector }], dragBase.current ?? undefined); }}
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
             onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
             onContextMenu={point => setCanvasMenu(point)} />
-          {textEdit && <TextEditor ref={textEditor} key={textEdit.element.id} element={textEdit.element} scale={scale} background={slide.background}
+          {textEdit && <TextEditor ref={textEditor} key={textEdit.element.id} element={textEdit.element} scale={scale}
             onFinish={save => { void finishText(save); }} onSelectionStyle={style => setTextSelectionStyle(previous => JSON.stringify(previous) === JSON.stringify(style) ? previous : style)} />}
         </div>}
         <div className="canvas-caption">{proposal ? '草稿修改尚未应用到正式文稿' : singleGroup ? `${singleGroup.name} · ${selection.length} 个对象 · Ctrl＋Shift＋G 取消组合` : selection.length > 1 ? `已选择 ${selection.length} 个对象 · 拖动整体移动 · 方向键微调` : 'Shift 多选 · 空白处拖动框选 · Alt 拖动暂不吸附'}</div></div></div>
