@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { compareDecks, tableGrid, tableLayout, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { compareDecks, tableGrid, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, checkAssets, pool, getAsset as readAsset, getDeck as readDeck, getVersion as readVersion, listVersions as readVersions, listDecks as readDecks, createDeck as newPresentation, createProposal as newProposal, getProposal as readProposal, type Actor } from './store.ts';
 import { assertAgentOps, assertAgentReadSet, assertDeck, assertSlide, scopedDeck, type Access } from './auth.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';

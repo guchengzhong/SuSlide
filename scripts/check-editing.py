@@ -131,20 +131,22 @@ with sync_playwright() as pw:
     passed('Escape 可取消正在进行的整组拖动而不保存')
     select_cards()
 
-    # Drag the bottom-right transformer handle of the entire selection.
+    # Drag the bottom-right transformer handle of the most recently selected object.
     revision = current()['revision']
-    drag(942, 312, 60, 30)
+    last = geometry(ids[3])
+    drag(last['x'] + last['width'] + 2, last['y'] + last['height'] + 2, 40, 30)
     until(lambda: all(geometry(id)['width'] > before[id]['width'] + 2 for id in ids[1:]), '多选对象可一起缩放')
     assert current()['revision'] == revision + 1
     p.get_by_role('button', name='撤销', exact=True).click()
     until(lambda: positions() == before, '整组缩放可一次撤销')
-    center_x, center_y = point(520, 255)
-    handle_x, handle_y = point(520, 198)
+    last = geometry(ids[3])
+    center_x, center_y = point(last['x']+last['width']/2,last['y']+last['height']/2)
+    handle_x, handle_y = point(last['x']+last['width']/2,last['y']-2)
     handle_y -= 50
     radius = center_y - handle_y
     revision = current()['revision']
     p.mouse.move(handle_x, handle_y); p.mouse.down(); p.mouse.move(center_x + radius, center_y, steps=15); p.mouse.up()
-    until(lambda: all(abs(geometry(id)['rotation'] - 90) < 2 for id in ids[1:]), '多选对象围绕整体中心旋转')
+    until(lambda: all(abs(geometry(id)['rotation'] - 90) < 2 for id in ids[1:]), '多选对象围绕最后选中的对象旋转')
     assert current()['revision'] == revision + 1
     p.get_by_role('button', name='撤销', exact=True).click()
     until(lambda: positions() == before, '整组旋转可一次撤销')

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, batchSchema, defaultStyle, dependenciesFor, makeElement, newDeck, themedStyle, themes, type Deck, type Operation } from './index.ts';
+import { applyBatch, batchSchema, defaultStyle, dependenciesFor, makeElement, newDeck, themes, type Deck, type Operation } from './index.ts';
 function apply(deck: Deck, ops: Operation[], restore = false) { return applyBatch(deck, { idempotencyKey: 'theme_test', readSet: dependenciesFor(deck, ops), ops }, { restore }); }
 function fixture() {
   const deck = newDeck('theme_deck', '主题', 'slide');

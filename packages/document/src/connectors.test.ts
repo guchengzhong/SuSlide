@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorPoint, applyBatch, connectorForGeometry, copyConnector, dependenciesFor, dependencyValue, detachForDeletion, geometryOperation, makeElement, newDeck, operationAffectsDependency, resolvedSlide, resolveEndpoint, resolveGeometry, selectionUnits, type Deck, type Operation } from './index.ts';
+import { applyBatch, connectorForGeometry, copyConnector, dependenciesFor, dependencyValue, detachForDeletion, geometryOperation, makeElement, newDeck, operationAffectsDependency, resolvedSlide, resolveEndpoint, resolveGeometry, selectionUnits, type Deck, type Operation } from './index.ts';
 function apply(deck: Deck, ops: Operation[], restore = false) {
   return applyBatch(deck, { idempotencyKey: 'connector_test', readSet: dependenciesFor(deck, ops), ops }, { restore });
 }

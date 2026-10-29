@@ -9,7 +9,7 @@ function fixture() {
 }
 test('八种内容版式与空白共用正式角色，图文版式新建空图框而非伪造图片', () => {
   assert.deepEqual(Object.keys(layoutSlots), ['blank', 'title', 'content', 'columns', 'agenda', 'section', 'picture', 'closing', 'data']);
-  for (const [type, slots] of Object.entries(layoutSlots)) { assert.ok(slots.every(s => s.kind === (s.role === 'data' ? 'data' : s.role === 'picture' ? 'image' : 'text'))); assert.ok(slots.every(s => s.geometry.x >= 0 && s.geometry.x + s.geometry.width <= 1280)); }
+  for (const slots of Object.values(layoutSlots)) { assert.ok(slots.every(s => s.kind === (s.role === 'data' ? 'data' : s.role === 'picture' ? 'image' : 'text'))); assert.ok(slots.every(s => s.geometry.x >= 0 && s.geometry.x + s.geometry.width <= 1280)); }
   const e = fixture().slides[0].elements[2]; assert.equal(e.emptyImage, true); assert.equal(e.assetId, undefined); assert.equal(e.image!.fit, 'cover');
   assert.equal(elementInputSchema.safeParse(makeElement({ id: 'invalid', type: 'image' })).success, false);
   assert.equal(elementInputSchema.safeParse(makeElement({ id: 'invalid', type: 'image', emptyImage: true, assetId: 'asset' })).success, false);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { chartThemeColors } from './chart.ts';
-import type { Deck, ElementInput, Operation, Slide, Style } from './index.ts';
+import type { Deck, ElementInput, Operation, Style } from './index.ts';
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const themeSchema = z.object({ name: z.string().min(1).max(100),
   colors: z.object({ background: color, heading: color, text: color, accent: color, softAccent: color }),

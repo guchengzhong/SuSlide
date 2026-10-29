@@ -4,6 +4,7 @@ import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
 import { z } from 'zod';
 import { uploadImageAsset } from './assets.ts';
+import { nativeClipboard } from './clipboard.ts';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { batchSchema, compareDecks, DocumentError, idSchema, layoutWarnings } from '@mappt/document';
 import { exportPptx } from '@mappt/pptx';
@@ -86,6 +87,7 @@ app.post('/api/decks', async request => {
   return store.createDeck(title, actorOf(request, 'editor'), accessOf(request), workspaceId);
 });
 app.get('/api/decks/:id', async request => store.getDeck(params(request).id));
+app.post('/api/decks/:id/clipboard', async request => nativeClipboard(request.body, accessOf(request)));
 app.get('/api/decks/:id/comments/summary', async request => comments.commentSummary(params(request).id,accessOf(request)));
 app.get('/api/decks/:id/comments', async request => { const query=z.object({slideId:idSchema.optional(),before:z.string().regex(/^[0-9]{1,18}$/).optional(),limit:z.coerce.number().int().min(1).max(50).default(30)}).parse(request.query); return comments.listComments(params(request).id,accessOf(request),query); });
 app.get('/api/decks/:id/comments/:threadId', async request => comments.getComment(params(request).id,params(request).threadId,accessOf(request)));

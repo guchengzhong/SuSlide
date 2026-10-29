@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
 import { chartDrawing, tableLayout, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
@@ -46,10 +46,11 @@ type Marquee = { start: { x: number; y: number }; end: { x: number; y: number };
 export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
-  const slide = resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide);
+  const slide = useMemo(()=>resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide),[inputSlide,endpointDraft]);
   const nodes = useRef(new Map<string, Konva.Node>());
   const stage = useRef<Konva.Stage>(null);
   const transformer = useRef<Konva.Transformer>(null);
+  const outlines=useRef(new Map<string,Konva.Rect>());
   const gesture = useRef<Gesture | null>(null);
   const marqueeRef = useRef<Marquee | null>(null);
   const [marquee, setMarquee] = useState<Marquee | null>(null);
@@ -57,6 +58,9 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
   const scale = width / 1280;
   const selectionKey = selectedIds.join(',');
   const selectionLocked = slide.elements.some(e => selectedIds.includes(e.id) && e.locked);
+  const separate=selectedIds.length>1&&!slide.groups?.some(g=>g.objectIds.length===selectedIds.length&&g.objectIds.every(id=>selectedIds.includes(id)));
+  const transformable=selectedIds.filter(id=>{const e=slide.elements.find(e=>e.id===id);return e&&!attachedLine(e)&&!(selectedIds.length===1&&e.type==='line')});
+  const focused=transformable.at(-1);
   const lockedGroup = (id: string) => slide.groups?.some(g => g.objectIds.includes(id) && slide.elements.some(e => g.objectIds.includes(e.id) && e.locked));
   useEffect(() => {
     let stopped = false;
@@ -69,15 +73,19 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
     if (gesture.current) return;
     // Reset imperative drag positions as well when a rejected edit reloads the same coordinates.
     for (const element of slide.elements) {
-      const g = element.geometry;
+      const g = resolveGeometry(slide, element);
+      resetOutline(element.id, g);
       const node = nodes.current.get(element.id);
       node?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: g.height,
         offsetX: element.type === 'ellipse' ? 0 : g.width / 2, offsetY: element.type === 'ellipse' ? 0 : g.height / 2,
         rotation: g.rotation, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 });
     }
-    transformer.current?.nodes(readOnly || selectionLocked ? [] : selectedIds.filter(id => { const e = slide.elements.find(e => e.id === id); return e && !attachedLine(e) && !(selectedIds.length === 1 && e.type === 'line'); }).map(id => nodes.current.get(id)).filter((node): node is Konva.Node => Boolean(node)));
+    transformer.current?.nodes(readOnly || selectionLocked ? [] : (separate&&focused?[focused]:transformable).map(id => nodes.current.get(id)).filter((node): node is Konva.Node => Boolean(node)));
     transformer.current?.getLayer()?.batchDraw();
   }, [selectionKey, readOnly, inputSlide, endpointDraft]);
+  function resetOutline(id: string, g: Geometry) {
+    outlines.current.get(id)?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width + 4 / scale, height: g.height + 4 / scale, offsetX: g.width / 2 + 2 / scale, offsetY: g.height / 2 + 2 / scale, rotation: g.rotation });
+  }
   function pointer(event: MouseEvent) {
     const bounds = stage.current!.container().getBoundingClientRect();
     return { x: (event.clientX - bounds.left) / scale, y: (event.clientY - bounds.top) / scale };
@@ -118,7 +126,8 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
     if (readOnly || gesture.current) return;
     const ids = lead && !selectedIds.includes(lead) ? [lead] : selectedIds;
     if (slide.elements.some(e => ids.includes(e.id) && e.locked)) return;
-    const reference = slide.elements.find(e => ids.includes(e.id) && !attachedLine(e));
+    const handle=kind==='transform'?transformer.current?.nodes()[0]?.id():undefined;
+    const reference = slide.elements.find(e=>e.id===handle)??slide.elements.find(e => ids.includes(e.id) && !attachedLine(e));
     gesture.current = { kind, items: slide.elements.filter(item => ids.includes(item.id)).map(item => ({ id: item.id, geometry: { ...item.geometry } })), transform: kind === 'transform' && reference ? { id: reference.id, matrix: nodes.current.get(reference.id)!.getTransform().copy() } : undefined };
     onGeometryStart?.();
   }
@@ -135,6 +144,14 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       const delta = reference.getTransform().copy().multiply(current.transform.matrix.copy().invert());
       current.desired = new Map(slide.elements.filter(e => current.items.some(i => i.id === e.id) && attachedLine(e))
         .map(e => [e.id, lineGeometry(delta.point(resolveEndpoint(slide, e.connector!.start)), delta.point(resolveEndpoint(slide, e.connector!.end)))]));
+      if (separate) {
+        const d = delta.decompose();
+        for (const item of current.items) {
+          if (item.id === current.transform.id || attachedLine(slide.elements.find(e => e.id === item.id)!)) continue;
+          const g = item.geometry, center = delta.point({ x: g.x + g.width / 2, y: g.y + g.height / 2 });
+          nodes.current.get(item.id)?.setAttrs({ x: center.x, y: center.y, rotation: g.rotation + d.rotation, scaleX: Math.abs(d.scaleX), scaleY: Math.abs(d.scaleY) });
+        }
+      }
     }
     const live = { ...slide, elements: slide.elements.map(e => {
       const item = current.items.find(item => item.id === e.id);
@@ -146,6 +163,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       const g = resolveGeometry(live, e);
       nodes.current.get(e.id)?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: 4, offsetX: g.width / 2, offsetY: 2, rotation: g.rotation, scaleX: 1, scaleY: 1 });
     }
+    for (const e of live.elements) resetOutline(e.id, resolveGeometry(live, e));
   }
   function dragMove(id: string, event: Konva.KonvaEventObject<DragEvent>) {
     const current = gesture.current;
@@ -194,9 +212,10 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         rotation: g.rotation, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 });
     }
     for (const e of slide.elements) if (e.type === 'line') { const g = resolveGeometry(slide, e); nodes.current.get(e.id)?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: 4, offsetX: g.width / 2, offsetY: 2, rotation: g.rotation, scaleX: 1, scaleY: 1 }); }
+    for (const e of slide.elements) resetOutline(e.id, resolveGeometry(slide, e));
     setSnapGuides([]); transformer.current?.forceUpdate();
   }
-  return <Stage ref={stage} width={width} height={720 * scale} scaleX={scale} scaleY={scale}
+  return <Stage ref={stage} width={width} height={720 * scale} scaleX={scale} scaleY={scale} listening={!readOnly||Boolean(onSelect)||Boolean(onContextMenu)}
     onMouseDown={event => {
       if (event.evt.button !== 0 || (event.target !== event.target.getStage() && event.target.name() !== 'slide-background')) return;
       const initial = event.evt.shiftKey || event.evt.ctrlKey || event.evt.metaKey ? selectedIds : [];
@@ -303,6 +322,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         return <Rect x={g.x - 5} y={g.y - 5} width={g.width + 10} height={g.height + 10}
           stroke="#8B5CF6" strokeWidth={2 / scale} dash={[8 / scale, 5 / scale]} listening={false} />;
       })()}
+      {separate&&slide.elements.filter(e=>selectedIds.includes(e.id)&&(e.id!==focused||readOnly||selectionLocked)).map(e=>{const g=resolveGeometry(slide,e);return <Rect key={'selected_'+e.id} name="selection-outline" ref={node=>{if(node)outlines.current.set(e.id,node);else outlines.current.delete(e.id)}} x={g.x+g.width/2} y={g.y+g.height/2} width={g.width+4/scale} height={g.height+4/scale} offsetX={g.width/2+2/scale} offsetY={g.height/2+2/scale} rotation={g.rotation} stroke="#C5532F" strokeWidth={1/scale} listening={false}/>})}
       {!readOnly && selectedIds.length === 1 && (() => {
         const e = slide.elements.find(e => e.id === selectedIds[0]);
         if (!e?.connector || e.locked) return null;
@@ -322,10 +342,15 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
             }} onDragEnd={() => { const draft = endpointDraftRef.current; if (draft) onConnector?.(e.id, draft.connector); endpointDraftRef.current = null; setEndpointDraft(null); }} />;
         });
       })()}
-      <Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && (e.type === 'table' || e.type === 'chart'))} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
+      {!readOnly&&<Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && (e.type === 'table' || e.type === 'chart'))} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
         onTransformStart={() => startGesture('transform')} onTransform={() => { refreshConnections(); }} onTransformEnd={finishGesture}
         flipEnabled={false} borderStroke="#C5532F" anchorStroke="#C5532F" anchorFill="#FFFFFF" anchorSize={7} padding={2}
-        boundBoxFunc={(oldBox, box) => Math.abs(box.width) < 8 || Math.abs(box.height) < 8 ? oldBox : box} />
+        boundBoxFunc={(oldBox, box) => Math.abs(box.width) < 8 || Math.abs(box.height) < 8 ? oldBox : box} />}
     </Layer>
   </Stage>;
 }
+export const SlideThumbnailPreview = memo(function SlideThumbnailPreview({ deck, slide, width }: { deck: Deck; slide: Slide; width: number; variant: string }) {
+  return <SlideCanvas deck={deck} slide={slide} width={width}/>;
+}, (a, b) => a.width === b.width && a.variant === b.variant && a.deck.id === b.deck.id && a.slide.id === b.slide.id && a.slide.version === b.slide.version
+  && (['footer', 'logo', 'theme', 'slides'] as const).every(k => (a.deck.fieldVersions[k] ?? 1) === (b.deck.fieldVersions[k] ?? 1))
+  && a.deck.slides.findIndex(s => s.id === a.slide.id) === b.deck.slides.findIndex(s => s.id === b.slide.id));

@@ -6,6 +6,7 @@ export default defineConfig({
   root: import.meta.dirname,
   envDir: path.resolve(import.meta.dirname, '../..'),
   plugins: [react()],
+  optimizeDeps: { include: ['jszip'] },
   server: {
     host: '127.0.0.1', port: 5173, strictPort: true,
     fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/.local/**', '**/.codex/**'] },

@@ -335,7 +335,7 @@ test('连续撤销保留未撤销的其他字段修改，但拒绝同字段的�
   const a = await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'setText', slideId, objectId, text: '第一步' }]));
   const b = await request(`/api/decks/${deck.id}/operations`, batch(a.deck, [{ type: 'setText', slideId, objectId, text: '第二步' }]));
   const undoB = await request(`/api/decks/${deck.id}/undo/${b.operation.id}`, { idempotencyKey: 'other_undo_b' });
-  const moved = await request(`/api/decks/${deck.id}/operations`, batch(undoB.deck, [{ type: 'setGeometry', slideId, objectId, geometry: { x: 640 } }]));
+  await request(`/api/decks/${deck.id}/operations`, batch(undoB.deck, [{ type: 'setGeometry', slideId, objectId, geometry: { x: 640 } }]));
   const undone = await request(`/api/decks/${deck.id}/undo/${a.operation.id}`, { idempotencyKey: 'other_undo_a' });
   assert.equal(undone.deck.slides[0].elements[0].text, '保留的原始标题');
   assert.equal(undone.deck.slides[0].elements[0].geometry.x, 640);

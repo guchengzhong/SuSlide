@@ -32,6 +32,12 @@ test('账号使用独立 HttpOnly 会话与散列密码，匿名/错误密码/�
   const payload={idempotencyKey:'csrf_'+unique(),readSet:dependenciesFor(doc,[{type:'renameDeck',title:'不应生效'}]),ops:[{type:'renameDeck',title:'不应生效'}]};const denied=(await request(owner,`/api/decks/${doc.id}/operations`,payload,403,{Origin:'http://untrusted.invalid'})).body;assert.equal(denied.code,'ORIGIN_DENIED');
   const changed=(await request(editor,`/api/decks/${doc.id}/operations`,payload,401,{'X-Mappt-User':owner.user.id})).body;assert.equal(changed.code,'SESSION_CHANGED');
 });
+test('宿主剪贴板桥接不向普通团队所有者、编辑者、只读者或匿名开放',async()=>{
+  for (const user of [owner,editor,viewer,outsider]) await request(user,`/api/decks/${doc.id}/clipboard`,{empty:true},403);
+  await request(null,`/api/decks/${doc.id}/clipboard`,{empty:true},401);
+  const changed = await request(editor,`/api/decks/${doc.id}/clipboard`,{empty:true},401,{'X-Mappt-User':'local-editor'});
+  assert.equal(changed.body.code,'SESSION_CHANGED');
+});
 test('不同团队的文稿、素材、历史、提案和导出均隔离，读者不能绕过界面写入或管理权限',async()=>{
   const list=(await request(editor,'/api/decks')).body.decks;assert.ok(list.some((d:any)=>d.id===doc.id));assert.ok(!list.some((d:any)=>d.id===privateDoc.id));
   for(const path of ['', '/versions','/history','/proposals','/events','/export.pptx','/presence'])await request(outsider,`/api/decks/${doc.id}${path}`,undefined,403);

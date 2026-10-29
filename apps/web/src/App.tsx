@@ -1,8 +1,9 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, Link, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type GroupInput, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
-import { SlideCanvas } from './Canvas.tsx';
+import { SlideCanvas, SlideThumbnailPreview } from './Canvas.tsx';
+import { clipboardFormats, imageUpload, nativeTextTarget, previewSignature, readObjects, readSystemClipboard, snapshotClipboard, type ObjectClipboard, type PasteData } from './clipboard.ts';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
 import { ImageCropDialog } from './ImageCropDialog.tsx';
@@ -27,7 +28,6 @@ import { api, type Session } from './api.ts';
 import { uid, useWorkspace } from './useWorkspace.ts';
 
 type TextEdit = { element: Element; slideId: string; base: Deck };
-type Clipboard = { elements: ElementInput[]; groups: GroupInput[] };
 export function App({ session, onLogout, refreshSession }: { session: Session; onLogout: () => Promise<void>; refreshSession: () => Promise<void> }) {
   const workspace = useWorkspace(session);
   const { deck, deckRef, loading, proposals, events, pending, notify } = workspace;
@@ -58,12 +58,13 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [view, setView] = useState<ViewOptions>({ grid: false, guides: false, rulers: false, snap: true, thumbnails: true, inspector: true, notes: false });
   const [alignmentTarget, setAlignmentTarget] = useState<'slide' | 'selection'>('selection');
-  const [clipboard, setClipboard] = useState<Clipboard | null>(null);
   const [canvasMenu, setCanvasMenu] = useState<{ x: number; y: number } | null>(null);
   const [presenting, setPresenting] = useState(false);
   const [presenter,setPresenter] = useState<{deck:Deck;index:number}|null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
+  const pasteBusy = useRef(false);
+  const pasteContext = useRef('');
   const area = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const imageReplacement = useRef<{ element: Element; slideId: string; base: Deck } | null>(null);
@@ -95,6 +96,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const element = selection.length === 1 ? selection[0] : undefined;
   const canCreateDocument = ['owner','editor'].includes(session.workspaces.find(w=>w.id===workspace.workspaceId)?.role??'viewer');
   const readOnly = Boolean(proposal) || loading || processing === 'undo' || !workspace.access?.canEdit;
+  pasteContext.current = `${session.user.id}:${deck?.id}:${slide?.id}:${previewId}:${readOnly}`;
   commandContext.current = `${deck?.id}:${slide?.id}:${selectedIds.join(',')}`;
   const currentPending = pending.filter(item => item.deckId === deck?.id);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
@@ -239,31 +241,27 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       setPreviewId(null); setFollow(false);
     } finally { busy.current = false; setProcessing(null); }
   }
-  async function uploadImage(file?: File) {
+  async function uploadImage(file?: File, replacement = imageReplacement.current) {
+    imageReplacement.current = null;
+    if (imageInput.current) imageInput.current.value = '';
     if (!file || !slide || readOnly) return;
-    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) { notify('请选择 5 MB 以内的 PNG 或 JPEG 图片'); return; }
-    const replacement = imageReplacement.current;
-    const base = replacement?.base ?? deckRef.current!;
-    const targetSlide = replacement?.slideId ?? slide.id;
+    const base = replacement?.base ?? structuredClone(deckRef.current!);
+    const targetSlide = replacement?.slideId ?? slide.id, context = pasteContext.current;
     try {
-      const data = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
-      const image = new window.Image();
-      const url = URL.createObjectURL(file);
-      image.src = url;
-      try { await image.decode(); } finally { URL.revokeObjectURL(url); }
-      const asset = await api('/api/assets', { method: 'POST', headers: { 'X-Mappt-User': session.user.id }, body: JSON.stringify({ name: file.name, mime: file.type, data, deckId: base.id }) });
+      const asset = await api('/api/assets', { method: 'POST', headers: { 'X-Mappt-User': session.user.id }, body: JSON.stringify({ ...await imageUpload(file), deckId: base.id }) });
+      if (context !== pasteContext.current) { notify('页面已切换，请在目标页面重新粘贴或插入'); return; }
       if (replacement) {
         if (await edit([{ type: 'setImage', slideId: targetSlide, objectId: replacement.element.id, image: { assetId: asset.id, crop: { ...fullCrop }, fit: imageOptions(replacement.element).fit } }], base)) setSelectedId(replacement.element.id);
-        return;
+      } else {
+        const item = pastedImage(asset, file.name);
+        if (await edit([{ type: 'addElement', slideId: targetSlide, element: item }], base) && context === pasteContext.current) setSelectedId(item.id);
       }
-      const ratio = image.naturalWidth / image.naturalHeight;
-      const width = Math.max(4, Math.min(600, 400 * ratio)), height = Math.max(4, Math.min(400, 600 / ratio));
-      const item = makeElement({ id: uid('image'), type: 'image', assetId: asset.id, name: file.name,
-        image: { crop: { ...fullCrop }, fit: 'contain' },
-        geometry: { x: Math.round((1280 - width) / 2), y: Math.round((720 - height) / 2), width, height, rotation: 0 } });
-      if (await edit([{ type: 'addElement', slideId: targetSlide, element: item }], base)) setSelectedId(item.id);
     } catch (error) { notify(error instanceof Error ? error.message : '图片上传失败'); }
-    finally { imageReplacement.current = null; if (imageInput.current) imageInput.current.value = ''; }
+  }
+  function pastedImage(asset: {id: string; width: number; height: number}, name: string, offset = 0) {
+    const ratio = asset.width / asset.height;
+    const width = Math.max(4, Math.min(600, 400 * ratio)), height = Math.max(4, Math.min(400, 600 / ratio));
+    return makeElement({ id: uid('image'), type: 'image', assetId: asset.id, name: name.slice(0,100) || '剪贴板图片', image: { crop: { ...fullCrop }, fit: 'contain' }, geometry: { x: Math.round((1280-width)/2)+offset, y: Math.round((720-height)/2)+offset, width, height, rotation: 0 } });
   }
   function editTable(value?: Element, cellId?: string) { if (deck && slide && !readOnly && !value?.locked) setTableEdit({ deck: structuredClone(deck), slideId: slide.id, element: value ? structuredClone(deck.slides.find(s => s.id === slide.id)?.elements.find(e => e.id === value.id) ?? value) : undefined, cellId }); }
   function editChart(value?: Element) { if (deck && slide && !readOnly && !value?.locked) setChartEdit({ deck: structuredClone(deck), slideId: slide.id, element: value ? structuredClone(value) : undefined }); }
@@ -347,28 +345,86 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     }
     void edit(ops, deck);
   }
-  async function pasteObject(source = clipboard) {
-    if (!source?.elements.length || !slide || !deck || readOnly) return;
-    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), ...(item.chart ? { chart: copyChart(item.chart, () => uid('series')) } : {}), locked: false, id: uid('object'), name: item.name.endsWith(' 副本') ? item.name : `${item.name} 副本`,
-      geometry: { ...item.geometry, x: item.geometry.x + 24, y: item.geometry.y + 24 } }));
+  async function pasteObject(source: ObjectClipboard, base = deck, targetSlide = slide?.id, context = pasteContext.current, offset = 24) {
+    if (!source?.elements.length || !slide || !base || !targetSlide || readOnly || context !== pasteContext.current) return;
+    const copies = source.elements.map(item => makeElement({ ...structuredClone(item), ...(item.table ? { table: copyTable(item.table, () => uid('table_part')) } : {}), ...(item.chart ? { chart: copyChart(item.chart, () => uid('series')) } : {}), locked: false, id: uid('object'), name: !offset || item.name.endsWith(' 副本') ? item.name : `${item.name.slice(0,97)} 副本`,
+      geometry: { ...item.geometry, x: item.geometry.x + offset, y: item.geometry.y + offset } }));
     const idMap = new Map(source.elements.map((item, index) => [item.id, copies[index].id]));
-    copies.forEach((item, i) => { item.connector = copyConnector({ ...slide, elements: source.elements as Element[] }, source.elements[i], idMap, 24); });
-    const ops: Operation[] = [...copies.map(item => ({ type: 'addElement' as const, slideId: slide.id, element: item })),
-      ...source.groups.map(group => ({ type: 'groupElements' as const, slideId: slide.id, groupId: uid('group'), name: group.name, objectIds: group.objectIds.map(id => idMap.get(id)!) }))];
-    if (await edit(ops, deck)) setSelectedIds(copies.map(item => item.id));
+    copies.forEach((item, i) => { item.connector = copyConnector({ ...slide, elements: source.elements as Element[] }, source.elements[i], idMap, offset); });
+    const ops: Operation[] = [...copies.map(item => ({ type: 'addElement' as const, slideId: targetSlide, element: item })),
+      ...source.groups.map(group => ({ type: 'groupElements' as const, slideId: targetSlide, groupId: uid('group'), name: group.name, objectIds: group.objectIds.map(id => idMap.get(id)!) }))];
+    if (await edit(ops, base) && context === pasteContext.current) setSelectedIds(copies.map(item => item.id));
   }
-  function copySelection(): Clipboard {
+  function copySelection(): ObjectClipboard {
     const idMap = new Map(selection.map(e => [e.id, e.id]));
     return { elements: selection.map(value => { const item = value.table ? sourceSlide?.elements.find(e => e.id === value.id) ?? value : value; return makeElement({ ...structuredClone(item), connector: copyConnector(slide!, item, idMap) }); }), groups: selectedGroups.map(({ version, ...group }) => structuredClone(group)) };
   }
-  function copyObject(cut = false) {
+  function copyObject(cut = false, data?: DataTransfer) {
     if (!selection.length || readOnly || textEdit) return;
     if (currentPending.some(item => item.status === 'sending')) { notify('请等待当前修改保存后再复制或剪切'); return; }
     if (cut && selectionLocked) { notify('所选对象已锁定，请先解锁再剪切'); return; }
-    setClipboard(copySelection());
-    if (cut) void deleteSelection();
-    else notify(`已复制 ${selection.length} 个对象，可在本次会话的页面中粘贴`);
+    const source = copySelection(), formats = clipboardFormats(source), context = pasteContext.current;
+    if (data) {
+      for (const [type, value] of Object.entries(formats)) data.setData(type, value);
+      if (cut) void deleteSelection();
+    } else {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { notify('请在画布按 Ctrl+C 或 Ctrl+X'); return; }
+      const item = new ClipboardItem({ 'text/plain': new Blob([formats['text/plain']], {type:'text/plain'}), 'text/html': new Blob([formats['text/html']], {type:'text/html'}) });
+      void navigator.clipboard.write([item]).then(() => { if (cut && context === pasteContext.current) void deleteSelection(); }).catch(() => notify('浏览器未允许写入剪贴板，请在画布按 Ctrl+C 或 Ctrl+X'));
+    }
   }
+  async function pasteContent(data: PasteData) {
+    if (!deck || !slide || readOnly || pasteBusy.current) return;
+    pasteBusy.current = true;
+    const base = structuredClone(deck), targetSlide = slide.id, context = pasteContext.current;
+    try {
+      const own = readObjects(data);
+      if (own) { await pasteObject(own, base, targetSlide, context); return; }
+      let files = data.files.filter(f => ['image/png','image/jpeg'].includes(f.type));
+      // Native Office data is only available to the local operator, on an explicit paste.
+      if (session.user.id === 'local-editor' && (files.length || !data.html || /mso-|office|powerpoint|wps/i.test(data.html))) {
+        const native = await api(`/api/decks/${base.id}/clipboard`, {method:'POST',body:JSON.stringify({text:data.text.slice(0,10000), preview:files[0] ? await previewSignature(files[0]) : undefined, empty:!data.text&&!data.html&&!data.files.length})}).catch(()=>({}));
+        if (native.gvml) {
+          try {
+            const { officeClipboard } = await import('./officeClipboard.ts');
+            const imported = await officeClipboard(native.gvml, async file => api('/api/assets',{method:'POST',headers:{'X-Mappt-User':session.user.id},body:JSON.stringify({...await imageUpload(file),deckId:base.id})}));
+            await pasteObject(imported, base, targetSlide, context, 0); return;
+          } catch (error) {
+            if (!files.length && native.image) files = [new File([Uint8Array.from(atob(native.image), c=>c.charCodeAt(0))], 'Office 对象.png', {type:'image/png'})];
+            if (!files.length) throw error;
+            notify('该 Office 对象暂不支持可编辑粘贴，已作为图片插入');
+          }
+        } else if (!files.length && native.image) files = [new File([Uint8Array.from(atob(native.image), c=>c.charCodeAt(0))], '剪贴板图片.png', {type:'image/png'})];
+      }
+      if (files.length) {
+        if (files.length > 20) throw new Error('每次最多粘贴 20 张图片');
+        const items: ElementInput[] = [];
+        for (const file of files) {
+          if (context !== pasteContext.current) break;
+          const asset = await api('/api/assets',{method:'POST',headers:{'X-Mappt-User':session.user.id},body:JSON.stringify({...await imageUpload(file),deckId:base.id})});
+          items.push(pastedImage(asset,file.name,items.length*16));
+        }
+        await pasteObject({elements:items,groups:[]},base,targetSlide,context,0);
+      } else if (data.text.trim()) {
+        if (data.text.length > 10000) throw new Error('单个文本框最多粘贴 10000 个字符');
+        await pasteObject({elements:[makeElement({id:uid('text'),type:'text',text:data.text,name:'粘贴文字',geometry:{x:200,y:180,width:880,height:360,rotation:0}})],groups:[]},base,targetSlide,context,0);
+      } else notify('剪贴板中没有可粘贴的对象、PNG/JPEG 图片或文字');
+      if (context !== pasteContext.current) notify('页面已切换，请在目标页面重新粘贴');
+    } catch(error) { notify(error instanceof Error ? error.message : '粘贴失败'); }
+    finally { pasteBusy.current = false; }
+  }
+  async function pasteSystem() {
+    const context = pasteContext.current;
+    try { const data = await readSystemClipboard(); if (context === pasteContext.current) await pasteContent(data); }
+    catch { notify('请在画布按 Ctrl+V，或允许浏览器读取剪贴板'); }
+  }
+  useEffect(() => {
+    const allowed = (event: ClipboardEvent) => !nativeTextTarget(event.target) && !presenting && !presenter && !readOnly;
+    const copy = (event: ClipboardEvent) => { if (allowed(event) && selection.length && event.clipboardData) { event.preventDefault(); copyObject(event.type === 'cut',event.clipboardData); } };
+    const paste = (event: ClipboardEvent) => { if (allowed(event) && event.clipboardData) { event.preventDefault(); void pasteContent(snapshotClipboard(event.clipboardData)); } };
+    window.addEventListener('copy',copy); window.addEventListener('cut',copy); window.addEventListener('paste',paste);
+    return () => { window.removeEventListener('copy',copy); window.removeEventListener('cut',copy); window.removeEventListener('paste',paste); };
+  });
   function changeLayer(action: 'front' | 'back' | 'forward' | 'backward') {
     if (!slide || !selection.length || !deck || readOnly || selectionLocked) return;
     const allUnits = selectionUnits(slide, slide.elements.map(item => item.id));
@@ -477,7 +533,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (action === 'openShare') { if(deck&&workspace.access?.canEdit)setShareOpen(true); return; }
     if (action === 'undo' || action === 'redo') { void undo(action === 'redo'); return; }
     if (action === 'copy' || action === 'cut') { copyObject(action === 'cut'); return; }
-    if (action === 'paste') { void pasteObject(); return; }
+    if (action === 'paste') { void pasteSystem(); return; }
     if (action === 'duplicateObject') { if (selection.length) void pasteObject(copySelection()); return; }
     if (action === 'group' || action === 'ungroup') { void groupObjects(action === 'ungroup'); return; }
     if (action === 'toggleLock') { changeObjectState(selection.map(item => item.id), { locked: !selectionLocked }); return; }
@@ -546,8 +602,6 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g') { event.preventDefault(); perform(event.shiftKey ? 'ungroup' : 'group'); return; }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); perform(event.shiftKey ? 'redo' : 'undo'); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); perform('redo'); }
-      if ((event.ctrlKey || event.metaKey) && ['c', 'x'].includes(event.key.toLowerCase()) && selection.length && !readOnly) { event.preventDefault(); perform(event.key.toLowerCase() === 'x' ? 'cut' : 'copy'); }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v' && clipboard && !readOnly) { event.preventDefault(); perform('paste'); }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd' && selection.length && !readOnly) { event.preventDefault(); perform('duplicateObject'); }
       if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) && !event.ctrlKey && !event.metaKey && !event.altKey && selection.length && !readOnly && (target === document.body || target.closest('.canvas-workspace,.layer-row'))) {
         event.preventDefault();
@@ -581,7 +635,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.filter(item => item.workspace_id === workspace.workspaceId).map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" disabled={!canCreateDocument} onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
     {deck && slide && <Ribbon canCreateDocument={canCreateDocument} deck={deck} slide={slide} element={textEdit && element ? { ...element, style: { ...element.style, ...textSelectionStyle } } : element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
       alignmentTarget={units.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
-      canPaste={Boolean(clipboard)} processing={Boolean(processing)} canShare={Boolean(workspace.access?.canEdit)}
+      canPaste={Boolean(navigator.clipboard?.read)} processing={Boolean(processing)} canShare={Boolean(workspace.access?.canEdit)}
       onAction={perform} onStyle={changeStyle} onGeometry={changeGeometry} onNewSlide={layout => perform('addSlide', layout)}
       onPalette={applyPalette} onBackground={background => { if (slide) void edit([{ type: 'setBackground', slideId: slide.id, background }], deck); }}
       zoom={zoom} fitPercent={Math.round(fitWidth / 1280 * 100)} onZoom={setZoom} view={view}
@@ -590,15 +644,15 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     <input ref={imageInput} type="file" accept="image/png,image/jpeg" hidden onChange={event => { void uploadImage(event.target.files?.[0]); }} />
     <main className="editor-body">
       {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>幻灯片</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
-        {viewDeck?.slides.map((page, index) => <button key={page.id} className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} aria-label={`选择第 ${index + 1} 页`}>
-          <span className="slide-number">{index + 1}</span>{workspace.commentSummary.pages[page.id]?.open>0&&<span className="slide-comment-count" title={`${workspace.commentSummary.pages[page.id].open} 条未解决讨论`}><MessageSquare size={10}/>{workspace.commentSummary.pages[page.id].open}</span>}<span className="thumbnail-paper"><SlideCanvas deck={viewDeck ?? undefined} slide={page} width={172} /></span><span className="slide-name">{page.name}</span>
+        {viewDeck?.slides.map((page, index) => <button key={page.id} title="单击选择，双击从此页放映" className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} onDoubleClick={()=>{setSlideId(page.id);setPresenting(true)}} aria-label={`选择第 ${index + 1} 页`}>
+          <span className="slide-number">{index + 1}</span>{workspace.commentSummary.pages[page.id]?.open>0&&<span className="slide-comment-count" title={`${workspace.commentSummary.pages[page.id].open} 条未解决讨论`}><MessageSquare size={10}/>{workspace.commentSummary.pages[page.id].open}</span>}<span className="thumbnail-paper"><SlideThumbnailPreview deck={viewDeck!} slide={page} width={172} variant={previewId??'formal'}/></span><span className="slide-name">{page.name}</span>
         </button>)}
       </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => perform('duplicateSlide')}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => perform('deleteSlide')}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => perform('addSlide')}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state">{loading && <LoaderCircle size={24} className="spin" />}<span>{loading ? '正在打开演示…' : '当前工作空间还没有文稿'}</span>{!loading && canCreateDocument && <button onClick={() => { void workspace.create(); }}>新建演示文稿</button>}</div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
-          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selection.map(item => item.id)} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
+          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selectedIds.filter(id=>selection.some(e=>e.id===id))} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
             onSelect={selectObjects} onEditText={editText} onEditImage={editImage} onEditTable={editTable} onEditChart={editChart}
             onConnector={(objectId, connector) => { if (slide) void edit([{ type: 'setConnector', slideId: slide.id, objectId, connector }], dragBase.current ?? undefined); }}
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
@@ -621,7 +675,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       </aside>}
     </main>
     <footer className="status-bar"><span>第 {slide ? (viewDeck?.slides.findIndex(s => s.id === slide.id) ?? 0) + 1 : 0} 页 / 共 {viewDeck?.slides.length ?? 0} 页</span><span className="footer-divider" /><span>宽屏 16:9</span><button className="status-notes" aria-label="显示演讲者备注" aria-pressed={view.notes} disabled={!deck} onClick={() => perform('toggleNotes')}><FileText size={12}/>备注</button><div className="header-spacer" /><span className={`sync-status ${workspace.connected ? 'connected' : ''}`}><span />{workspace.connected ? '实时同步已连接' : '正在重新连接'}</span><span className="footer-divider" /><button className="status-version" aria-label="查看版本记录" disabled={loading || Boolean(processing)} onClick={() => perform('versionHistory')}>版本 {deck?.revision ?? '—'}</button><label className="zoom-label"><Maximize2 size={12} /><select aria-label="缩放比例" value={zoom} onChange={event => setZoom(event.target.value === 'fit' ? 'fit' : Number(event.target.value))}><option value="fit">适应窗口 · {Math.round(fitWidth / 1280 * 100)}%</option>{[...new Set([25, 50, 75, 100, 125, 150, 200, ...(typeof zoom === 'number' ? [zoom] : [])])].sort((a, b) => a - b).map(value => <option key={value} value={value}>{value}%</option>)}</select></label></footer>
-    {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(clipboard)}
+    {canvasMenu && <CanvasMenu point={canvasMenu} selectedCount={units.length} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} canPaste={Boolean(navigator.clipboard?.read)}
       onAction={action => { setCanvasMenu(null); perform(action); }} onClose={() => { setCanvasMenu(null); area.current?.focus({ preventScroll: true }); }} />}
     {tableEdit && <TableDialog deck={tableEdit.deck} slideId={tableEdit.slideId} element={tableEdit.element} initialCellId={tableEdit.cellId} onClose={() => { setTableEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
     {chartEdit && <ChartDialog deck={chartEdit.deck} slideId={chartEdit.slideId} element={chartEdit.element} onClose={() => { setChartEdit(null); area.current?.focus({ preventScroll: true }); }} onApply={async (ops, base) => Boolean(await edit(ops, base))} />}
