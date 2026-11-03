@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import WebSocket from 'ws';
-import { createChart, createTable, dependenciesFor, makeElement, type Batch, type Deck, type Operation } from '@mappt/document';
+import { createChart, createTable, dependenciesFor, makeElement, planSelection, type Batch, type Deck, type Operation } from '@mappt/document';
 import { initializeStore, pool } from '../apps/api/src/store.ts';
 
 const base = 'http://127.0.0.1:3001';
@@ -51,13 +51,77 @@ after(async () => {
 });
 test('真实 MCP 客户端能发现读取、预览和提案工具，Agent 没有批准工具', async () => {
   const names = (await mcp.listTools()).tools.map(t => t.name);
-  for (const name of ['presentation_inspect', 'object_get', 'slide_preview', 'proposal_create', 'proposal_status']) assert.ok(names.includes(name));
+  for (const name of ['presentation_inspect', 'object_get', 'selection_plan', 'slide_preview', 'proposal_create', 'proposal_status']) assert.ok(names.includes(name));
   assert.ok(!names.includes('proposal_apply'));
 });
 test('Agent 凭证无法通过人工接口直接改稿，未认证请求被拒绝', async () => {
   const deck = await fixture();
   await request(`/api/decks/${deck.id}/operations`, batch(deck, [{ type: 'renameDeck', title: '越权' }]), 403, agent);
   await request(`/api/decks/${deck.id}`, undefined, 401, 'invalid');
+});
+
+test('共享选择命令经真实 MCP 规划、人工批准与撤销，保留并发正文并拒绝过期几何', async () => {
+  let deck = await fixture(); const slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id;
+  const shapeId = 'shape_' + deck.id, lineId = 'line_' + deck.id, groupId = 'group_' + deck.id;
+  deck = (await request(`/api/decks/${deck.id}/operations`, batch(deck, [
+    { type: 'addElement', slideId, element: makeElement({ id: shapeId, type: 'rect', geometry: { x: 650, y: 200, width: 200, height: 100, rotation: 0 } }) },
+    { type: 'addElement', slideId, element: makeElement({ id: lineId, type: 'line', connector: { start: { objectId: shapeId, anchor: 'bottom' }, end: { x: 1000, y: 600 }, endArrow: true } }) },
+    { type: 'groupElements', slideId, groupId, name: '命令验证组', objectIds: [titleId, shapeId] },
+  ]))).deck;
+  const path = `/api/decks/${deck.id}`, command = { type: 'move' as const, dx: 30, dy: 20 };
+  const planned = await tool('selection_plan', { deckId: deck.id, slideId, objectIds: [groupId], command });
+  const local = planSelection(deck, slideId, [groupId], command);
+  assert.deepEqual(planned.ops, local.ops); assert.deepEqual(planned.readSet, local.readSet);
+  assert.deepEqual(await request(path), deck);
+  const proposal = await tool('proposal_create', { deckId: deck.id, title: '共享命令移动整组', ...planned, idempotencyKey: 'plan_' + deck.id });
+  const concurrent = (await request(path + '/operations', batch(deck, [{ type: 'setText', slideId, objectId: titleId, text: '保留人工并发正文' }]))).deck;
+  const applied = await request(`/api/proposals/${proposal.proposalId}/apply`, { idempotencyKey: 'approve_' + deck.id });
+  assert.equal(applied.deck.slides[0].elements.find((e: any) => e.id === titleId).text, '保留人工并发正文');
+  assert.equal(applied.deck.slides[0].elements.find((e: any) => e.id === shapeId).geometry.x, 680);
+  const undone = await request(path + `/undo/${applied.proposal.operationId}`, { idempotencyKey: 'undo_' + deck.id });
+  assert.deepEqual(undone.deck.slides[0].elements.map((e: any) => e.geometry), concurrent.slides[0].elements.map((e: any) => e.geometry));
+  const stale = await tool('selection_plan', { deckId: deck.id, slideId, objectIds: [groupId], command });
+  const pending = await tool('proposal_create', { ...stale, deckId: deck.id, title: '过期命令', idempotencyKey: 'stale_' + deck.id });
+  const latest = (await request(path + '/operations', batch(undone.deck, [{ type: 'setGeometry', slideId, objectId: shapeId, geometry: { x: 700 } }]))).deck;
+  const conflict = await request(`/api/proposals/${pending.proposalId}/apply`, { idempotencyKey: 'reject_stale_' + deck.id }, 409);
+  assert.equal(conflict.proposal.status, 'conflict'); assert.deepEqual(await request(path), latest);
+  const remove = await tool('selection_plan', { deckId: deck.id, slideId, objectIds: [groupId], command: { type: 'delete' } });
+  assert.equal(remove.ops[0].type, 'setConnector');
+  const deletion = await request(path + '/operations', { idempotencyKey: 'delete_' + deck.id, readSet: remove.readSet, ops: remove.ops });
+  assert.equal(deletion.deck.slides[0].elements.length, 1);
+  assert.ok(!('objectId' in deletion.deck.slides[0].elements[0].connector.start));
+  const restored = await request(path + `/undo/${deletion.operation.id}`, { idempotencyKey: 'restore_' + deck.id });
+  assert.equal(restored.deck.slides[0].groups[0].id, groupId);
+  assert.equal(restored.deck.slides[0].elements.find((e: any) => e.id === titleId).text, '保留人工并发正文');
+});
+
+test('连接线派生几何参与连续撤销，未撤销的目标移动阻止删除历史，撤销后可继续回退', async () => {
+  const deck = await fixture(), slideId = deck.slides[0].id, targetId = deck.slides[0].elements[0].id, lineId = 'history_line_' + deck.id, path = `/api/decks/${deck.id}`;
+  const added = await request(path + '/operations', batch(deck, [{ type: 'addElement', slideId, element: makeElement({ id: lineId, type: 'line', connector: { start: { objectId: targetId, anchor: 'right' }, end: { x: 900, y: 600 }, endArrow: true } }) }]));
+  const moved = await request(path + '/operations', batch(added.deck, [{ type: 'setGeometry', slideId, objectId: targetId, geometry: { y: 300 } }]));
+  await request(path + '/undo/' + added.operation.id, { idempotencyKey: 'blocked_line_history' }, 409);
+  const undoMove = await request(path + '/undo/' + moved.operation.id, { idempotencyKey: 'undo_target' });
+  assert.ok(undoMove.deck.slides[0].elements[1].fieldVersions.geometry > added.deck.slides[0].elements[1].fieldVersions.geometry);
+  const undoAdd = await request(path + '/undo/' + added.operation.id, { idempotencyKey: 'undo_line_history' });
+  assert.equal(undoAdd.deck.slides[0].elements.length, 1);
+  const redoAdd = await request(path + '/undo/' + undoAdd.operation.id, { idempotencyKey: 'redo_line_history' });
+  assert.equal(redoAdd.deck.slides[0].elements[1].connector.start.objectId, targetId);
+});
+
+test('MCP 矢量提案经人工批准后保留原生路径、透明度、预览与撤销', async () => {
+  const deck=await fixture(),slideId=deck.slides[0].id;
+  const vector=makeElement({id:`vector_${deck.id}`,type:'path',name:'导入矢量图标',path:[{fill:true,stroke:true,commands:[{type:'M',x:0,y:0},{type:'C',x1:.2,y1:0,x2:.8,y2:1,x:1,y:1},{type:'L',x:0,y:1},{type:'Z'}]}]});
+  vector.style.fillOpacity=.5;vector.style.strokeWidth=2;
+  const ops:Operation[]=[{type:'addElement',slideId,element:vector}],readSet=dependenciesFor(deck,ops);
+  const proposal=await tool('proposal_create',{deckId:deck.id,title:'原生矢量',idempotencyKey:'vector_proposal',readSet,ops});
+  assert.equal((await request(`/api/decks/${deck.id}`)).slides[0].elements.length,1);
+  const applied=await request(`/api/proposals/${proposal.proposalId}/apply`,{idempotencyKey:'approve_vector'});
+  assert.deepEqual(applied.deck.slides[0].elements[1].path,vector.path);
+  const preview=await mcp.callTool({name:'slide_preview',arguments:{deckId:deck.id,slideId}});assert.ok(!preview.isError);
+  const response=await fetch(`${base}/api/decks/${deck.id}/export.pptx`,{headers:{Authorization:`Bearer ${editor}`}}),zip=await JSZip.loadAsync(await response.arrayBuffer()),xml=await zip.file('ppt/slides/slide1.xml')!.async('string');
+  assert.match(xml,/<a:custGeom>/);assert.match(xml,/<a:cubicBezTo>/);assert.match(xml,/<a:alpha val="50000"/);
+  const undone=await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`,{idempotencyKey:'undo_vector'});
+  assert.equal(undone.deck.slides[0].elements.length,1);assert.equal(undone.deck.slides[0].elements[0].text,'保留的原始标题');
 });
 test('正式保存和撤销各记录不可变版本，重试/草稿/拒绝/失败不多建版本，版本列表稳定分页', async () => {
   const deck = await fixture(), path = `/api/decks/${deck.id}`, slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
@@ -285,7 +349,7 @@ test('文字斜体、下划线和行距可保存，并导出为原生文本格�
   assert.equal(current.slides[0].elements[0].style.lineHeight, 1.5);
   const response = await fetch(`${base}/api/decks/${deck.id}/export.pptx`, { headers: { Authorization: `Bearer ${editor}` } });
   const bytes = Buffer.from(await response.arrayBuffer());
-  const check = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));r=E.fromstring(z.read("ppt/slides/slide1.xml"));ns={"a":"http://schemas.openxmlformats.org/drawingml/2006/main"};p=r.find(".//a:rPr",ns);assert p.get("i") in ("1","true");assert p.get("u")=="sng";assert r.find(".//a:lnSpc/a:spcPct",ns).get("val")=="150000"'], { input: bytes, encoding: 'utf8' });
+  const check = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read()));r=E.fromstring(z.read("ppt/slides/slide1.xml"));ns={"a":"http://schemas.openxmlformats.org/drawingml/2006/main"};p=r.find(".//a:rPr",ns);assert p.get("i") in ("1","true");assert p.get("u")=="sng";assert r.find(".//a:lnSpc/a:spcPts",ns).get("val")=="3600"'], { input: bytes, encoding: 'utf8' });
   assert.equal(check.status, 0, check.stderr);
 });
 

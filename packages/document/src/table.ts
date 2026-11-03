@@ -1,9 +1,16 @@
 import { z } from 'zod';
+import { measureFontText } from './fontMetrics.ts';
 import { defaultStyle, layoutText, makeElement, type ElementInput, type Geometry, type Operation, type Style } from './index.ts';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/), color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const inset = z.number().finite().min(0).max(32);
+const tableBorderSchema = z.object({ color, width: z.number().finite().min(0).max(8) });
+type TableBorder = z.infer<typeof tableBorderSchema>;
 export const tableCellStyleSchema = z.object({
-  fill: color.optional(), color: color.optional(), fontFamily: z.string().min(1).max(100).optional(), fontSizePt: z.number().finite().min(6).max(144).optional(),
+  fill: color.optional(), fillOpacity: z.number().finite().min(0).max(1).optional(), color: color.optional(), fontFamily: z.string().min(1).max(100).optional(), fontSizePt: z.number().finite().min(6).max(144).optional(),
   bold: z.boolean().optional(), italic: z.boolean().optional(), underline: z.boolean().optional(), align: z.enum(['left', 'center', 'right']).optional(), valign: z.enum(['top', 'middle', 'bottom']).optional(),
+  lineHeight: z.number().finite().min(.8).max(3).optional(),
+  padding: z.object({ top: inset, right: inset, bottom: inset, left: inset }).optional(),
+  borders: z.object({ top: tableBorderSchema.optional(), right: tableBorderSchema.optional(), bottom: tableBorderSchema.optional(), left: tableBorderSchema.optional() }).optional(),
 });
 export type TableCellStyle = z.infer<typeof tableCellStyleSchema>;
 export const tableCellSchema = z.object({ id, text: z.string().max(2000), style: tableCellStyleSchema.optional(), version: z.number().int().positive().optional(),
@@ -32,13 +39,25 @@ export function tableMinimumGrid(element: Pick<ElementInput, 'geometry' | 'table
   const t = element.table!, sumW = t.columns.reduce((s, c) => s + c.width, 0), sumH = t.rows.reduce((s, r) => s + r.height, 0);
   return { columnWidths: t.columns.map(c => c.width / sumW * element.geometry.width), rowHeights: t.rows.map(r => r.height / sumH * element.geometry.height) };
 }
+export function tableCellPadding(element: Pick<ElementInput, 'table'>, cell: TableCell) {
+  const p = element.table!.options.padding;
+  return cell.style?.padding ?? { top: p, right: p, bottom: p, left: p };
+}
+/** Native Office border arrays are ordered top, right, bottom, left. */
+export function tableCellBorders(element: Pick<ElementInput, 'table'>, cell: TableCell): TableBorder[] {
+  const o = element.table!.options;
+  return (['top', 'right', 'bottom', 'left'] as const).map(side => cell.style?.borders?.[side] ?? { color: o.borderColor, width: o.borderWidth });
+}
 /** Native Office tables grow rows to fit their font boxes, even with clip flags. */
 export function tableContentHeights(element: Pick<ElementInput, 'geometry' | 'table' | 'style'>): number[] {
-  const t = element.table!, grid = tableMinimumGrid(element), padding = t.options.padding;
+  const t = element.table!, grid = tableMinimumGrid(element);
   return t.rows.map((row, r) => Math.max(8, ...row.cells.map((cell, c) => {
-    const style = tableCellStyle(element, r, cell);
-    const text = layoutText({ text: cell.text, geometry: { x: 0, y: 0, width: Math.max(.1, grid.columnWidths[c] - padding * 2), height: 0, rotation: 0 }, style: { ...style, lineHeight: Math.max(1.6, style.lineHeight ?? 1.2) } });
-    return Math.ceil(text.height) + padding * 2;
+    const style = tableCellStyle(element, r, cell), padding = tableCellPadding(element, cell);
+    // Imported cells carry an explicit line box. Preserve that spacing while
+    // retaining the existing height allowance for older, unqualified cells.
+    const explicit = cell.style?.lineHeight !== undefined;
+    const text = layoutText({ text: cell.text, geometry: { x: 0, y: 0, width: Math.max(.1, grid.columnWidths[c] - padding.left - padding.right), height: 0, rotation: 0 }, style: { ...style, lineHeight: explicit ? style.lineHeight : Math.max(1.6, style.lineHeight ?? 1.2) } }, measureFontText);
+    return (explicit ? text.height : Math.ceil(text.height)) + padding.top + padding.bottom;
   })));
 }
 export function tableGrid(element: Pick<ElementInput, 'geometry' | 'table' | 'style'>) {
@@ -65,17 +84,35 @@ export function tableCellStyle(element: Pick<ElementInput, 'style' | 'table'>, r
   const fill = header ? options.headerFill : options.bandedRows && (row - options.headerRows) % 2 === 1 ? options.bandFill : element.style.fill;
   return { ...element.style, fill, color: header ? options.headerColor : element.style.color, bold: header || element.style.bold, valign: element.style.valign ?? 'middle', ...cell.style };
 }
-export function tableLayout(element: ElementInput, measure?: Parameters<typeof layoutText>[1]) {
-  const grid = tableGrid(element), t = element.table!, result: { cell: TableCell; rowIndex: number; columnIndex: number; x: number; y: number; width: number; height: number; style: Style; text: ReturnType<typeof layoutText> }[] = [];
+export function tableLayout(element: ElementInput, measure: NonNullable<Parameters<typeof layoutText>[1]> = measureFontText) {
+  const grid = tableGrid(element), t = element.table!, result: { cell: TableCell; rowIndex: number; columnIndex: number; x: number; y: number; width: number; height: number; style: Style; padding: ReturnType<typeof tableCellPadding>; borders: (TableBorder & { points: number[] })[]; text: ReturnType<typeof layoutText> }[] = [];
   let y = 0;
   t.rows.forEach((row, rowIndex) => { let x = 0;
     row.cells.forEach((cell, columnIndex) => {
-      const width = grid.columnWidths[columnIndex], height = grid.rowHeights[rowIndex], style = tableCellStyle(element, rowIndex, cell), padding = t.options.padding;
-      const text = layoutText({ text: cell.text, geometry: { x: 0, y: 0, width: Math.max(.1, width - padding * 2), height: Math.max(.1, height - padding * 2), rotation: 0 }, style }, measure);
-      result.push({ cell, rowIndex, columnIndex, x, y, width, height, style, text }); x += width;
+      const width = grid.columnWidths[columnIndex], height = grid.rowHeights[rowIndex], style = tableCellStyle(element, rowIndex, cell), padding = tableCellPadding(element, cell);
+      const text = layoutText({ text: cell.text, geometry: { x: 0, y: 0, width: Math.max(.1, width - padding.left - padding.right), height: Math.max(.1, height - padding.top - padding.bottom), rotation: 0 }, style }, measure);
+      // Explicit Office line boxes place most additional leading above the
+      // baseline. Keep the legacy 1.2 layout and its content-height contract.
+      if (cell.style?.lineHeight !== undefined) {
+        const offset = (cell.style.lineHeight - 1.2) * style.fontSizePt * 4 / 3 * .8;
+        for (const fragment of text.fragments) fragment.y += offset;
+      }
+      const edges = [[x, y, x + width, y], [x + width, y, x + width, y + height], [x + width, y + height, x, y + height], [x, y + height, x, y]];
+      const borders = tableCellBorders(element, cell).map((border, i) => ({ ...border, points: edges[i] }));
+      result.push({ cell, rowIndex, columnIndex, x, y, width, height, style, padding, borders, text }); x += width;
     }); y += grid.rowHeights[rowIndex];
   });
   return result;
+}
+/** Paint shared edges once, with the wider border winning a cell-boundary conflict. */
+export function tableBorderLines(cells: ReturnType<typeof tableLayout>) {
+  const edges = new Map<string, typeof cells[number]['borders'][number]>();
+  for (const cell of cells) for (const border of cell.borders) {
+    const [x1, y1, x2, y2] = border.points;
+    const key = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)].join(',');
+    if (border.width && border.width > (edges.get(key)?.width ?? 0)) edges.set(key, border);
+  }
+  return [...edges.values()].sort((a, b) => a.width - b.width);
 }
 export function createTable(objectId: string, rows: number, columns: number, freshId: () => string, values?: string[][]): ElementInput {
   if (!Number.isInteger(rows) || !Number.isInteger(columns) || rows < 1 || rows > 50 || columns < 1 || columns > 20) throw new Error('表格需要 1～50 行、1～20 列');

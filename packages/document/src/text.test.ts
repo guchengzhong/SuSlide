@@ -64,3 +64,10 @@ test('英文单词优先整体换行，超长单词才按字形拆分', () => {
   element.text = 'ABCDEFGH'; element.geometry.width = 40;
   assert.deepEqual(layoutText(element, measure).fragments.map(f => f.text), ['ABCD', 'EFGH']);
 });
+
+test('小字段落及空段落使用自身字号，不被文本框的大字号默认值撑高', () => {
+  const text=makeElement({id:'mixed',type:'text',paragraphs:[{runs:[{text:'Heading'}]},
+    {runs:[{text:'Smaller body',style:{fontSizePt:12}}]}, {runs:[{text:'',style:{fontSizePt:10}}]}]});
+  const layout=layoutText(text);
+  assert.ok(Math.abs(layout.height-(24+12+10)*4/3*1.2)<.001);
+});

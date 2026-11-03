@@ -24,7 +24,8 @@ function html(paragraphs: TextParagraph[], element: Element, scale: number) {
       const css = `font-family:${JSON.stringify(s.fontFamily)};font-size:${pixels(s.fontSizePt)}px;font-weight:${s.bold ? 700 : 400};font-style:${s.italic ? 'italic' : 'normal'};text-decoration:${s.underline ? 'underline' : 'none'};color:${s.color}`;
       return `<span style="${escape(css)}">${escape(run.text).replaceAll('\n', '<br>')}</span>`;
     }).join('');
-    const css = `margin:0;margin-bottom:${pixels(p.spaceAfterPt ?? 0)}px;line-height:${p.lineHeight ?? element.style.lineHeight ?? 1.2};text-align:${p.align ?? element.style.align}`;
+    const paragraphSize = Math.max(...p.runs.map(run => resolveRunStyle(element, run.style).fontSizePt));
+    const css = `margin:0;margin-bottom:${pixels(p.spaceAfterPt ?? 0)}px;font-size:${pixels(paragraphSize)}px;line-height:${p.lineHeight ?? element.style.lineHeight ?? 1.2};text-align:${p.align ?? element.style.align}`;
     const content = p.runs.some(run => run.text.length) ? runs : runs + '<br>';
     if (p.list) {
       const tag = p.list === 'number' ? 'ol' : 'ul';
@@ -121,6 +122,14 @@ export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEdito
     }
     for (const block of root.current!.querySelectorAll<HTMLElement>('blockquote:not([data-model-indent])')) {
       block.style.margin = `0 0 0 ${24 * currentScale.current}px`; block.style.border = 'none'; block.style.padding = '0'; block.dataset.modelIndent = 'true';
+    }
+    // A paragraph's inherited font must not keep a previous larger line box after resizing its runs.
+    for (const block of root.current!.querySelectorAll<HTMLElement>('div,p,li')) {
+      const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT); let node: Node | null, size = 0;
+      while ((node = walker.nextNode())) if (node.textContent && node.parentElement?.closest('div,p,li') === block) {
+        size = Math.max(size, Number.parseFloat(getComputedStyle(node.parentElement).fontSize));
+      }
+      if (size > 0) block.style.fontSize = `${size}px`;
     }
   }
   useLayoutEffect(() => {

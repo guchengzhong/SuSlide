@@ -1,9 +1,11 @@
+import { measurePreviewText } from './fonts.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
+import type { ImportedAsset, PptxSource } from '../../../packages/pptx/src/import.ts';
 import { assertAgentOps, assertAgentReadSet, assertAsset, assertDeck, assertWorkspace, canEdit, defaultWorkspaceId, proposalAgentAccess, scopedDeck, type Access } from './auth.ts';
 import {
   applyBatch, batchSchema, dependenciesFor, dependencyValue, fieldVersion, operationAffectsDependency, DocumentError, layoutWarnings,
-  forkDeck, makeElement, newDeck,
+  forkDeck, makeElement, newDeck, parseDeck,
   type Batch, type Deck, type Dependency, type Operation, type OperationDetail,
 } from '@mappt/document';
 
@@ -47,7 +49,7 @@ export async function appendEvent(db: DB, deckId: string, kind: string, actor: A
 async function readDeck(db: DB, id: string, lock = false): Promise<Deck> {
   const { rows } = await db.query(`SELECT state FROM decks WHERE id=$1${lock ? ' FOR UPDATE' : ''}`, [id]);
   if (!rows[0]) throw new DocumentError(404, 'DECK_NOT_FOUND', '找不到这份文稿');
-  return rows[0].state;
+  return parseDeck(rows[0].state);
 }
 export async function checkAssets(db: DB, ops: Operation[], access?: Access) {
   const ids = ops.flatMap(op => op.type === 'setLogo' ? [op.logo?.assetId] : op.type === 'addElement' ? [op.element.assetId] : op.type === 'setImage' ? [op.image.assetId] : op.type === 'addSlide' ? (op.elements ?? []).map(e => e.assetId) : []).filter((id): id is string => Boolean(id));
@@ -68,6 +70,8 @@ export async function initializeStore() {
     CREATE INDEX IF NOT EXISTS events_deck ON events(deck_id,id);
     CREATE TABLE IF NOT EXISTS deck_versions(id text PRIMARY KEY,deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,revision integer NOT NULL,state jsonb NOT NULL,record jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(deck_id,revision));
     CREATE TABLE IF NOT EXISTS version_forks(source_deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,actor_id text NOT NULL,idempotency_key text NOT NULL,request_hash text NOT NULL,copy_deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,PRIMARY KEY(source_deck_id,actor_id,idempotency_key));
+    CREATE TABLE IF NOT EXISTS pptx_sources(id text PRIMARY KEY,name text NOT NULL,data bytea NOT NULL,record jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+    CREATE TABLE IF NOT EXISTS pptx_imports(actor_id text NOT NULL,idempotency_key text NOT NULL,request_hash text NOT NULL,deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,PRIMARY KEY(actor_id,idempotency_key));
   `);
   const seed = newDeck('deck_welcome', '我的第一份演示', 'slide_welcome');
   const title = makeElement({ id: 'object_title', type: 'text', name: '标题', text: '让想法，成为演示。',
@@ -125,7 +129,7 @@ export async function listVersions(deckId: string, limit = 30, beforeRevision?: 
 async function readVersion(db: DB, deckId: string, versionId: string): Promise<DocumentVersion> {
   const { rows } = await db.query(`SELECT ${versionColumns},state FROM deck_versions WHERE id=$1 AND deck_id=$2`, [versionId, deckId]);
   if (!rows[0]) throw new DocumentError(404, 'VERSION_NOT_FOUND', '找不到这份文稿的指定版本');
-  return { ...versionSummary(rows[0]), deck: rows[0].state };
+  return { ...versionSummary(rows[0]), deck: parseDeck(rows[0].state) };
 }
 export async function getVersion(deckId: string, versionId: string, access?: Access) { await getDeck(deckId, access); const version = await readVersion(pool, deckId, versionId); return access ? { ...version, deck: scopedDeck(version.deck, access) } : version; }
 export async function restoreVersionCopy(deckId: string, versionId: string, title: string, key: string, actor: Actor, access?: Access) {
@@ -160,6 +164,36 @@ export async function createDeck(title: string, actor: Actor, access?: Access, w
     await appendEvent(db, deck.id, 'deck.created', actor, { title });
   });
   return deck;
+}
+async function importedDeck(db: DB, access: Access, key: string, requestHash: string) {
+  const {rows}=await db.query('SELECT deck_id,request_hash FROM pptx_imports WHERE actor_id=$1 AND idempotency_key=$2',[access.actor.id,key]);
+  if(!rows[0])return null;
+  if(rows[0].request_hash!==requestHash)throw new DocumentError(409,'IDEMPOTENCY_MISMATCH','同一个导入编号携带了不同文件或目标工作空间');
+  await assertDeck(db,rows[0].deck_id,access,'read');return readDeck(db,rows[0].deck_id);
+}
+export const findPptxImport=(access:Access,key:string,requestHash:string)=>importedDeck(pool,access,key,requestHash);
+export async function savePptxImport(deck:Deck,assets:ImportedAsset[],data:Buffer,source:PptxSource,workspaceId:string,key:string,requestHash:string,access:Access){
+  return transaction(async db=>{
+    await assertWorkspace(db,workspaceId,access,'edit',true);
+    if(access.sessionHash&&!(await db.query('SELECT 1 FROM user_sessions WHERE token_hash=$1 AND expires_at>now()',[access.sessionHash])).rowCount)throw new DocumentError(401,'SESSION_CHANGED','登录状态已变化，请重新导入');
+    await db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[access.actor.id+':'+key]);
+    const existing=await importedDeck(db,access,key,requestHash);if(existing)return existing;
+    const state=parseDeck(deck);
+    if(!state.pptxSource)throw new DocumentError(422,'PPTX_SOURCE_MISSING','导入结果缺少原始文件关联');
+    await db.query('INSERT INTO pptx_sources(id,name,data,record) VALUES($1,$2,$3,$4)',[state.pptxSource.id,state.pptxSource.name,data,source]);
+    await db.query('INSERT INTO decks(id,state,workspace_id,owner_id) VALUES($1,$2,$3,$4)',[state.id,state,workspaceId,access.user.id]);
+    for(const asset of assets)await db.query('INSERT INTO assets(id,name,mime,data,workspace_id,created_by,deck_id) VALUES($1,$2,$3,$4,$5,$6,$7)',[asset.id,asset.name,asset.mime,asset.data,workspaceId,access.actor.id,state.id]);
+    await saveVersion(db,state,{actor:access.actor,kind:'created',summary:'从 PPTX 导入，保留原生文件结构'});
+    await db.query('INSERT INTO pptx_imports(actor_id,idempotency_key,request_hash,deck_id) VALUES($1,$2,$3,$4)',[access.actor.id,key,requestHash,state.id]);
+    await appendEvent(db,state.id,'deck.created',access.actor,{title:state.title});return state;
+  });
+}
+/** The caller authorizes the deck/version first. Source files have no independent public URL. */
+export async function getPptxSource(deck:Deck):Promise<{data:Buffer;source:PptxSource}|null>{
+  if(!deck.pptxSource)return null;
+  const {rows}=await pool.query('SELECT data,record FROM pptx_sources WHERE id=$1',[deck.pptxSource.id]);
+  if(!rows[0])throw new DocumentError(422,'PPTX_SOURCE_MISSING','原始 PPTX 不可用，无法保真导出');
+  return {data:rows[0].data,source:rows[0].record};
 }
 async function commitInTransaction(db: DB, deck: Deck, batch: Batch, actor: Actor, restore = false, operationRole = actor.role, undoOf?: string, origin?: Proposal, access?: Access) {
   if (access) await assertDeck(db, deck.id, access, 'edit', true);
@@ -244,7 +278,7 @@ export async function createProposal(deckId: string, title: string, input: Batch
     const now = new Date().toISOString();
     const proposal: Proposal = { id: uid('proposal'), deckId, title, actor, status: 'pending',
       ops: batch.ops, readSet: batch.readSet, draft: result.deck, details: result.details,
-      warnings: layoutWarnings(result.deck), createdAt: now, updatedAt: now };
+      warnings: layoutWarnings(result.deck,measurePreviewText), createdAt: now, updatedAt: now };
     await db.query('INSERT INTO proposals(id,deck_id,actor_id,idempotency_key,request_hash,record) VALUES($1,$2,$3,$4,$5,$6)',
       [proposal.id, deckId, actor.id, batch.idempotencyKey, requestHash, proposal]);
     await appendEvent(db, deckId, 'proposal.ready', actor, { proposalId: proposal.id, title, details: proposal.details, status: proposal.status });

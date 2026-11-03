@@ -1,10 +1,11 @@
 import JSZip from 'jszip';
 import { tableMetadata } from './table.ts';
 import { addChartFontMetadata } from './chart.ts';
+import { nativeConnectorSite } from './connectorRoundtrip.ts';
 import { addLayoutMetadata } from './layouts.ts';
 import { addThemeMetadata } from './theme.ts';
 import { randomUUID } from 'node:crypto';
-import { logoElements, placeholderRole, footerElements, resolvedSlide, resolveEndpoint, type Anchor, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
+import { logoElements, placeholderRole, footerElements, resolvedSlide, resolveEndpoint, paragraphIndent, selectionBounds, type Deck, type Element, type ImageLayout, type Slide } from '@mappt/document';
 
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const emu = (value: number) => Math.round(value * 9525);
@@ -24,6 +25,7 @@ function paragraphMetadata(xml: string, element?: Element): string {
 }
 
 function objectState(xml: string, element?: Element): string {
+  if(element?.type==='text'&&element.style.textOverflow)xml=xml.replace(/<a:bodyPr\b[^>]*\/?\>/,tag=>tag.replace(/\svertOverflow="[^"]*"/g,'').replace(/\/?\>$/,ending=>` vertOverflow="${element.style.textOverflow==='visible'?'overflow':'clip'}"${ending}`));
   if (element?.hidden) xml = xml.replace(/<p:cNvPr\b[^>]*>/, tag => tag.replace(/\/?\>$/, ending => ` hidden="1"${ending}`));
   if (element?.locked) {
     const kind = element.type === 'table' || element.type === 'chart' ? 'GraphicFrame' : element.type === 'image' && element.assetId ? 'Pic' : 'Sp', lockKind = kind === 'GraphicFrame' ? 'graphicFrame' : kind.toLowerCase();
@@ -37,6 +39,12 @@ function objectState(xml: string, element?: Element): string {
     });
   }
   return xml;
+}
+
+function vectorGeometry(xml: string, element: Element): string {
+  const point=(x:number,y:number)=>`<a:pt x="${Math.round(x*100000)}" y="${Math.round(y*100000)}"/>`;
+  const paths=element.path!.map(path=>`<a:path w="100000" h="100000" fill="${path.fill?'norm':'none'}" stroke="${path.stroke?'1':'0'}">${path.commands.map(c=>c.type==='Z'?'<a:close/>':c.type==='M'||c.type==='L'?`<a:${c.type==='M'?'moveTo':'lnTo'}>${point(c.x,c.y)}</a:${c.type==='M'?'moveTo':'lnTo'}>`:c.type==='Q'?`<a:quadBezTo>${point(c.x1,c.y1)}${point(c.x,c.y)}</a:quadBezTo>`:`<a:cubicBezTo>${point(c.x1,c.y1)}${point(c.x2,c.y2)}${point(c.x,c.y)}</a:cubicBezTo>`).join('')}</a:path>`).join('');
+  return xml.replace(/<a:prstGeom\b[^>]*>[\s\S]*?<\/a:prstGeom>/,`<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst>${paths}</a:pathLst></a:custGeom>`);
 }
 
 function imageMetadata(xml: string, nextId: () => number, element?: Element, layout?: ImageLayout, picturePlaceholder = false): string {
@@ -72,22 +80,24 @@ function nativeConnector(xml: string, element: Element, slide: Slide, targets: M
     const endpoint = c[which];
     if (!('objectId' in endpoint)) return '';
     const target = slide.elements.find(e => e.id === endpoint.objectId)!;
-    const sites: Record<Anchor, number> = target.type === 'ellipse' ? { top: 0, left: 2, bottom: 4, right: 6 }
-      : target.type === 'triangle' ? { top: 0, left: 1, bottom: 3, right: 5 } : { top: 0, left: 1, bottom: 2, right: 3 };
     const id = targets.get(endpoint.objectId);
     if (id === undefined) throw new Error(`Missing native connector target ${endpoint.objectId}`);
-    return `<a:${which === 'start' ? 'st' : 'end'}Cxn id="${id}" idx="${sites[endpoint.anchor]}"/>`;
+    return `<a:${which === 'start' ? 'st' : 'end'}Cxn id="${id}" idx="${nativeConnectorSite(target.type, endpoint.anchor)}"/>`;
   };
   const properties = /<p:cNvPr\b[^>]*(?:\/>|>[\s\S]*?<\/p:cNvPr>)/.exec(xml)?.[0];
   if (!properties) throw new Error(`Missing generated line properties ${element.id}`);
   const locks = element.locked ? '<a:cxnSpLocks noMove="1" noResize="1" noRot="1"/>' : '';
   const transform = `<a:xfrm${start.x > end.x ? ' flipH="1"' : ''}${start.y > end.y ? ' flipV="1"' : ''}><a:off x="${emu(Math.min(start.x, end.x))}" y="${emu(Math.min(start.y, end.y))}"/><a:ext cx="${emu(Math.abs(end.x - start.x))}" cy="${emu(Math.abs(end.y - start.y))}"/></a:xfrm>`;
-  const line = `<a:ln w="${emu(s.strokeWidth)}"><a:solidFill><a:srgbClr val="${s.stroke.slice(1)}"><a:alpha val="${Math.round((s.strokeWidth ? s.opacity : 0) * 100000)}"/></a:srgbClr></a:solidFill>${c.endArrow ? '<a:tailEnd type="triangle" w="med" len="med"/>' : ''}</a:ln>`;
+  const line = `<a:ln w="${emu(s.strokeWidth)}"><a:solidFill><a:srgbClr val="${s.stroke.slice(1)}"><a:alpha val="${Math.round((s.strokeWidth ? s.opacity*(s.strokeOpacity??1) : 0) * 100000)}"/></a:srgbClr></a:solidFill>${c.startArrow ? `<a:headEnd type="${c.startArrowStyle === 'open' ? 'arrow' : 'triangle'}" w="med" len="med"/>` : ''}${c.endArrow ? `<a:tailEnd type="${c.endArrowStyle === 'open' ? 'arrow' : 'triangle'}" w="med" len="med"/>` : ''}</a:ln>`;
   return `<p:cxnSp><p:nvCxnSpPr>${properties}<p:cNvCxnSpPr>${locks}${connection('start')}${connection('end')}</p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr>${transform}<a:prstGeom prst="line"><a:avLst/></a:prstGeom>${line}</p:spPr></p:cxnSp>`;
 }
 
 function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, ImageLayout>): string {
   slide = resolvedSlide(slide);
+  // PptxGenJS table IDs can collide with later shapes. Allocate unique IDs before
+  // building connector references and group wrappers from the generated objects.
+  let generatedId = 0;
+  xml = xml.replace(/(<p:cNvPr\b[^>]*\bid=")\d+("[^>]*>)/g, (_, before: string, after: string) => before + (++generatedId) + after);
   // PptxGenJS emits our supported object types as flat p:sp/p:pic/p:graphicFrame nodes.
   // Only these generated nodes are wrapped; user text is XML-escaped by the exporter.
   const objectPattern = /<p:(sp|pic|graphicFrame)\b[\s\S]*?<\/p:\1>/g;
@@ -106,6 +116,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
   for (const node of nodes) {
     const element = slide.elements.find(e => e.id === node.id);
     if (element?.connector) node.xml = nativeConnector(node.xml, element, slide, targets);
+    if (element?.path) node.xml = vectorGeometry(node.xml, element);
   }
   const replacements = new Map(nodes.filter(node => node.id).map(node => [node.id!, node.xml]));
   const grouped = new Set<string>();
@@ -130,7 +141,7 @@ function finalizeSlide(xml: string, slide: Slide, imageLayouts: Map<string, Imag
 }
 
 export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLayouts = new Map<string, ImageLayout>()): Promise<Buffer> {
-  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector || e.table || e.chart));
+  const needsMetadata = (slide: Slide) => Boolean(logoElements(deck, slide).length || slide.layout || footerElements(deck, slide).length || slide.groups?.length || slide.elements.some(e => e.locked || e.hidden || e.paragraphs || e.image || e.connector || e.table || e.chart || e.path));
   if (!deck.theme && !deck.slides.some(needsMetadata)) return bytes;
   const zip = await JSZip.loadAsync(bytes);
   for (const [index, slide] of deck.slides.entries()) {
@@ -146,6 +157,6 @@ export async function addNativeObjectMetadata(bytes: Buffer, deck: Deck, imageLa
   }
   await addLayoutMetadata(zip, deck);
   await addThemeMetadata(zip, deck);
-  await addChartFontMetadata(zip);
+  await addChartFontMetadata(zip, deck);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }

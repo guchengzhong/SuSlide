@@ -1,8 +1,9 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, Link, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, detachForDeletion, geometryOperation, resolvedSlide, alignSelection, distributeSelection, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionBounds, selectionUnits, translateUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { planSelection, type SelectionCommand, chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, geometryOperation, resolvedSlide, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas, SlideThumbnailPreview } from './Canvas.tsx';
+import { PptxImportDialog, pptxDialogKey } from './PptxImportDialog.tsx';
 import { clipboardFormats, imageUpload, nativeTextTarget, previewSignature, readObjects, readSystemClipboard, snapshotClipboard, type ObjectClipboard, type PasteData } from './clipboard.ts';
 import { CanvasMenu } from './CanvasMenu.tsx';
 import { TextEditor, type ParagraphCommand, type TextEditorHandle } from './TextEditor.tsx';
@@ -41,6 +42,9 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const [processing, setProcessing] = useState<string | null>(null);
+  const [importJob,setImportJob]=useState<{file:File;workspaceId:string;userId:string}|null>(null);
+  const [exportChoice,setExportChoice]=useState<{deck:Deck;issues:string[]}|null>(null);
+  const [importReport,setImportReport]=useState<{name:string;warnings:string[]}|null>(null);
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [textSelectionStyle, setTextSelectionStyle] = useState<Partial<Style>>({});
   const [tableEdit, setTableEdit] = useState<{ deck: Deck; slideId: string; element?: Element; cellId?: string } | null>(null);
@@ -68,6 +72,9 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const pasteContext = useRef('');
   const area = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
+  const pptxInput = useRef<HTMLInputElement>(null);
+  const importLocation=useRef('');importLocation.current=session.user.id+':'+workspace.workspaceId;
+  useEffect(()=>{setImportJob(null);setExportChoice(null);setImportReport(null)},[session.user.id,workspace.workspaceId]);
   const imageReplacement = useRef<{ element: Element; slideId: string; base: Deck } | null>(null);
   const dragBase = useRef<Deck | undefined>(undefined);
   const moveQueue = useRef(Promise.resolve());
@@ -180,7 +187,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   }
   async function addElement(type: ElementInput['type'], arrow = false) {
     if (!slide || !deck || readOnly) return;
-    const item = makeElement({ id: uid('object'), type, name: ({ text: '文本框', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', line: arrow ? '箭头' : '直线', image: '图片', table: '表格', chart: '图表' })[type],
+    const item = makeElement({ id: uid('object'), type, name: ({ text: '文本框', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', line: arrow ? '箭头' : '直线', image: '图片', table: '表格', chart: '图表', path: '矢量图形' })[type],
       text: type === 'text' ? '输入文字' : '',
       geometry: { x: 160, y: Math.min(480, 120 + slide.elements.length * 54), width: type === 'text' ? 600 : 280, height: type === 'text' ? 96 : type === 'line' ? 4 : 180, rotation: 0 } });
     if (item.connector) { item.connector.endArrow = arrow; item.style = { ...item.style, strokeWidth: 2 }; }
@@ -215,8 +222,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   async function deleteSelection() {
     if (!slide || readOnly) return;
     if (selectionLocked) { notify('所选对象已锁定，请先解锁'); return; }
-    const groups = slide.groups?.filter(group => group.objectIds.some(id => selection.some(item => item.id === id))) ?? [];
-    if (selection.length && await edit([...detachPlaceholders(slide, selection.map(e => e.id)), ...detachForDeletion(slide, selection.map(e => e.id)), ...groups.map(group => ({ type: 'ungroupElements' as const, slideId: slide.id, groupId: group.id })), ...selection.map(item => ({ type: 'deleteElement' as const, slideId: slide.id, objectId: item.id }))])) setSelectedId(null);
+    if (selection.length && await selectionCommand({ type: 'delete' })) setSelectedId(null);
   }
   async function undo(redo = false) {
     if (textEdit && textEditor.current) { textEditor.current.history(redo); return; }
@@ -274,14 +280,29 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   function changeImage(image: ImagePatch) {
     if (slide && element?.type === 'image' && !element.locked && !readOnly) void edit([{ type: 'setImage', slideId: slide.id, objectId: element.id, image }], deckRef.current ?? undefined);
   }
-  async function download(format:'pptx'|'pdf'='pptx') {
-    if (!deck) return;
+  function importPresentation(file?:File){
+    if(!file||!canCreateDocument||importJob)return;
+    setMenuOpen(false);setImportJob({file,workspaceId:workspace.workspaceId,userId:session.user.id});
+  }
+  async function showImportReport(){
+    if(!deck?.pptxSource)return;const source=deck;
+    setMenuOpen(false);
+    try{const report=await api<{importWarnings:string[];issues:{message:string}[]}>(`/api/decks/${source.id}/export-check`);if(deckRef.current?.id===source.id)setImportReport({name:source.pptxSource!.name,warnings:[...report.importWarnings,...report.issues.map(i=>i.message)]})}
+    catch(e){notify(e instanceof Error?e.message:'无法读取导入说明')}
+  }
+  async function download(format:'pptx'|'pdf'='pptx',mode:'preserve'|'standard'='preserve',target=deck) {
+    if (!target) return;
+    setExportChoice(null);
     setProcessing(format==='pptx'?'export':'export_pdf');
     try {
-      const response = await fetch(`/api/decks/${deck.id}/export.${format}?revision=${deck.revision}`, { credentials: 'same-origin',signal:AbortSignal.timeout(60000) });
-      if (!response.ok) throw new Error((await response.json()).message);
+      const response = await fetch(`/api/decks/${target.id}/export.${format}?revision=${target.revision}${format==='pptx'?'&mode='+mode:''}`, { credentials: 'same-origin',signal:AbortSignal.timeout(60000) });
+      if (!response.ok) {
+        const body=await response.json();
+        if(format==='pptx'&&mode==='preserve'&&target.pptxSource&&response.status===422){setExportChoice({deck:target,issues:Array.isArray(body.details)?body.details.map((d:{message?:string;slideId?:string;objectId?:string})=>{const page=target.slides.find(s=>s.id===d.slideId),object=page?.elements.find(e=>e.id===d.objectId);return `${page?`第 ${target.slides.indexOf(page)+1} 页${object?' · '+object.name:''}：`:''}${d.message??body.message}`}):[body.message]});return}
+        throw new Error(body.message);
+      }
       const url = URL.createObjectURL(await response.blob());
-      const link = document.createElement('a'); link.href = url; link.download = `${deck.title}.${format}`; link.click();
+      const link = document.createElement('a'); link.href = url; link.download = `${target.title}.${format}`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 10000);
     } catch (error) { notify(error instanceof Error ? error.message : '导出失败'); }
     finally { setProcessing(null); }
@@ -342,7 +363,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     for (const object of slide.elements) {
       if (object.locked) continue;
       if (object.type === 'text') ops.push({ type: 'setStyle', slideId: slide.id, objectId: object.id, style: { color: object.style.bold || object.style.fontSizePt >= 30 ? palette.heading : palette.text } });
-      else if (['rect', 'ellipse', 'roundRect', 'triangle'].includes(object.type)) ops.push({ type: 'setStyle', slideId: slide.id, objectId: object.id, style: { fill: palette.accent, stroke: palette.accent } });
+      else if (['rect', 'ellipse', 'roundRect', 'triangle', 'path'].includes(object.type)) ops.push({ type: 'setStyle', slideId: slide.id, objectId: object.id, style: { fill: palette.accent, stroke: palette.accent } });
     }
     void edit(ops, deck);
   }
@@ -354,7 +375,9 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     copies.forEach((item, i) => { item.connector = copyConnector({ ...slide, elements: source.elements as Element[] }, source.elements[i], idMap, offset); });
     const ops: Operation[] = [...copies.map(item => ({ type: 'addElement' as const, slideId: targetSlide, element: item })),
       ...source.groups.map(group => ({ type: 'groupElements' as const, slideId: targetSlide, groupId: uid('group'), name: group.name, objectIds: group.objectIds.map(id => idMap.get(id)!) }))];
-    if (await edit(ops, base) && context === pasteContext.current) setSelectedIds(copies.map(item => item.id));
+    const committed=await edit(ops, base);
+    if (committed && context === pasteContext.current) setSelectedIds(copies.map(item => item.id));
+    return Boolean(committed);
   }
   function copySelection(): ObjectClipboard {
     const idMap = new Map(selection.map(e => [e.id, e.id]));
@@ -386,15 +409,19 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       if (session.user.id === 'local-editor' && (files.length || !data.html || /mso-|office|powerpoint|wps/i.test(data.html))) {
         const native = await api(`/api/decks/${base.id}/clipboard`, {method:'POST',body:JSON.stringify({text:data.text.slice(0,10000), preview:files[0] ? await previewSignature(files[0]) : undefined, empty:!data.text&&!data.html&&!data.files.length,image:!files.length})}).catch(()=>({}));
         if (native.gvml) {
-          try {
-            const { officeClipboard } = await import('./officeClipboard.ts');
-            const imported = await officeClipboard(native.gvml, async file => api('/api/assets',{method:'POST',headers:{'X-Mappt-User':session.user.id},body:JSON.stringify({...await imageUpload(file),deckId:base.id})}));
-            await pasteObject(imported, base, targetSlide, context, 0); return;
-          } catch (error) {
-            if (!files.length && native.image) files = [new File([Uint8Array.from(atob(native.image), c=>c.charCodeAt(0))], 'Office 对象.png', {type:'image/png'})];
-            if (!files.length) throw error;
-            notify('该 Office 对象暂不支持可编辑粘贴，已作为图片插入');
-          }
+          const { officeClipboard } = await import('./officeClipboard.ts');
+          const imported = await officeClipboard(native.gvml, async file => {
+            if(context!==pasteContext.current)throw new Error('页面已切换，请在目标页面重新粘贴');
+            return api('/api/assets',{method:'POST',headers:{'X-Mappt-User':session.user.id},body:JSON.stringify({...await imageUpload(file),deckId:base.id})});
+          },async(objects,count)=>{
+            if(context!==pasteContext.current)throw new Error('页面已切换，请在目标页面重新粘贴');
+            const bytes=Uint8Array.from(atob(native.gvml),c=>c.charCodeAt(0)),snapshot=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+            const rendered=await api<{objects:({path:number[]}&import('./officeClipboard.ts').OfficePreview)[]}>(`/api/decks/${base.id}/clipboard`,{method:'POST',body:JSON.stringify({image:false,render:{snapshot,count,objects:objects.map(({path,hideText})=>({path,hideText}))}})});
+            return objects.map(object=>rendered.objects.find(p=>p.path.join('.')===object.path.join('.'))??{image:''});
+          },native.tableStyles);
+          const committed=await pasteObject(imported,base,targetSlide,context,0);
+          if(committed&&context===pasteContext.current&&imported.fallbacks.length)notify(`已保留可编辑对象；${imported.fallbacks.length} 个复杂对象使用独立图片预览：${imported.fallbacks.slice(0,3).map(f=>f.name).join('、')}。可在属性中查看原因。`);
+          return;
         } else if (!files.length && native.image) files = [new File([Uint8Array.from(atob(native.image), c=>c.charCodeAt(0))], '剪贴板图片.png', {type:'image/png'})];
       }
       if (files.length) {
@@ -428,15 +455,14 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   });
   function changeLayer(action: 'front' | 'back' | 'forward' | 'backward') {
     if (!slide || !selection.length || !deck || readOnly || selectionLocked) return;
-    const allUnits = selectionUnits(slide, slide.elements.map(item => item.id));
-    const ids = allUnits.map(unit => unit.id), chosen = new Set(allUnits.filter(unit => unit.objectIds.some(id => selectedIds.includes(id))).map(unit => unit.id));
-    if (action === 'front') ids.splice(0, ids.length, ...ids.filter(id => !chosen.has(id)), ...ids.filter(id => chosen.has(id)));
-    if (action === 'back') ids.splice(0, ids.length, ...ids.filter(id => chosen.has(id)), ...ids.filter(id => !chosen.has(id)));
-    if (action === 'forward') for (let i = ids.length - 2; i >= 0; i--) { if (chosen.has(ids[i]) && !chosen.has(ids[i + 1])) [ids[i], ids[i + 1]] = [ids[i + 1], ids[i]]; }
-    if (action === 'backward') for (let i = 1; i < ids.length; i++) { if (chosen.has(ids[i]) && !chosen.has(ids[i - 1])) [ids[i], ids[i - 1]] = [ids[i - 1], ids[i]]; }
-    const objectIds = ids.flatMap(id => allUnits.find(unit => unit.id === id)!.objectIds);
-    if (objectIds.every((id, index) => id === slide.elements[index].id)) return;
-    void edit([{ type: 'reorderElements', slideId: slide.id, objectIds }], deck);
+    void selectionCommand({ type: 'layer', direction: action });
+  }
+  async function selectionCommand(command: SelectionCommand, base = deck, targetSlide = slide?.id, ids = selectedIds) {
+    if (!base || !targetSlide || !ids.length || readOnly) return null;
+    try {
+      const plan = planSelection(base, targetSlide, ids, command);
+      return plan.ops.length ? await edit(plan.ops, base) : null;
+    } catch (error) { notify(error instanceof Error ? error.message : '无法修改所选对象'); return null; }
   }
   function commitGeometries(changes: { id: string; geometry: Geometry }[], base = deck ?? undefined) {
     if (!slide || !changes.length || !base) return;
@@ -454,8 +480,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (!selection.length || readOnly || selectionLocked) return;
     const alignment = ({ alignLeft: 'left', alignCenter: 'center', alignRight: 'right', alignTop: 'top', alignMiddle: 'middle', alignBottom: 'bottom' } as Partial<Record<RibbonAction, Alignment>>)[action];
     if (!alignment) return;
-    const target = units.length > 1 && alignmentTarget === 'selection' ? selectionBounds(units)! : { x: 0, y: 0, width: 1280, height: 720 };
-    commitGeometries(translateUnits(slide!, alignSelection(units, alignment, target)));
+    void selectionCommand({ type: 'align', alignment, target: alignmentTarget === 'slide' ? 'page' : 'selection' });
   }
   async function groupObjects(ungroup = false) {
     if (!slide || readOnly || selectionLocked) return;
@@ -472,11 +497,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     moveQueue.current = moveQueue.current.then(async () => {
       const base = deckRef.current;
       if (!base || base.id !== deckId || epoch !== moveEpoch.current) return;
-      const source = base.slides.find(item => item.id === targetSlide);
-      const items = source ? resolvedSlide(source).elements.filter(item => ids.includes(item.id)) : undefined;
-      if (items?.length !== ids.length) return;
-      if (items.some(item => item.locked)) return;
-      await edit(items.map(item => geometryOperation(source!, item, { x: item.geometry.x + dx, y: item.geometry.y + dy })), base);
+      await selectionCommand({ type: 'move', dx, dy }, base, targetSlide, ids);
     });
   }
   function perform(action: RibbonAction, layout: SlideLayout = 'blank') {
@@ -496,6 +517,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       void (textCommit.current ?? finishText(true)).then(saved => { if (saved) requestAnimationFrame(() => actionRef.current(action, layout)); }); return;
     }
     if (action === 'newDeck') { if(canCreateDocument) void workspace.create(); return; }
+    if (action === 'importPptx') { if (canCreateDocument && !importJob) pptxInput.current?.click(); return; }
     if (action === 'openDecks') { setMenuOpen(true); return; }
     if (action === 'versionHistory') { if (deck) {setCommentContext(null);setVersionsOpen(true);} return; }
     if (action === 'openComments') {openComments();return;}
@@ -563,7 +585,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     if (action === 'imageContain' || action === 'imageCover' || action === 'imageStretch') { changeImage({ fit: action === 'imageContain' ? 'contain' : action === 'imageCover' ? 'cover' : 'stretch' }); return; }
     if (action === 'front' || action === 'back' || action === 'forward' || action === 'backward') { changeLayer(action); return; }
     if (action.startsWith('align')) { alignObject(action); return; }
-    if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly && !selectionLocked && slide) commitGeometries(translateUnits(slide, distributeSelection(units, action === 'distributeHorizontal' ? 'x' : 'y'))); return; }
+    if (action === 'distributeHorizontal' || action === 'distributeVertical') { if (!readOnly && !selectionLocked && slide) void selectionCommand({ type: 'distribute', axis: action === 'distributeHorizontal' ? 'x' : 'y' }); return; }
     if (action === 'rotateLeft' || action === 'rotateRight' || action === 'resetRotation') {
       const current = deckRef.current?.slides.find(s => s.id === slide?.id)?.elements.find(e => e.id === element?.id);
       if (current) changeGeometry({ rotation: action === 'resetRotation' ? 0 : (current.geometry.rotation + (action === 'rotateLeft' ? -90 : 90) + 360) % 360 }); return;
@@ -587,7 +609,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     const keydown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement;
       if (event.defaultPrevented || event.isComposing) return;
-      if (versionsOpen || collaborationOpen || presenter || shareOpen) return;
+      if (versionsOpen || collaborationOpen || presenter || shareOpen || importJob || exportChoice || importReport) return;
       if (presenting) {
         if (event.key === 'Escape') setPresenting(false);
         const index = viewDeck?.slides.findIndex(s => s.id === slide?.id) ?? 0;
@@ -616,7 +638,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     return () => window.removeEventListener('keydown', keydown);
   });
   const scale = canvasWidth / 1280;
-  return <div className="app-shell">
+  return <div className="app-shell" onDragOver={event=>{if(event.dataTransfer.types.includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=canCreateDocument?'copy':'none'}}} onDrop={event=>{if(!event.dataTransfer.files.length)return;event.preventDefault();const files=Array.from(event.dataTransfer.files);if(files.length!==1||!/\.pptx$/i.test(files[0].name)){notify('请拖入一份 PPTX 文件');return}importPresentation(files[0])}}>
     <header className="app-header">
       <button className="brand" aria-label="Mappt 工作区" onClick={() => setMenuOpen(!menuOpen)}><span className="brand-mark"><Layers size={20} strokeWidth={2.2} /></span><strong>mappt</strong><ChevronDown size={13} /></button>
       <div className="header-divider" />
@@ -633,7 +655,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       <button className="header-button" aria-label="协作与权限" title={workspace.presence.map(p=>p.name).join('、')} onClick={() => { setCollaborationStart('workspace'); setCollaborationOpen(true); }}>协作{workspace.presence.length ? ` · ${workspace.presence.length}人` : ''}</button>
       <button className="user-avatar" aria-label="账户与工作空间" title={session.user.name} onClick={() => { setCollaborationStart('account'); setCollaborationOpen(true); }}>{session.user.name.slice(0,1)}</button>
     </header>
-    {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.filter(item => item.workspace_id === workspace.workspaceId).map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" disabled={!canCreateDocument} onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button></div>}
+    {menuOpen && <div className="workspace-menu"><div className="menu-heading">本地工作区</div>{workspace.deckList.filter(item => item.workspace_id === workspace.workspaceId).map(item => <button key={item.id} onClick={() => { void workspace.loadDeck(item.id); setMenuOpen(false); }}><FileText size={14} /><span>{item.title}</span>{item.id === deck?.id && <Check size={14} />}</button>)}<button className="new-document" disabled={!canCreateDocument} onClick={() => { void workspace.create(); setMenuOpen(false); }}><Plus size={15} /> 新建演示文稿</button><button className="new-document" disabled={!canCreateDocument||Boolean(importJob)} onClick={()=>{setMenuOpen(false);pptxInput.current?.click()}}><FileText size={15}/> 导入 PPTX…</button>{deck?.pptxSource&&<button onClick={()=>void showImportReport()}><FileText size={15}/> 查看 PPTX 导入说明</button>}</div>}
     {deck && slide && <Ribbon canCreateDocument={canCreateDocument} deck={deck} slide={slide} element={textEdit && element ? { ...element, style: { ...element.style, ...textSelectionStyle } } : element} selectedCount={units.length} selectedLabel={singleGroup?.name} canUngroup={selectedGroups.length > 0} locked={selectionLocked} hidden={selectionHidden} readOnly={readOnly} editingText={Boolean(textEdit)}
       alignmentTarget={units.length > 1 ? alignmentTarget : 'slide'} onAlignmentTarget={setAlignmentTarget}
       canPaste={Boolean(navigator.clipboard?.read)} processing={Boolean(processing)} canShare={Boolean(workspace.access?.canEdit)}
@@ -643,6 +665,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       onView={(name, value) => { setView(current => ({ ...current, [name]: value })); if (name === 'inspector' && !value) setFollow(false); }}
       pendingCount={pendingCount} follow={follow} onFollow={setFollow} inPreview={Boolean(proposal)} />}
     <input ref={imageInput} type="file" accept="image/png,image/jpeg" hidden onChange={event => { void uploadImage(event.target.files?.[0]); }} />
+    <input ref={pptxInput} type="file" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" aria-label="选择 PPTX 文件" hidden onChange={event=>{importPresentation(event.target.files?.[0]);event.target.value=''}}/>
     <main className="editor-body">
       {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>幻灯片</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
         {viewDeck?.slides.map((page, index) => <button key={page.id} title="单击选择，双击从此页放映" className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} onDoubleClick={()=>{setSlideId(page.id);setPresenting(true)}} aria-label={`选择第 ${index + 1} 页`}>
@@ -690,6 +713,9 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       onClose={() => { setImageEdit(null); area.current?.focus({ preventScroll: true }); }}
       onApply={async options => Boolean(await edit([{ type: 'setImage', slideId: imageEdit.slideId, objectId: imageEdit.element.id, image: options }], imageEdit.base))} />}
     {workspace.message && <div className="toast" role="status"><AlertCircle size={17} /><span>{workspace.message}</span><button aria-label="关闭提示" onClick={() => notify('')}><X size={14} /></button></div>}
+    {importJob&&<PptxImportDialog file={importJob.file} workspaceId={importJob.workspaceId} userId={importJob.userId} onClose={()=>setImportJob(null)} onImported={async result=>{const location=importJob.userId+':'+importJob.workspaceId;setImportJob(null);if(importLocation.current!==location)return;await workspace.openCreatedDeck(result.deck);notify(`已导入 ${result.deck.slides.length} 页${result.previewObjects?`，${result.previewObjects} 个复杂对象保留原生结构并显示预览`:''}${result.placeholderObjects?`；${result.placeholderObjects} 个对象的预览暂不可用`:''}。`);}}/>}
+    {importReport&&<div className="image-crop-backdrop"><div role="dialog" aria-modal="true" aria-label="PPTX 导入说明" onKeyDown={e=>pptxDialogKey(e,()=>setImportReport(null))} className="image-crop-dialog pptx-dialog"><h2>PPTX 导入说明</h2><p>{importReport.name}</p><p>默认导出保留未修改的原生内容；不支持保真回写的修改会在导出时说明。</p><p className="muted">网页缺少 Arial 时使用开源 Arimo 兼容字体，原文件的字体名称保留。其他字体替代及复杂排版仍可能影响预览。</p>{importReport.warnings.length?<ul>{[...new Set(importReport.warnings)].map((message,i)=><li key={i}>{message}</li>)}</ul>:<p>本次导入没有需要单独说明的复杂对象。</p>}<div className="dialog-actions"><button autoFocus onClick={()=>setImportReport(null)}>关闭说明</button></div></div></div>}
+    {exportChoice&&<div className="image-crop-backdrop"><div role="dialog" aria-modal="true" aria-label="导出兼容性说明" onKeyDown={e=>pptxDialogKey(e,()=>setExportChoice(null))} className="image-crop-dialog pptx-dialog"><h2>部分修改需要标准导出</h2><ul>{[...new Set(exportChoice.issues)].slice(0,12).map((message,i)=><li key={i}>{message}</li>)}</ul><p>标准导出使用 Mappt 当前可编辑内容与图片预览，复杂原生对象和未支持的 Office 特性可能无法保留。也可以返回文稿撤销这些修改，再使用保真导出。</p><div className="dialog-actions"><button autoFocus onClick={()=>setExportChoice(null)}>返回文稿</button><button className="primary-button" onClick={()=>void download('pptx','standard',exportChoice.deck)}>按当前效果标准导出</button></div></div></div>}
     {pendingOpen && <div className="pending-popover"><div className="section-title">本地待提交修改<IconButton label="关闭待提交面板" onClick={() => setPendingOpen(false)}><X size={14} /></IconButton></div>{!currentPending.length ? <p className="muted">所有修改已确认保存。</p> : <><p className="muted">候选内容保留在当前浏览器，未覆盖正式文稿。</p>{currentPending.map(item => <div className="pending-item" key={item.batch.idempotencyKey}><strong>{item.status === 'conflict' ? '版本冲突' : item.status === 'sending' ? '正在保存' : '等待重试'}</strong><p>{item.error}</p><pre>{item.batch.ops.map(op => op.type === 'setText' ? op.text : JSON.stringify(op)).join('\n')}</pre><button onClick={() => workspace.discardPending(item.batch.idempotencyKey)}>移除此候选</button></div>)}<button className="primary-button" onClick={() => { void workspace.retry(); }}><RefreshCw size={14} /> 重试未确认请求</button></>}</div>}
     {presenting && slide && <div className="presentation-overlay"><div className="presentation-top"><span>{deck?.title}</span><button onClick={() => setPresenting(false)}><X size={18} /> 退出演示</button></div><div className="presentation-slide"><SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={Math.min(innerWidth - 100, (innerHeight - 150) * 16 / 9)} /></div><div className="presentation-controls"><IconButton label="上一页" disabled={viewDeck?.slides[0]?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (index > 0) setSlideId(viewDeck!.slides[index - 1].id); }}><ChevronLeft size={20} /></IconButton><span>{viewDeck!.slides.findIndex(s => s.id === slide.id) + 1} / {viewDeck!.slides.length}</span><IconButton label="下一页" disabled={viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => { const index = viewDeck!.slides.findIndex(s => s.id === slide.id); if (viewDeck!.slides[index + 1]) setSlideId(viewDeck!.slides[index + 1].id); }}><ChevronRight size={20} /></IconButton></div></div>}
     {presenter && <PresenterView deck={presenter.deck} initialIndex={presenter.index} onClose={() => {setPresenter(null);area.current?.focus({preventScroll:true});}}/>}

@@ -28,6 +28,19 @@ test('所选对象范围允许读取页上下文，但正文/样式/数据写入
   for(const ops of attempts){assert.equal((await tool(c,'proposal_validate',{deckId:d.id,readSet:dependenciesFor(d,ops),ops},true)).code,'AGENT_OBJECT_SCOPE');await tool(c,'proposal_create',{deckId:d.id,title:'不得提交',idempotencyKey:'scope_'+uid(),readSet:dependenciesFor(d,ops),ops},true)}
   const forged=[{type:'setText',slideId:d.slides[1].id,objectId:selected[0],text:'伪造页号'}];assert.equal((await tool(c,'proposal_validate',{deckId:d.id,readSet:[{targetId:selected[0],field:'text',version:s.elements[0].fieldVersions.text}],ops:forged},true)).code,'AGENT_SCOPE');assert.deepEqual((await request(owner,`/api/decks/${d.id}`)).body,d);assert.equal((await request(owner,`/api/decks/${d.id}/proposals`)).body.proposals.length,0);
 });
+test('选择命令规划遵守对象任务范围，组合扩展和联动删除不能扩大写入授权',async()=>{
+  let d=await fixture();const s=d.slides[0],target=s.elements[0].id,other=s.elements[1].id,a=await credential(d,owner,[target]),c=await client(a.token);
+  const plan=await tool(c,'selection_plan',{deckId:d.id,slideId:s.id,objectIds:[target],command:{type:'move',dx:20,dy:10}});
+  assert.ok(plan.ops.every((op:Operation)=>'objectId' in op&&op.objectId===target));
+  assert.deepEqual((await request(owner,`/api/decks/${d.id}`)).body,d);
+  for(const [objectIds,command] of [[[other],{type:'move',dx:20,dy:10}],[[target],{type:'delete'}],[[target],{type:'layer',direction:'front'}]] as const){
+    assert.equal((await tool(c,'selection_plan',{deckId:d.id,slideId:s.id,objectIds,command},true)).code,'AGENT_OBJECT_SCOPE');
+  }
+  d=await apply(d,[{type:'groupElements',slideId:s.id,groupId:'scope_group',name:'跨对象授权的组合',objectIds:[target,other]}]);
+  assert.equal((await tool(c,'selection_plan',{deckId:d.id,slideId:s.id,objectIds:[target],command:{type:'move',dx:20,dy:10}},true)).code,'AGENT_OBJECT_SCOPE');
+  assert.equal((await tool(c,'selection_plan',{deckId:d.id,slideId:d.slides[1].id,objectIds:[target],command:{type:'move',dx:20,dy:10}},true)).code,'AGENT_SCOPE');
+  assert.deepEqual((await request(owner,`/api/decks/${d.id}`)).body,d);
+});
 test('任务最多三份提案，重试不耗名额；执行凭证结束后不能调用，人工仍可审阅且遵守撤销/权限',async()=>{
   let d=await fixture();const s=d.slides[0],a=await credential(d,owner,[s.elements[0].id]),c=await client(a.token),ops:Operation[]=[{type:'setText',slideId:s.id,objectId:s.elements[0].id,text:'网页任务候选'}],readSet=dependenciesFor(d,ops),key='proposal_'+uid(),args={deckId:d.id,title:'任务候选',idempotencyKey:key,readSet,ops};
   const p=await tool(c,'proposal_create',args);assert.equal((await tool(c,'proposal_create',args)).proposalId,p.proposalId);for(let i=0;i<2;i++)await tool(c,'proposal_create',{...args,idempotencyKey:'more_'+uid()});assert.equal((await tool(c,'proposal_create',{...args,idempotencyKey:'over_'+uid()},true)).code,'TASK_PROPOSAL_LIMIT');assert.equal((await tool(c,'proposal_create',args)).proposalId,p.proposalId);

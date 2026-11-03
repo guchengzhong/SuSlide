@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import { elementInputSchema, groupInputSchema, type ElementInput, type GroupInput } from '@mappt/document';
+import { elementInputSchema, groupInputSchema, maxElementsPerSlide, type ElementInput, type GroupInput } from '@mappt/document';
 
 export type ObjectClipboard = { elements: ElementInput[]; groups: GroupInput[] };
 export const objectMime = 'application/x-mappt-elements+json';
-const schema = z.object({ version: z.literal(1), elements: z.array(elementInputSchema).min(1).max(100), groups: z.array(groupInputSchema).max(50) }).superRefine((v, ctx) => {
+const schema = z.object({ version: z.literal(1), elements: z.array(elementInputSchema).min(1).max(maxElementsPerSlide), groups: z.array(groupInputSchema).max(150) }).superRefine((v, ctx) => {
   const ids = new Set(v.elements.map(e => e.id));
   if (ids.size !== v.elements.length || v.groups.some(g => g.objectIds.some(id => !ids.has(id)))) ctx.addIssue({ code: 'custom', message: '剪贴板对象引用无效' });
 });

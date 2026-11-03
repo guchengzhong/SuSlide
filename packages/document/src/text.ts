@@ -77,11 +77,13 @@ export function layoutText(element: Pick<ElementInput, 'text' | 'paragraphs' | '
   for (const [index, paragraph] of paragraphs.entries()) {
     const indent = paragraphIndent(paragraph) * 96 / 72;
     const available = Math.max(1, element.geometry.width - indent);
-    const baseStyle = resolveRunStyle(element), align = paragraph.align ?? element.style.align;
+    const align = paragraph.align ?? element.style.align;
     type Glyph = { text: string; style: ResolvedRunStyle; width: number };
     let line: Glyph[] = [], lineWidth = 0, firstLine = true;
     function flush() {
-      const size = Math.max(baseStyle.fontSizePt, ...line.map(g => g.style.fontSizePt)) * 96 / 72;
+      const paragraphSize = resolveRunStyle(element, paragraph.runs[0]?.style).fontSizePt;
+      const size = Math.max(line.length ? Math.max(...line.map(g => g.style.fontSizePt)) : paragraphSize,
+        firstLine && markers[index] ? paragraphSize : 0) * 96 / 72;
       const extra = align === 'center' ? (available - lineWidth) / 2 : align === 'right' ? available - lineWidth : 0;
       let x = indent + Math.max(0, extra);
       const y = top + size * .94;

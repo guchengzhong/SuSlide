@@ -142,7 +142,7 @@ with sync_playwright() as pw:
     last = geometry(ids[3])
     center_x, center_y = point(last['x']+last['width']/2,last['y']+last['height']/2)
     handle_x, handle_y = point(last['x']+last['width']/2,last['y']-2)
-    handle_y -= 50
+    handle_y -= 24
     radius = center_y - handle_y
     revision = current()['revision']
     p.mouse.move(handle_x, handle_y); p.mouse.down(); p.mouse.move(center_x + radius, center_y, steps=15); p.mouse.up()

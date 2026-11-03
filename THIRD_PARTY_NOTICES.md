@@ -6,9 +6,11 @@ This prototype uses the dependencies below. Original license files supplied by d
 | --- | --- | --- | --- |
 | @fastify/cors | 11.3.1 | MIT | runtime |
 | @fastify/websocket | 11.3.4 | MIT | runtime |
+| @fontsource/arimo | 5.3.0 | OFL-1.1 | runtime |
 | @fontsource/noto-sans-sc | 5.3.1 | OFL-1.1 | runtime |
 | @modelcontextprotocol/sdk | 1.32.2 | MIT | runtime |
 | @resvg/resvg-js | 2.6.2 | MPL-2.0 | runtime |
+| @xmldom/xmldom | 0.9.12 | MIT | runtime |
 | fastify | 5.12.7 | MIT | runtime |
 | image-size | 2.0.4 | MIT | runtime |
 | jszip | 3.10.2 | (MIT OR GPL-3.0-or-later) | runtime |
@@ -32,6 +34,8 @@ This prototype uses the dependencies below. Original license files supplied by d
 | typescript | 7.0.2 | Apache-2.0 | development |
 | vite | 8.3.5 | MIT | development |
 
-Noto Sans SC fonts are licensed under OFL-1.1. See apps/web/public/fonts/OFL.txt and SOURCE.json. The supplied SFNT files are decompressed from the pinned Fontsource WOFF2 files without changing glyphs or internal font names.
+Noto Sans SC fonts are licensed under OFL-1.1. See apps/web/public/fonts/OFL.txt and SOURCE.json. The Arial-compatible Arimo fonts are also licensed under OFL-1.1; see apps/web/public/fonts/Arimo-OFL.txt and Arimo-SOURCE.json. The supplied SFNT files are decompressed from the pinned Fontsource WOFF2 files without changing glyphs or internal font names.
+
+The generated advance-width data in packages/document/src/fontMetrics.json and apps/web/public/fonts/METRICS.json comes from these same bundled fonts. scripts/prepare_fonts.py reproduces both files; no proprietary Arial font data is included.
 
 The server preview renderer @resvg/resvg-js declares MPL-2.0 and is used unmodified. Its license is included in third-party/. Corresponding upstream source for the installed version: https://github.com/yisibl/resvg-js/tree/v2.6.2. Distribution must retain applicable notices and satisfy MPL requirements; these records do not assert that every transitive or bundled native component has been audited.

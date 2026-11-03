@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, batchSchema, defaultStyle, dependenciesFor, makeElement, newDeck, themes, type Deck, type Operation } from './index.ts';
+import { applyBatch, batchSchema, maxOperationsPerBatch, defaultStyle, dependenciesFor, makeElement, newDeck, themes, type Deck, type Operation } from './index.ts';
 function apply(deck: Deck, ops: Operation[], restore = false) { return applyBatch(deck, { idempotencyKey: 'theme_test', readSet: dependenciesFor(deck, ops), ops }, { restore }); }
 function fixture() {
   const deck = newDeck('theme_deck', '主题', 'slide');
@@ -51,11 +51,11 @@ test('整稿提案基于实际整稿版本，等待期间任何修改都会阻�
   const moved = apply(deck, [{ type: 'setGeometry', slideId: 'slide', objectId: 'shape', geometry: { x: 300 } }]).deck;
   assert.throws(() => applyBatch(moved, { idempotencyKey: 'old_theme', readSet, ops }), /内容已被修改/);
 });
-test('主题超过 200 个对象时一次撤销仍完整，公共操作批次限制保持生效', () => {
+test('主题超过公共操作批次上限时一次撤销仍完整，公共请求限制保持生效', () => {
   let deck = newDeck('large_theme', '大文稿', 'slide0');
-  deck = apply(deck, Array.from({ length: 3 }, (_, page) => ({ type: 'addSlide' as const, slideId: `slide${page + 1}`, name: '正文', elements: Array.from({ length: 80 }, (_, i) => makeElement({ id: `element_${page}_${i}`, type: 'rect' })) }))).deck;
+  deck = apply(deck, Array.from({ length: Math.ceil(maxOperationsPerBatch/80)+1 }, (_, page) => ({ type: 'addSlide' as const, slideId: `slide${page + 1}`, name: '正文', elements: Array.from({ length: 80 }, (_, i) => makeElement({ id: `element_${page}_${i}`, type: 'rect' })) }))).deck;
   const result = apply(deck, [{ type: 'setTheme', theme: themes[3] }]);
-  assert.ok(result.inverse.length > 200); assert.equal(batchSchema.safeParse({ idempotencyKey: 'public', readSet: result.undoReadSet, ops: result.inverse }).success, false);
+  assert.ok(result.inverse.length > maxOperationsPerBatch); assert.equal(batchSchema.safeParse({ idempotencyKey: 'public', readSet: result.undoReadSet, ops: result.inverse }).success, false);
   const restored = applyBatch(result.deck, { idempotencyKey: 'restore_large_theme', readSet: result.undoReadSet, ops: result.inverse }, { restore: true }).deck;
   assert.equal(restored.theme, undefined); assert.ok(restored.slides.every(s => s.background === '#FFFFFF' && s.elements.every(e => e.style.fill === defaultStyle.fill && e.style.theme === undefined)));
 });

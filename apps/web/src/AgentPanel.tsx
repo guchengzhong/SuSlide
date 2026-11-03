@@ -1,10 +1,11 @@
-import { AlertCircle, Check, CheckCircle2, ChevronRight, Clock3, Copy, Eye, GitCompareArrows, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { AlertCircle, Bot, Check, CheckCircle2, ChevronRight, Clock3, Copy, Eye, GitCompareArrows, Link2, Radio, RefreshCw, Sparkles, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { Deck, OperationDetail } from '@mappt/document';
 import type { EventRecord, Proposal } from '../../api/src/store.ts';
 import { IconButton, timeLabel } from './ui.tsx';
 import { TaskPanel } from './TaskPanel.tsx';
 import type { AgentTask } from '../../api/src/tasks.ts';
+import { api } from './api.ts';
 
 const toolLabels: Record<string, string> = {
   presentation_list: '查看文稿列表', presentation_create: '创建文稿', presentation_inspect: '读取页面结构',
@@ -12,7 +13,7 @@ const toolLabels: Record<string, string> = {
   comments_list: '读取页面讨论', comments_get: '读取讨论回复',
   slide_notes_get: '读取演讲者备注',
   image_upload: '上传原图', table_cells_get: '读取表格数据', chart_data_get: '读取图表数据',
-  object_get: '读取对象', slide_preview: '查看页面预览', proposal_create: '提交修改提案', proposal_status: '查看审阅状态', proposal_validate: '检查修改',
+  object_get: '读取对象', selection_plan: '规划对象排版', slide_preview: '查看页面预览', proposal_create: '提交修改提案', proposal_status: '查看审阅状态', proposal_validate: '检查修改',
 };
 const statusLabels = { pending: '待审阅', applied: '已应用', rejected: '已拒绝', conflict: '内容冲突' };
 export async function copyCodexInstruction(deck: Deck, notify: (text: string) => void) {
@@ -26,14 +27,116 @@ type Props = { deck: Deck; canReview: boolean; proposals: Proposal[]; events: Ev
   onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
 export function AgentPanel({ deck, canReview, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify, userId,slideId,selectedIds,canRun,tasks,refreshTasks,onTaskCreated,onTaskProposal }: Props) {
   const panel=useRef<HTMLDivElement>(null);
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [inputCode, setInputCode] = useState('');
+  const [inspectData, setInspectData] = useState<any>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState('');
+
   useEffect(()=>{if(!previewId||panel.current?.querySelector('.task-compose')?.contains(document.activeElement))return;Array.from(panel.current?.querySelectorAll<HTMLElement>('[data-proposal-id]')??[]).find(e=>e.dataset.proposalId===previewId)?.scrollIntoView({block:'nearest'})},[previewId]);
   const agentEvents = events.filter(event => event.actor.role === 'agent' || event.kind.startsWith('proposal.')).slice(0, 25);
   const pendingCount = proposals.filter(p => p.status === 'pending').length;
+
+  async function inspectCode() {
+    if (!inputCode.trim()) return;
+    setConnecting(true); setConnectError(''); setInspectData(null);
+    try {
+      const data = await api(`/api/connect/inspect/${encodeURIComponent(inputCode.trim().toUpperCase())}`);
+      setInspectData(data);
+    } catch (e: any) {
+      setConnectError(e.message || '绑定码无效或已过期');
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function approveConnect() {
+    if (!inspectData?.bindingCode) return;
+    setConnecting(true); setConnectError('');
+    try {
+      await api('/api/connect/approve', {
+        method: 'POST',
+        body: JSON.stringify({ bindingCode: inspectData.bindingCode })
+      });
+      notify(`已成功授权 Agent【${inspectData.agentName}】接入！`);
+      setConnectOpen(false);
+      setInputCode('');
+      setInspectData(null);
+      refresh();
+    } catch (e: any) {
+      setConnectError(e.message || '授权失败，请重试');
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  const cliInstruction = `node scripts/connect-agent.mjs --deck ${deck.id} --name "我的助理"`;
+
   return <div ref={panel} className={`agent-panel ${proposals.length ? 'has-proposals' : ''}`}>
     <TaskPanel key={`${userId}:${deck.id}`} deck={deck} userId={userId} slideId={slideId} selectedIds={selectedIds} canRun={canRun} canEdit={canReview} tasks={tasks} refresh={refreshTasks} onCreated={onTaskCreated} onProposal={onTaskProposal} notify={notify}/>
-    <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Codex 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
-      <p className="agent-explanation">让 Agent 改写、排版或创建页面。具体修改会实时出现在这里，由你决定是否应用。</p>
-      <button className="copy-prompt" onClick={() => { void copyCodexInstruction(deck, notify); }}><Copy size={14} /> 复制当前文稿的 Codex 指令</button>
+    <section className="agent-intro"><div className="agent-intro-heading"><span className="agent-avatar"><Sparkles size={19} /></span><div><strong>与 Agent 一起创作</strong><p>{agentEvents.length ? '已收到 Agent 操作' : '等待 Agent 操作'}</p></div><IconButton label="刷新 Agent 状态" onClick={refresh}><RefreshCw size={14} /></IconButton></div>
+      <p className="agent-explanation">外部 Agent（OpenCode、Codex、Claude 等）可通过绑定码一键接入本篇文稿，修改经由待审草稿呈现。</p>
+      
+      <div className="agent-connect-actions">
+        <button className="copy-prompt connect-btn" onClick={() => setConnectOpen(v => !v)}>
+          <Link2 size={14} /> {connectOpen ? '收起连接面板' : '输入绑定码连接外部 Agent'}
+        </button>
+        <button className="copy-prompt secondary" onClick={() => { void copyCodexInstruction(deck, notify); }} title="复制包含 Deck ID 的提示词">
+          <Copy size={13} /> 复制文稿提示词
+        </button>
+      </div>
+
+      {connectOpen && <div className="connect-card">
+        <div className="connect-step">
+          <small className="step-tag">方法 1 · 终端命令连接</small>
+          <p className="step-hint">在终端运行以下命令，Agent 会向网页发起配对：</p>
+          <div className="code-box">
+            <code>{cliInstruction}</code>
+            <button type="button" onClick={() => { navigator.clipboard.writeText(cliInstruction); notify('已复制连接命令'); }}>
+              <Copy size={12} />
+            </button>
+          </div>
+        </div>
+
+        <div className="connect-step">
+          <small className="step-tag">方法 2 · 输入 Agent 绑定码</small>
+          <p className="step-hint">输入 Agent 终端打印出的 6 位绑定码：</p>
+          <div className="code-input-row">
+            <input
+              type="text"
+              placeholder="例如 8A3F2C"
+              maxLength={8}
+              value={inputCode}
+              onChange={e => setInputCode(e.target.value.toUpperCase())}
+              disabled={connecting}
+            />
+            <button type="button" className="primary-button" onClick={inspectCode} disabled={connecting || !inputCode.trim()}>
+              查询
+            </button>
+          </div>
+        </div>
+
+        {connectError && <p className="connect-error">{connectError}</p>}
+
+        {inspectData && (
+          <div className="inspect-result">
+            <div className="inspect-row">
+              <Bot size={18} />
+              <div>
+                <strong>{inspectData.agentName}</strong>
+                <span>申请接入文稿《{inspectData.deckTitle}》</span>
+              </div>
+            </div>
+            {inspectData.status === 'PENDING' ? (
+              <button type="button" className="approve-connect-btn" onClick={approveConnect} disabled={connecting}>
+                <Check size={14} /> 确认并允许接入
+              </button>
+            ) : (
+              <span className="connect-status-badge">该请求状态：{inspectData.status}</span>
+            )}
+          </div>
+        )}
+      </div>}
     </section>
     <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
     <div className="panel-section proposal-section"><div className="section-title"><span>修改提案</span><span className="count-badge">{pendingCount}</span></div>

@@ -1,4 +1,4 @@
-import { dependencyValue, resolveGeometry, type Deck, type Element, type Slide } from './index.ts';
+import { dependencyValue, resolveGeometry, validateDeck, type Deck, type Element, type Slide } from './index.ts';
 
 export const versionFieldLabels = { title: '文稿名称', theme: '整稿主题', footer: '页码页脚', logo: '统一 Logo', name: '名称', notes: '演讲者备注', background: '背景', layout: '版式', groups: '组合', elements: '图层顺序', text: '文字/段落', style: '外观', geometry: '位置/尺寸', state: '锁定/隐藏', image: '图片', connector: '连接线', table: '表格数据', chart: '图表数据' };
 export type VersionField = keyof typeof versionFieldLabels;
@@ -14,7 +14,7 @@ const different = (a: unknown, b: unknown) => canonical(a) !== canonical(b);
 function elementValues(deck: Deck, slide: Slide, element: Element): Partial<Record<VersionField, unknown>> {
   const normalized = dependencyValue({ ...deck, slides: [{ ...slide, elements: [element] }] }, { targetId: element.id, field: 'all' }) as Element;
   return { name: normalized.name, text: [normalized.text, normalized.paragraphs], style: normalized.style,
-    geometry: [normalized.geometry, resolveGeometry(slide, element)], state: [normalized.locked, normalized.hidden],
+    geometry: [normalized.geometry, resolveGeometry(slide, element), normalized.path], state: [normalized.locked, normalized.hidden],
     image: [normalized.assetId, normalized.emptyImage, normalized.image], connector: normalized.connector, table: normalized.table, chart: normalized.chart };
 }
 /** Compare document content and visible frames, ignoring monotonically increasing counters. */
@@ -51,5 +51,6 @@ export function forkDeck(source: Deck, id: string, title: string): Deck {
       for (const series of e.chart?.series ?? []) series.version = 1;
     }
   }
+  validateDeck(deck);
   return deck;
 }

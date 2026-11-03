@@ -1,8 +1,9 @@
+import { measurePreviewText } from './fonts.ts';
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { imageSize } from 'image-size';
-import { compareDecks, tableGrid, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
+import { planSelection, selectionCommandSchema, compareDecks, tableGrid, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, maxElementsPerSlide, maxOperationsPerBatch, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError } from '@mappt/document';
 import { appendEvent, checkAssets, pool, getAsset as readAsset, getDeck as readDeck, getVersion as readVersion, listVersions as readVersions, listDecks as readDecks, createDeck as newPresentation, createProposal as newProposal, getProposal as readProposal, type Actor } from './store.ts';
 import { assertAgentOps, assertAgentReadSet, assertDeck, assertSlide, scopedDeck, type Access } from './auth.ts';
 import { imageUploadSchema, uploadImageAsset } from './assets.ts';
@@ -81,18 +82,18 @@ export function createMcpServer(access: Access) {
         layout: s.layout ?? null, layoutBindingDependencies: dependenciesFor(deck, [{ type: 'setLayout', slideId: s.id, layout: null }]), layoutDependencies: [{ targetId: s.id, field: 'all', version: s.version }, { targetId: deckId, field: 'theme', version: deck.fieldVersions.theme ?? 1 }], groups: s.groups ?? [], groupsDependency: { targetId: s.id, field: 'groups', version: s.fieldVersions.groups ?? 1 } })),
       objects: all.slice(offset, offset + limit), totalObjects: all.length, truncated: offset + limit < all.length, nextOffset: offset + limit < all.length ? offset + limit : null });
   });
-  register('chart_data_get', '读取原生柱状/折线/饼图分类、系列数据与选项。修改一个系列用 setChartSeries {seriesId,name?,values?,color?:hex|null}，readSet 包含 chartDependency 和该系列 dataDependency；不同系列可并发，分类/结构变化会使旧系列提案过期。setChartData {categories,series} 替换全部分类/系列，需 dataDependencies；setChartOptions 依赖 chartDependency。饼图只支持单个非负系列，至少一个正数。', { deckId: idSchema, slideId: idSchema, objectId: idSchema }, async ({ deckId, slideId, objectId }) => {
+  register('chart_data_get', '读取原生柱状/水平条形/折线/同轴柱线组合/饼图分类、系列数据与选项。修改一个系列用 setChartSeries {seriesId,name?,values?,color?:hex|null,pointColors?:(hex|null)[]|null,plotKind?:bar|line|null,markers?:boolean|null}；combo 的系列用 plotKind 区分柱与线，至少各一个，markers 控制折线标记。readSet 包含 chartDependency 和该系列 dataDependency；不同系列可并发，分类/结构变化会使旧系列提案过期。setChartData {categories,series} 替换全部分类/系列，需 dataDependencies；setChartOptions 依赖 chartDependency，可修改轴范围/刻度、数字格式、分类顺序、轴标题和各类标签字号；新增选项使用补丁语义，replace=true 仅在完整恢复选项时使用。饼图只支持单个非负系列，至少一个正数。', { deckId: idSchema, slideId: idSchema, objectId: idSchema }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId), slide = deck.slides.find(s => s.id === slideId), element = slide?.elements.find(e => e.id === objectId);
     if (!element?.chart) throw new DocumentError(410, 'TARGET_DELETED', '目标图表不存在');
     return text({ deckId, slideId, objectId, chart: element.chart, chartDependency: { targetId: objectId, field: 'chart', version: element.fieldVersions.chart ?? 1 }, series: element.chart.series.map(s => ({ ...s, dataDependency: { targetId: s.id, field: 'data', version: s.version ?? 1 } })), dataDependencies: dependenciesFor(deck, [{ type: 'setChartData', slideId, objectId, categories: element.chart.categories, series: element.chart.series }]), groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 } });
   });
-  register('table_cells_get', '按行列范围或关键词读取表格单元格和独立 text/style 版本。文字/样式用 setTableCell 或 setTableCells 提案，稳定 cellId 不随插入行列改变。结构、选项和尺寸权重依赖 tableDependency，像素宽高变化还需 geometryDependency；geometry.height 是最小高度，文字会撑高显示行高；style 是完整单元格覆盖，{} 恢复继承。', { deckId: idSchema, slideId: idSchema, objectId: idSchema, rowOffset: z.number().int().min(0).default(0), rowLimit: z.number().int().min(1).max(50).default(20), columnOffset: z.number().int().min(0).default(0), columnLimit: z.number().int().min(1).max(20).default(20), search: z.string().max(200).optional() }, async ({ deckId, slideId, objectId, rowOffset, rowLimit, columnOffset, columnLimit, search }) => {
+  register('table_cells_get', '按行列范围或关键词读取表格单元格和独立 text/style 版本。文字/样式用 setTableCell 或 setTableCells 提案，稳定 cellId 不随插入行列改变。结构、选项和尺寸权重依赖 tableDependency，像素宽高变化还需 geometryDependency；geometry.height 是最小高度，文字会撑高显示行高；style 是完整单元格覆盖，{} 恢复继承；lineHeight 是相对字号的行距（0.8～3），padding 为四边像素边距，borders 为四边颜色/线宽。', { deckId: idSchema, slideId: idSchema, objectId: idSchema, rowOffset: z.number().int().min(0).default(0), rowLimit: z.number().int().min(1).max(50).default(20), columnOffset: z.number().int().min(0).default(0), columnLimit: z.number().int().min(1).max(20).default(20), search: z.string().max(200).optional() }, async ({ deckId, slideId, objectId, rowOffset, rowLimit, columnOffset, columnLimit, search }) => {
     const deck = await getDeck(deckId), slide = deck.slides.find(s => s.id === slideId), element = slide?.elements.find(e => e.id === objectId);
     if (!element?.table) throw new DocumentError(410, 'TARGET_DELETED', '目标表格不存在');
     const cells = element.table.rows.flatMap((r, ri) => r.cells.map((c, ci) => ({ ...c, rowId: r.id, columnId: element.table!.columns[ci].id, rowIndex: ri, columnIndex: ci, textDependency: { targetId: c.id, field: 'text', version: c.fieldVersions?.text ?? c.version ?? 1 }, styleDependency: { targetId: c.id, field: 'style', version: c.fieldVersions?.style ?? c.version ?? 1 } }))).filter(c => search ? c.text.toLowerCase().includes(search.toLowerCase()) : c.rowIndex >= rowOffset && c.rowIndex < rowOffset + rowLimit && c.columnIndex >= columnOffset && c.columnIndex < columnOffset + columnLimit);
     return text({ deckId, slideId, objectId, rows: element.table.rows.map(r => r.id), columns: element.table.columns, options: element.table.options, grid: tableGrid(element), tableDependency: { targetId: objectId, field: 'table', version: element.fieldVersions.table ?? 1 }, geometryDependency: { targetId: objectId, field: 'geometry', version: element.fieldVersions.geometry }, groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 }, groupId: slide!.groups?.find(g => g.objectIds.includes(objectId))?.id, cells });
   });
-  register('object_get', '读取对象或组合。图表用 chart_data_get 获取数据、选项和依赖，用 setChartSeries 修改指定系列、setChartData 替换分类/系列、setChartOptions 修改类型/图例/标题；seriesId 在增删分类时仍稳定，但旧分类依赖必须重读。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 endArrow，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。表格用 table_cells_get 读取 cellId 与版本，改单格用 setTableCell，批量用 setTableCells；行列结构、setTableGrid 和 setTableOptions 依赖 table 字段，单元格文字和样式各自依赖 cellId 的 text/style。图片与空图框用 setImage 和 imageDependency，assetId 填入已上传资源，设为 null 可清空并保留图框；emptyImage=true 表示待填图框。crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
+  register('object_get', '读取对象或组合。图表用 chart_data_get 获取数据、选项和依赖，用 setChartSeries 修改指定系列、setChartData 替换分类/系列、setChartOptions 修改类型/图例/标题；seriesId 在增删分类时仍稳定，但旧分类依赖必须重读。line 用 setConnector 修改 start/end（自由点 {x,y} 或同页目标 {objectId,anchor:top/left/bottom/right}）与 startArrow/endArrow；startArrowStyle/endArrowStyle 可为 triangle/open，读取 connectorDependencies；不能用 setGeometry 修改线条。删除连接目标时先用 setConnector 将相应端点断开到当前坐标，或同时删除连接线。表格用 table_cells_get 读取 cellId 与版本，改单格用 setTableCell，批量用 setTableCells；行列结构、setTableGrid 和 setTableOptions 依赖 table 字段，单元格文字和样式各自依赖 cellId 的 text/style。图片与空图框用 setImage 和 imageDependency，assetId 填入已上传资源，设为 null 可清空并保留图框；emptyImage=true 表示待填图框。crop 为原图 0～1 相对坐标，asset 返回原图尺寸。文本含 paragraphs 时用 setRichText 保留非目标格式，依赖仍为 text。组合移动需对成员提交 setGeometry；分组需页面 groups/elements，解组需 groups 和组合 all 依赖。', {
     deckId: idSchema, slideId: idSchema, objectId: idSchema,
   }, async ({ deckId, slideId, objectId }) => {
     const deck = await getDeck(deckId);
@@ -117,6 +118,13 @@ export function createMcpServer(access: Access) {
       groupsDependency: { targetId: slideId, field: 'groups', version: slide!.fieldVersions.groups ?? 1 },
       textDependency: { targetId: objectId, field: 'text', version: element.fieldVersions.text } });
   });
+  register('selection_plan', '按网页相同规则规划选择操作，返回 ops 和 readSet，不修改文稿。objectIds 可以包含对象或组合 ID，选择组内成员会扩展为整组。支持 move(dx,dy)、rotate(angle，围绕选择中心的相对角度)、scale(factor，以选择中心等比缩放框架，保留字号)、align(alignment,target:page/selection)、distribute(axis:x/y)、layer(direction:front/back/forward/backward)、delete。自动处理连接线、组合、占位符及表格实际高度；锁定或越权的操作拒绝。将返回的 ops/readSet 原样交给 proposal_create 等待人工批准，不要重新生成版本；空 ops 表示无需修改。', {
+    deckId: idSchema, slideId: idSchema, objectIds: z.array(idSchema).min(1).max(maxElementsPerSlide), command: selectionCommandSchema,
+  }, async ({ deckId, slideId, objectIds, command }) => {
+    const deck = await getDeck(deckId), plan = planSelection(deck, slideId, objectIds, command);
+    await assertAgentOps(pool, deckId, access, plan.ops, deck); assertAgentReadSet(deck, access, plan.readSet);
+    return text({ deckId, slideId, revision: deck.revision, ...plan });
+  });
   register('slide_preview', '生成指定页面的 PNG 预览；proposalId 查看待审阅草稿，versionId 查看不可变历史版本，两者择一。预览用于检查布局，不能代替 Office 导出兼容验证。', {
     deckId: idSchema, slideId: idSchema, proposalId: idSchema.optional(), versionId: idSchema.optional(),
   }, async ({ deckId, slideId, proposalId, versionId }) => {
@@ -134,7 +142,7 @@ export function createMcpServer(access: Access) {
   });
   register('proposal_create', '提交一组 PPT 修改作为待审阅提案。前端会立即展示具体操作与草稿；不会改正式稿，也不会自动批准。每个被修改字段必须有 readSet 依赖。', {
     deckId: idSchema, title: z.string().min(1).max(200), idempotencyKey: idSchema,
-    readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
+    readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(maxOperationsPerBatch),
   }, async ({ deckId, title, idempotencyKey, readSet, ops }) => {
     const proposal = await createProposal(deckId, title, { idempotencyKey, readSet, ops }, actor);
     return text({ proposalId: proposal.id, status: proposal.status, details: proposal.details, warnings: proposal.warnings.filter(w => !access.agent?.slideIds || access.agent.slideIds.includes(w.slideId)),
@@ -145,11 +153,11 @@ export function createMcpServer(access: Access) {
     return text({ proposalId: p.id, deckId: p.deckId, status: p.status, details: p.details, error: p.error, operationId: p.operationId });
   });
   register('proposal_validate', '对尚未执行的操作检查当前版本依赖、结构与越界情况，不写入文稿。', {
-    deckId: idSchema, readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(200),
+    deckId: idSchema, readSet: z.array(dependencySchema).max(5000), ops: z.array(operationSchema).min(1).max(maxOperationsPerBatch),
   }, async ({ deckId, readSet, ops }) => {
     const deck = await readDeck(deckId); await assertAgentOps(pool, deckId, access, ops, deck); assertAgentReadSet(deck, access, readSet); await checkAssets(pool, ops, access);
     const result = applyBatch(deck, { idempotencyKey: 'validate', readSet, ops }, { actorRole: 'agent' });
-    return text({ valid: true, details: result.details, warnings: layoutWarnings(scopedDeck(result.deck, access)) });
+    return text({ valid: true, details: result.details, warnings: layoutWarnings(scopedDeck(result.deck, access),measurePreviewText) });
   });
   return server;
 }

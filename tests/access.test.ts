@@ -34,6 +34,7 @@ test('账号使用独立 HttpOnly 会话与散列密码，匿名/错误密码/�
 });
 test('宿主剪贴板桥接不向普通团队所有者、编辑者、只读者或匿名开放',async()=>{
   for (const user of [owner,editor,viewer,outsider]) await request(user,`/api/decks/${doc.id}/clipboard`,{empty:true},403);
+  for (const user of [owner,editor,viewer,outsider]) await request(user,`/api/decks/${doc.id}/clipboard`,{image:false,render:{snapshot:'0'.repeat(64),count:1,objects:[{path:[0],hideText:false}]}},403);
   await request(null,`/api/decks/${doc.id}/clipboard`,{empty:true},401);
   const changed = await request(editor,`/api/decks/${doc.id}/clipboard`,{empty:true},401,{'X-Mappt-User':'local-editor'});
   assert.equal(changed.body.code,'SESSION_CHANGED');

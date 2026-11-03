@@ -1,9 +1,27 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
+import { pathData, paintColor, transformGeometry } from '@mappt/document';
 import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { chartDrawing, tableLayout, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { chartDrawing, tableLayout, tableBorderLines, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
 import { assetImage } from './api.ts';
-import { measureText, textFont } from './text.ts';
+import { measureText, textFont, drawText } from './text.ts';
+
+function styleSelectionAnchor(anchor: Konva.Rect) {
+  anchor.hitStrokeWidth(8);
+  if (!anchor.hasName('rotater')) return;
+  // Transformer anchors use screen pixels, independently of the slide zoom.
+  anchor.setAttrs({ width: 20, height: 20, offsetX: 10, offsetY: 10 });
+  anchor.sceneFunc((context, shape) => {
+    context.beginPath(); context.arc(10, 10, 10, 0, Math.PI * 2); context.fillShape(shape);
+    context.setAttr('strokeStyle', shape.stroke()); context.setAttr('lineWidth', 1.4);
+    context.setAttr('lineCap', 'round'); context.setAttr('lineJoin', 'round');
+    context.beginPath(); context.arc(10, 10, 6, Math.PI / 4, Math.PI * 7 / 4);
+    context.moveTo(14.25, 1.75); context.lineTo(14.25, 5.75); context.lineTo(10.25, 5.75); context.stroke();
+  });
+  anchor.hitFunc((context, shape) => {
+    context.beginPath(); context.arc(10, 10, 10, 0, Math.PI * 2); context.fillStrokeShape(shape);
+  });
+}
 
 function UploadedImage({ assetId, options, ...props }: any) {
   const [image, setImage] = useState<HTMLImageElement>();
@@ -146,11 +164,10 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       current.desired = new Map(slide.elements.filter(e => current.items.some(i => i.id === e.id) && attachedLine(e))
         .map(e => [e.id, lineGeometry(delta.point(resolveEndpoint(slide, e.connector!.start)), delta.point(resolveEndpoint(slide, e.connector!.end)))]));
       if (separate) {
-        const d = delta.decompose();
         for (const item of current.items) {
           if (item.id === current.transform.id || attachedLine(slide.elements.find(e => e.id === item.id)!)) continue;
-          const g = item.geometry, center = delta.point({ x: g.x + g.width / 2, y: g.y + g.height / 2 });
-          nodes.current.get(item.id)?.setAttrs({ x: center.x, y: center.y, rotation: g.rotation + d.rotation, scaleX: Math.abs(d.scaleX), scaleY: Math.abs(d.scaleY) });
+          const g = item.geometry, next = transformGeometry(g, delta.getMatrix());
+          nodes.current.get(item.id)?.setAttrs({ x: next.x + next.width / 2, y: next.y + next.height / 2, rotation: next.rotation, scaleX: next.width / g.width, scaleY: next.height / g.height });
         }
       }
     }
@@ -239,12 +256,15 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       {showGrid && Array.from({ length: 17 }, (_, index) => <Line key={`grid-y-${index}`} points={[0, (index + 1) * 40, 1280, (index + 1) * 40]} stroke="#C8D3E8" strokeWidth={0.5 / scale} opacity={0.6} listening={false} />)}
       {slide.elements.map(element => {
         const g = element.geometry, s = element.style;
+        const shadowAngle=s.shadow?.rotateWithShape?g.rotation*Math.PI/180:0;
         const role = placeholderRole(slide, element.id);
         const prompt = role && !element.text && (!readOnly || showPlaceholders) ? `双击添加${placeholderLabels[role]}` : '';
         const props = {
           id: element.id, x: g.x + g.width / 2, y: g.y + g.height / 2,
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
           rotation: g.rotation, opacity: element.hidden || element.id === editingTextId ? 0 : s.opacity, listening: !element.hidden,
+          shadowColor:s.shadow?.color,shadowOpacity:s.shadow?.opacity,shadowBlur:s.shadow?.blur,shadowEnabled:Boolean(s.shadow),
+          shadowOffsetX:s.shadow?s.shadow.x*Math.cos(shadowAngle)-s.shadow.y*Math.sin(shadowAngle):0,shadowOffsetY:s.shadow?s.shadow.x*Math.sin(shadowAngle)+s.shadow.y*Math.cos(shadowAngle):0,
           draggable: !attachedLine(element) && !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),
@@ -254,12 +274,12 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           onDragEnd: finishGesture,
         };
         const ref = (node: Konva.Node | null) => { if (node) nodes.current.set(element.id, node); else nodes.current.delete(element.id); };
-        if (element.type === 'text' && element.paragraphs && !prompt) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
+        if (element.type === 'text' && (element.paragraphs || s.textOverflow==='visible') && !prompt) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
           sceneFunc={context => {
-            context.save(); context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();
+            context.save(); if(s.textOverflow!=='visible'){context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();}
             for (const fragment of layoutText(element, measureText).fragments) {
               context.setAttr('font', textFont(fragment.style)); context.setAttr('fillStyle', fragment.style.color); context.setAttr('textBaseline', 'alphabetic');
-              context.fillText(fragment.text, fragment.x, fragment.y);
+              drawText(context._context,fragment.text,fragment.x,fragment.y,fragment.style);
               if (fragment.style.underline) {
                 context.setAttr('strokeStyle', fragment.style.color); context.setAttr('lineWidth', Math.max(1, fragment.style.fontSizePt / 14));
                 context.beginPath(); context.moveTo(fragment.x, fragment.y + 2); context.lineTo(fragment.x + fragment.width, fragment.y + 2); context.stroke();
@@ -272,7 +292,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         if (element.type === 'chart') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} sceneFunc={(context, shape) => {
           context.save(); context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.clip();
           for (const p of chartDrawing({ ...element, geometry: { ...g, width: shape.width(), height: shape.height() } })) {
-            if (p.kind === 'text') { context.setAttr('font', textFont({ ...s, fontSizePt: p.size * .75, bold: Boolean(p.bold), italic: false, underline: false })); context.setAttr('fillStyle', p.color); context.setAttr('textAlign', p.anchor === 'middle' ? 'center' : p.anchor === 'end' ? 'right' : 'left'); context.setAttr('textBaseline', 'alphabetic'); context.fillText(p.text, p.x, p.y); }
+            if (p.kind === 'text') { context.save(); context.translate(p.x, p.y); if (p.rotation) context.rotate(p.rotation * Math.PI / 180); context.setAttr('font', textFont({ ...s, fontFamily: p.fontFamily ?? s.fontFamily, fontSizePt: p.size * .75, bold: Boolean(p.bold), italic: Boolean(p.italic), underline: Boolean(p.underline) })); context.setAttr('fillStyle', p.color); context.setAttr('textAlign', p.anchor === 'middle' ? 'center' : p.anchor === 'end' ? 'right' : 'left'); context.setAttr('textBaseline', 'alphabetic'); context.fillText(p.text, 0, 0); if (p.underline) { const width = context._context.measureText(p.text).width, x = p.anchor === 'middle' ? -width / 2 : p.anchor === 'end' ? -width : 0; context.setAttr('strokeStyle', p.color); context.setAttr('lineWidth', Math.max(1, p.size / 18)); context.beginPath(); context.moveTo(x, 2); context.lineTo(x + width, 2); context.stroke(); } context.restore(); }
             else if (p.kind === 'rect') { context.setAttr('fillStyle', p.fill); context.fillRect(p.x, p.y, p.width, p.height); }
             else if (p.kind === 'circle') { context.setAttr('fillStyle', p.fill); context.beginPath(); context.arc(p.x, p.y, p.radius, 0, Math.PI * 2, false); context.fill(); }
             else if (p.kind === 'path') { context.setAttr('fillStyle', p.fill); context._context.fill(new Path2D(p.d)); }
@@ -281,12 +301,14 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           context.restore();
         }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
         if (element.type === 'table') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} sceneFunc={(context, shape) => {
-          const rendered = { ...element, geometry: { ...element.geometry, width: shape.width(), height: shape.height() } }, padding = element.table!.options.padding;
-          for (const cell of tableLayout(rendered, measureText)) {
-            context.setAttr('fillStyle', cell.style.fill); context.fillRect(cell.x, cell.y, cell.width, cell.height);
-            if (element.table!.options.borderWidth) { context.setAttr('strokeStyle', element.table!.options.borderColor); context.setAttr('lineWidth', element.table!.options.borderWidth); context.strokeRect(cell.x, cell.y, cell.width, cell.height); }
-            context.save(); context.beginPath(); context.rect(cell.x + padding, cell.y + padding, Math.max(0, cell.width - padding * 2), Math.max(0, cell.height - padding * 2)); context.clip();
-            for (const fragment of cell.text.fragments) { context.setAttr('font', textFont(fragment.style)); context.setAttr('fillStyle', fragment.style.color); context.setAttr('textBaseline', 'alphabetic'); context.fillText(fragment.text, cell.x + padding + fragment.x, cell.y + padding + fragment.y); if (fragment.style.underline) { context.setAttr('strokeStyle', fragment.style.color); context.setAttr('lineWidth', Math.max(1, fragment.style.fontSizePt / 14)); context.beginPath(); context.moveTo(cell.x + padding + fragment.x, cell.y + padding + fragment.y + 2); context.lineTo(cell.x + padding + fragment.x + fragment.width, cell.y + padding + fragment.y + 2); context.stroke(); } }
+          const rendered = { ...element, geometry: { ...element.geometry, width: shape.width(), height: shape.height() } };
+          const cells = tableLayout(rendered, measureText);
+          for (const cell of cells) { context.setAttr('fillStyle', paintColor(cell.style.fill, cell.style.fillOpacity)); context.fillRect(cell.x, cell.y, cell.width, cell.height); }
+          for (const border of tableBorderLines(cells)) { context.setAttr('strokeStyle', border.color); context.setAttr('lineWidth', border.width); context.beginPath(); context.moveTo(border.points[0], border.points[1]); context.lineTo(border.points[2], border.points[3]); context.stroke(); }
+          for (const cell of cells) {
+            const p = cell.padding;
+            context.save(); context.beginPath(); context.rect(cell.x + p.left, cell.y + p.top, Math.max(0, cell.width - p.left - p.right), Math.max(0, cell.height - p.top - p.bottom)); context.clip();
+            for (const fragment of cell.text.fragments) { context.setAttr('font', textFont(fragment.style)); context.setAttr('fillStyle', fragment.style.color); context.setAttr('textBaseline', 'alphabetic'); context.fillText(fragment.text, cell.x + p.left + fragment.x, cell.y + p.top + fragment.y); if (fragment.style.underline) { context.setAttr('strokeStyle', fragment.style.color); context.setAttr('lineWidth', Math.max(1, fragment.style.fontSizePt / 14)); context.beginPath(); context.moveTo(cell.x + p.left + fragment.x, cell.y + p.top + fragment.y + 2); context.lineTo(cell.x + p.left + fragment.x + fragment.width, cell.y + p.top + fragment.y + 2); context.stroke(); } }
             context.restore();
           }
         }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
@@ -297,16 +319,22 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           context.setAttr('font', `${Math.min(24, Math.max(12, w / 18))}px Noto Sans SC`); context.setAttr('fillStyle', '#8893A6'); context.setAttr('textAlign', 'center'); context.fillText('双击添加图片', w / 2, h / 2 + 8); context.restore();
         }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
         if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} options={imageOptions(element)} {...props} ref={ref} />;
-        if (element.type === 'line') return <Shape key={element.id} ref={ref} {...props} stroke={s.stroke} strokeWidth={s.strokeWidth} fill={s.stroke}
+        if (element.type === 'line') return <Shape key={element.id} ref={ref} {...props} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} fill={paintColor(s.stroke,s.strokeOpacity)}
           sceneFunc={(context, shape) => {
             const w = shape.width(), h = shape.height(), size = Math.min(w / 3, Math.max(8, s.strokeWidth * 4));
             context.beginPath(); context.moveTo(0, h / 2); context.lineTo(w, h / 2); context.strokeShape(shape);
-            if (element.connector?.endArrow && s.strokeWidth > 0) { context.beginPath(); context.moveTo(w, h / 2); context.lineTo(w - size, h / 2 - size / 2); context.lineTo(w - size, h / 2 + size / 2); context.closePath(); context.fillShape(shape); }
+            if (element.connector?.endArrow && s.strokeWidth > 0) { context.beginPath(); context.moveTo(w - size, h / 2 - size / 2); context.lineTo(w, h / 2); context.lineTo(w - size, h / 2 + size / 2); if (element.connector.endArrowStyle === 'open') context.strokeShape(shape); else { context.closePath(); context.fillShape(shape); } }
+            if (element.connector?.startArrow && s.strokeWidth > 0) { context.beginPath(); context.moveTo(size, h / 2 - size / 2); context.lineTo(0, h / 2); context.lineTo(size, h / 2 + size / 2); if (element.connector.startArrowStyle === 'open') context.strokeShape(shape); else { context.closePath(); context.fillShape(shape); } }
           }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, -5, shape.width(), Math.max(14, shape.height() + 10)); context.fillStrokeShape(shape); }} />;
-        if (element.type === 'triangle') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} sceneFunc={(context, shape) => { context.beginPath(); context.moveTo(shape.width() / 2, 0); context.lineTo(shape.width(), shape.height()); context.lineTo(0, shape.height()); context.closePath(); context.fillStrokeShape(shape); }} />;
+        if (element.type === 'path') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} sceneFunc={context => {
+          const canvas=context._context;
+          canvas.fillStyle=paintColor(s.fill,s.fillOpacity);canvas.strokeStyle=paintColor(s.stroke,s.strokeOpacity);canvas.lineWidth=s.strokeWidth;
+          for(const path of element.path!){const outline=new Path2D(pathData(path.commands,g.width,g.height));if(path.fill)canvas.fill(outline);if(path.stroke&&s.strokeWidth>0)canvas.stroke(outline);}
+        }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0,0,g.width,g.height); context.fillStrokeShape(shape); }} />;
+        if (element.type === 'triangle') return <Shape key={element.id} ref={ref} {...props} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} sceneFunc={(context, shape) => { context.beginPath(); context.moveTo(shape.width() / 2, 0); context.lineTo(shape.width(), shape.height()); context.lineTo(0, shape.height()); context.closePath(); context.fillStrokeShape(shape); }} />;
         if (element.type === 'ellipse') return <Ellipse key={element.id} ref={ref} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
-          offsetX={0} offsetY={0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
-        return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={s.fill} stroke={s.stroke} strokeWidth={s.strokeWidth} />;
+          offsetX={0} offsetY={0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
+        return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
       })}
       {deck && footerElements(deck, slide).map(({ element: e }) => <Text key={e.id} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} text={e.text} fontFamily={e.style.fontFamily} fontSize={e.style.fontSizePt * 96 / 72} fill={e.style.color} align={e.style.align} verticalAlign="middle" listening={false} />)}
       {deck && logoElements(deck, slide).map(e => <UploadedImage key={e.id} assetId={e.assetId} options={imageOptions(e)} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} opacity={e.style.opacity} listening={false} />)}
@@ -323,13 +351,13 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         return <Rect x={g.x - 5} y={g.y - 5} width={g.width + 10} height={g.height + 10}
           stroke="#8B5CF6" strokeWidth={2 / scale} dash={[8 / scale, 5 / scale]} listening={false} />;
       })()}
-      {separate&&slide.elements.filter(e=>selectedIds.includes(e.id)&&(e.id!==focused||readOnly||selectionLocked)).map(e=>{const g=resolveGeometry(slide,e);return <Rect key={'selected_'+e.id} name="selection-outline" ref={node=>{if(node)outlines.current.set(e.id,node);else outlines.current.delete(e.id)}} x={g.x+g.width/2} y={g.y+g.height/2} width={g.width+4/scale} height={g.height+4/scale} offsetX={g.width/2+2/scale} offsetY={g.height/2+2/scale} rotation={g.rotation} stroke="#C5532F" strokeWidth={1/scale} listening={false}/>})}
+      {separate&&slide.elements.filter(e=>selectedIds.includes(e.id)&&(e.id!==focused||readOnly||selectionLocked)).map(e=>{const g=resolveGeometry(slide,e);return <Rect key={'selected_'+e.id} name="selection-outline" ref={node=>{if(node)outlines.current.set(e.id,node);else outlines.current.delete(e.id)}} x={g.x+g.width/2} y={g.y+g.height/2} width={g.width+4/scale} height={g.height+4/scale} offsetX={g.width/2+2/scale} offsetY={g.height/2+2/scale} rotation={g.rotation} stroke="#737373" strokeWidth={1/scale} dash={[3/scale,2/scale]} listening={false}/>})}
       {!readOnly && selectedIds.length === 1 && (() => {
         const e = slide.elements.find(e => e.id === selectedIds[0]);
         if (!e?.connector || e.locked) return null;
         return (['start', 'end'] as const).map(which => {
           const point = resolveEndpoint(slide, e.connector![which]);
-          return <Circle name="connector-handle" key={which} x={point.x} y={point.y} radius={5 / scale} stroke="#C5532F" strokeWidth={1.5 / scale} fill="#FFFFFF" draggable
+          return <Circle name="connector-handle" key={which} x={point.x} y={point.y} radius={4 / scale} stroke="#737373" strokeWidth={1 / scale} hitStrokeWidth={8 / scale} fill="#FFFFFF" draggable
             onMouseDown={event => { event.cancelBubble = true; }}
             onDragStart={() => { onGeometryStart?.(); endpointDraftRef.current = { id: e.id, connector: structuredClone(e.connector!) }; }}
             onDragMove={event => {
@@ -343,9 +371,10 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
             }} onDragEnd={() => { const draft = endpointDraftRef.current; if (draft) onConnector?.(e.id, draft.connector); endpointDraftRef.current = null; setEndpointDraft(null); }} />;
         });
       })()}
-      {!readOnly&&<Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && (e.type === 'table' || e.type === 'chart'))} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'middle-left', 'middle-right']}
+      {!readOnly&&<Transformer ref={transformer} rotateEnabled={!slide.elements.some(e => selectedIds.includes(e.id) && (e.type === 'table' || e.type === 'chart'))} keepRatio enabledAnchors={selectedIds.length > 1 ? ['top-left', 'top-right', 'bottom-left', 'bottom-right'] : ['top-left', 'top-center', 'top-right', 'middle-left', 'middle-right', 'bottom-left', 'bottom-center', 'bottom-right']}
         onTransformStart={() => startGesture('transform')} onTransform={() => { refreshConnections(); }} onTransformEnd={finishGesture}
-        flipEnabled={false} borderStroke="#C5532F" anchorStroke="#C5532F" anchorFill="#FFFFFF" anchorSize={7} padding={2}
+        flipEnabled={false} borderStroke="#737373" borderStrokeWidth={1} borderDash={[3, 2]} anchorStroke="#737373" anchorStrokeWidth={1} anchorFill="#FFFFFF" anchorSize={8} anchorCornerRadius={4} padding={2}
+        rotateAnchorOffset={24} rotateLineVisible={false} rotateAnchorCursor="grab" anchorStyleFunc={styleSelectionAnchor}
         boundBoxFunc={(oldBox, box) => Math.abs(box.width) < 8 || Math.abs(box.height) < 8 ? oldBox : box} />}
     </Layer>
   </Stage>;

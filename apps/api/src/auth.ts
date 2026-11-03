@@ -39,6 +39,8 @@ export async function initializeAuth() {
     ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS object_ids jsonb;
     ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS task_id text;
     ALTER TABLE agent_credentials ADD COLUMN IF NOT EXISTS execution_active boolean NOT NULL DEFAULT true;
+    CREATE TABLE IF NOT EXISTS agent_connect_sessions(id text PRIMARY KEY,binding_code text UNIQUE NOT NULL,agent_name text NOT NULL,deck_id text NOT NULL REFERENCES decks(id) ON DELETE CASCADE,created_by text NOT NULL REFERENCES users(id),slide_ids jsonb,device_secret_hash text,status text NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','READY','CONNECTED','REJECTED','EXPIRED')),credential_id text REFERENCES agent_credentials(id) ON DELETE CASCADE,token text,expires_at timestamptz NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+    CREATE INDEX IF NOT EXISTS agent_connect_code ON agent_connect_sessions(binding_code);
     CREATE INDEX IF NOT EXISTS decks_workspace ON decks(workspace_id);
     CREATE INDEX IF NOT EXISTS sessions_expiry ON user_sessions(expires_at);
   `);
@@ -222,3 +224,157 @@ export async function createAgent(deckId: string, name: string, slideIds: string
     const id = uid('agent'), token = randomBytes(32).toString('base64url'); await db.query('INSERT INTO agent_credentials(id,name,token_hash,deck_id,created_by,slide_ids) VALUES($1,$2,$3,$4,$5,$6)', [id, name, hash(token), deckId, access.user.id, slideIds ? JSON.stringify([...new Set(slideIds)]) : null]); return { id, name, token, deckId, slideIds }; });
 }
 export async function revokeAgent(deckId: string, id: string, access: Access) { return transaction(async db => { const p = await assertDeck(db, deckId, access, 'edit', true); const { rows } = await db.query('SELECT created_by FROM agent_credentials WHERE id=$1 AND deck_id=$2', [id, deckId]); if (!rows[0] || !p.canManage && rows[0].created_by !== access.user.id) throw new DocumentError(403, 'FORBIDDEN', '只能撤销自己创建的 Agent 或由文稿所有者管理'); await db.query('UPDATE agent_credentials SET revoked=true WHERE id=$1', [id]); return { ok: true }; }); }
+
+export type ConnectSessionSummary = { id: string; bindingCode: string; agentName: string; deckId: string; deckTitle: string; status: 'PENDING' | 'READY' | 'CONNECTED' | 'REJECTED' | 'EXPIRED'; slideIds: string[] | null; expiresAt: string; token?: string; mcpUrl: string };
+
+function generateBindingCode(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return code;
+}
+
+export async function initConnectSession(deckId: string, agentName: string, deviceSecret: string, slideIds: string[] | null, access?: Access): Promise<ConnectSessionSummary> {
+  return transaction(async db => {
+    const { rows: deckRows } = await db.query("SELECT id, state->>'title' AS title, owner_id, state FROM decks WHERE id=$1", [deckId]);
+    if (!deckRows[0]) throw new DocumentError(404, 'DECK_NOT_FOUND', '文稿不存在');
+    if (access) {
+      await assertDeck(db, deckId, access, 'edit');
+    }
+    if (slideIds) {
+      if (!slideIds.length || slideIds.some(id => !deckRows[0].state.slides.some((s: any) => s.id === id))) {
+        throw new DocumentError(422, 'INVALID_AGENT_PAGES', '授权页面必须属于当前文稿');
+      }
+    }
+    const id = uid('conn');
+    let bindingCode = generateBindingCode();
+    for (let attempts = 0; attempts < 5; attempts++) {
+      const exists = (await db.query('SELECT id FROM agent_connect_sessions WHERE binding_code=$1 AND status=\'PENDING\' AND expires_at > now()', [bindingCode])).rowCount;
+      if (!exists) break;
+      bindingCode = generateBindingCode();
+    }
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const createdBy = access?.user?.id ?? deckRows[0].owner_id;
+    await db.query(`
+      INSERT INTO agent_connect_sessions(id, binding_code, agent_name, deck_id, created_by, slide_ids, device_secret_hash, status, expires_at)
+      VALUES($1, $2, $3, $4, $5, $6, $7, 'PENDING', $8)
+    `, [id, bindingCode, agentName, deckId, createdBy, slideIds ? JSON.stringify(slideIds) : null, hash(deviceSecret), expiresAt]);
+
+    return {
+      id,
+      bindingCode,
+      agentName,
+      deckId,
+      deckTitle: deckRows[0].title,
+      status: 'PENDING',
+      slideIds,
+      expiresAt,
+      mcpUrl: `http://127.0.0.1:${process.env.API_PORT ?? 3001}/mcp`
+    };
+  });
+}
+
+export async function inspectConnectSession(code: string, access: Access): Promise<ConnectSessionSummary> {
+  const normCode = code.trim().toUpperCase();
+  const { rows } = await pool.query(`
+    SELECT s.*, d.state->>'title' as deck_title
+    FROM agent_connect_sessions s
+    JOIN decks d ON d.id = s.deck_id
+    WHERE s.binding_code = $1
+  `, [normCode]);
+  if (!rows[0]) throw new DocumentError(404, 'CONNECT_NOT_FOUND', '未找到对应连接请求或已失效');
+  const row = rows[0];
+  if (row.status === 'PENDING' && new Date(row.expires_at).getTime() <= Date.now()) {
+    await pool.query('UPDATE agent_connect_sessions SET status=\'EXPIRED\' WHERE id=$1', [row.id]);
+    row.status = 'EXPIRED';
+  }
+  return {
+    id: row.id,
+    bindingCode: row.binding_code,
+    agentName: row.agent_name,
+    deckId: row.deck_id,
+    deckTitle: row.deck_title,
+    status: row.status,
+    slideIds: row.slide_ids,
+    expiresAt: row.expires_at,
+    mcpUrl: `http://127.0.0.1:${process.env.API_PORT ?? 3001}/mcp`
+  };
+}
+
+export async function approveConnectSession(code: string, slideIds: string[] | null | undefined, access: Access): Promise<ConnectSessionSummary> {
+  return transaction(async db => {
+    const normCode = code.trim().toUpperCase();
+    const { rows } = await db.query("SELECT s.*, d.state->>'title' as deck_title FROM agent_connect_sessions s JOIN decks d ON d.id=s.deck_id WHERE s.binding_code=$1 FOR UPDATE", [normCode]);
+    if (!rows[0]) throw new DocumentError(404, 'CONNECT_NOT_FOUND', '未找到对应连接请求');
+    const s = rows[0];
+    if (s.status !== 'PENDING' || new Date(s.expires_at).getTime() <= Date.now()) {
+      throw new DocumentError(400, 'CONNECT_INVALID', '绑定请求已失效或已被处理');
+    }
+    await assertDeck(db, s.deck_id, access, 'edit', true);
+
+    const effectiveSlides = slideIds !== undefined ? slideIds : s.slide_ids;
+    if (effectiveSlides) {
+      const { rows: deckRows } = await db.query('SELECT state FROM decks WHERE id=$1', [s.deck_id]);
+      if (!effectiveSlides.length || effectiveSlides.some((id: string) => !deckRows[0].state.slides.some((sl: any) => sl.id === id))) {
+        throw new DocumentError(422, 'INVALID_AGENT_PAGES', '授权页面必须属于当前文稿');
+      }
+    }
+
+    const agentId = uid('agent'), rawToken = randomBytes(32).toString('base64url');
+    await db.query(`
+      INSERT INTO agent_credentials(id, name, token_hash, deck_id, created_by, slide_ids)
+      VALUES($1, $2, $3, $4, $5, $6)
+    `, [agentId, s.agent_name, hash(rawToken), s.deck_id, access.user.id, effectiveSlides ? JSON.stringify([...new Set(effectiveSlides)]) : null]);
+
+    await db.query(`
+      UPDATE agent_connect_sessions
+      SET status='READY', credential_id=$1, token=$2, slide_ids=$3
+      WHERE id=$4
+    `, [agentId, rawToken, effectiveSlides ? JSON.stringify([...new Set(effectiveSlides)]) : null, s.id]);
+
+    await db.query("INSERT INTO events(deck_id,kind,actor,data) VALUES($1,'agent.connected',$2,$3)", [
+      s.deck_id,
+      access.actor,
+      { agentId, agentName: s.agent_name, bindingCode: s.binding_code }
+    ]);
+
+    return {
+      id: s.id,
+      bindingCode: s.binding_code,
+      agentName: s.agent_name,
+      deckId: s.deck_id,
+      deckTitle: s.deck_title,
+      status: 'READY',
+      slideIds: effectiveSlides,
+      expiresAt: s.expires_at,
+      mcpUrl: `http://127.0.0.1:${process.env.API_PORT ?? 3001}/mcp`
+    };
+  });
+}
+
+export async function claimConnectSession(sessionId: string, deviceSecret: string): Promise<{ status: string; token?: string; mcpUrl?: string; agentName?: string; deckId?: string; slideIds?: string[] | null }> {
+  return transaction(async db => {
+    const { rows } = await db.query('SELECT * FROM agent_connect_sessions WHERE id=$1 FOR UPDATE', [sessionId]);
+    if (!rows[0]) throw new DocumentError(404, 'CONNECT_NOT_FOUND', '连接会话不存在');
+    const s = rows[0];
+    if (s.device_secret_hash && !matches(hash(deviceSecret), s.device_secret_hash)) {
+      throw new DocumentError(403, 'FORBIDDEN', '设备密钥不匹配');
+    }
+    if (new Date(s.expires_at).getTime() <= Date.now()) {
+      await db.query('UPDATE agent_connect_sessions SET status=\'EXPIRED\' WHERE id=$1', [sessionId]);
+      return { status: 'EXPIRED' };
+    }
+    if (s.status === 'READY') {
+      await db.query('UPDATE agent_connect_sessions SET status=\'CONNECTED\' WHERE id=$1', [sessionId]);
+      return {
+        status: 'CONNECTED',
+        token: s.token,
+        mcpUrl: `http://127.0.0.1:${process.env.API_PORT ?? 3001}/mcp`,
+        agentName: s.agent_name,
+        deckId: s.deck_id,
+        slideIds: s.slide_ids
+      };
+    }
+    return { status: s.status };
+  });
+}

@@ -1,4 +1,6 @@
+import { measurePreviewText } from './fonts.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
+import { createHash, randomUUID } from 'node:crypto';
 import cors from '@fastify/cors';
 import websocket from '@fastify/websocket';
 import type { WebSocket } from 'ws';
@@ -8,6 +10,9 @@ import { nativeClipboard, prepareNativeClipboard, stopNativeClipboard } from './
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { batchSchema, compareDecks, DocumentError, idSchema, layoutWarnings } from '@mappt/document';
 import { exportPptx } from '@mappt/pptx';
+import { importPptx } from '../../../packages/pptx/src/import.ts';
+import { exportPreservedPptx, preservationIssues } from '../../../packages/pptx/src/roundtrip.ts';
+import { pptxPreview } from './pptx-preview.ts';
 import * as store from './store.ts';
 import { createMcpServer } from './mcp.ts';
 import { renderSlidePng } from './preview.ts';
@@ -35,7 +40,8 @@ await app.register(cors, { origin: origins, credentials: true, methods: ['GET', 
 await app.register(websocket, { options: { maxPayload: 8192 } });
 app.addHook('onRequest',async(request,reply)=>{if(request.url.startsWith('/api/public/shares/'))reply.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer').header('X-Content-Type-Options','nosniff')});
 app.addHook('preHandler', async request => {
-  if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws') || request.routeOptions.url?.startsWith('/api/public/shares/')) return;
+  if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws') || request.routeOptions.url?.startsWith('/api/public/shares/') || request.routeOptions.url?.startsWith('/api/connect/')) return;
+  if (request.routeOptions.url === '/api/decks/:id/connect/sessions') return;
   const access = await auth.accessFromRequest(request.headers); contexts.set(request, access); actorOf(request, 'editor');
   if (request.headers['x-mappt-user'] && request.headers['x-mappt-user'] !== access.user.id) throw new DocumentError(401, 'SESSION_CHANGED', '登录账号已变化，请重新打开文稿');
   if (access.sessionHash && !['GET','HEAD'].includes(request.method)) sameOrigin(request);
@@ -86,6 +92,24 @@ app.post('/api/decks', async request => {
   const { title, workspaceId } = z.object({ title: z.string().min(1).max(150), workspaceId: idSchema.optional() }).parse(request.body);
   return store.createDeck(title, actorOf(request, 'editor'), accessOf(request), workspaceId);
 });
+app.post('/api/imports/pptx', {bodyLimit:36*1024*1024}, async(request,reply)=>{
+  const input=z.object({name:z.string().min(1).max(200).regex(/\.pptx$/i),data:z.string().max(35_000_000).regex(/^[A-Za-z0-9+/]*={0,2}$/),workspaceId:idSchema,idempotencyKey:idSchema}).parse(request.body);
+  const access=accessOf(request);await auth.assertWorkspace(store.pool,input.workspaceId,access,'edit');
+  const data=Buffer.from(input.data,'base64'),hash=createHash('sha256').update(data).update(JSON.stringify([input.name,input.workspaceId])).digest('hex');
+  const previous=await store.findPptxImport(access,input.idempotencyKey,hash);
+  if(previous){const original=await store.getPptxSource(previous);return {deck:previous,warnings:original?.source.warnings??[],duplicate:true}}
+  const preview=pptxPreview(data,access.user.id==='local-editor');
+  const cancelled=()=>request.raw.aborted||reply.raw.destroyed;
+  const disconnected=()=>{if(cancelled())void preview.close()};reply.raw.once('close',disconnected);
+  try{
+    const id=(prefix:string)=>prefix+'_'+randomUUID().replaceAll('-','').slice(0,20);
+    const imported=await importPptx(data,{deckId:id('deck'),sourceId:id('source'),title:input.name.replace(/\.pptx$/i,'').slice(0,150)||'导入的演示',name:input.name,render:preview.render,cancelled});
+    if(request.raw.aborted||reply.raw.destroyed)throw new DocumentError(409,'IMPORT_CANCELLED','导入连接已关闭，文稿未创建');
+    if(preview.placeholders.length)imported.source.warnings.push(...preview.placeholders.map(name=>name+'的预览暂不可用，已显示占位符；原生内容保留'));
+    const deck=await store.savePptxImport(imported.deck,imported.assets,data,imported.source,input.workspaceId,input.idempotencyKey,hash,access);
+    return {deck,warnings:imported.source.warnings,previewObjects:imported.source.slides.flatMap(s=>s.objects).filter(o=>o.fallback).length,placeholderObjects:preview.placeholders.length};
+  }finally{reply.raw.removeListener('close',disconnected);await preview.close()}
+});
 app.get('/api/decks/:id', async request => store.getDeck(params(request).id));
 app.post('/api/decks/:id/clipboard', async request => nativeClipboard(request.body, accessOf(request)));
 app.get('/api/decks/:id/comments/summary', async request => comments.commentSummary(params(request).id,accessOf(request)));
@@ -109,6 +133,34 @@ app.post('/api/decks/:id/members/:userId', async request => auth.setDeckMember(p
 app.get('/api/decks/:id/agents', async request => ({ agents: await auth.listAgents(params(request).id, accessOf(request)) }));
 app.post('/api/decks/:id/agents', async request => { const input = z.object({ name: z.string().trim().min(1).max(80), slideIds: z.array(idSchema).min(1).max(100).nullable().default(null) }).parse(request.body); return auth.createAgent(params(request).id, input.name, input.slideIds, accessOf(request)); });
 app.post('/api/decks/:id/agents/:agentId/revoke', async request => auth.revokeAgent(params(request).id, params(request).agentId, accessOf(request)));
+
+// Agent Connect protocol endpoints
+app.post('/api/decks/:id/connect/sessions', async request => {
+  const input = z.object({
+    agentName: z.string().trim().min(1).max(80).default('我的 Agent'),
+    deviceSecret: z.string().min(16).max(128),
+    slideIds: z.array(idSchema).min(1).max(100).nullable().default(null)
+  }).parse(request.body);
+  const access = await auth.accessFromRequest(request.headers).catch(() => undefined);
+  return auth.initConnectSession(params(request).id, input.agentName, input.deviceSecret, input.slideIds, access);
+});
+app.get('/api/connect/inspect/:code', async request => {
+  const access = await auth.accessFromRequest(request.headers);
+  return auth.inspectConnectSession(params(request).code, access);
+});
+app.post('/api/connect/approve', async request => {
+  const access = await auth.accessFromRequest(request.headers);
+  if (access.sessionHash) sameOrigin(request);
+  const input = z.object({
+    bindingCode: z.string().trim().min(4).max(16),
+    slideIds: z.array(idSchema).min(1).max(100).nullable().optional()
+  }).parse(request.body);
+  return auth.approveConnectSession(input.bindingCode, input.slideIds, access);
+});
+app.post('/api/connect/sessions/:sessionId/claim', async request => {
+  const input = z.object({ deviceSecret: z.string().min(16).max(128) }).parse(request.body);
+  return auth.claimConnectSession(params(request).sessionId, input.deviceSecret);
+});
 app.post('/api/decks/:id/operations', async request => store.commit(params(request).id, batchSchema.parse(request.body), actorOf(request, 'editor'), accessOf(request)));
 app.post('/api/decks/:id/undo/:operationId', async request => {
   const { idempotencyKey } = z.object({ idempotencyKey: idSchema }).parse(request.body);
@@ -148,7 +200,7 @@ app.get('/api/assets/:id', async (request, reply) => {
   return reply.header('X-Content-Type-Options', 'nosniff').type(asset.mime).send(asset.data);
 });
 app.get('/api/decks/:id/export.pptx', async (request, reply) => {
-  const query = z.object({ versionId: idSchema.optional(), revision: z.coerce.number().int().positive().optional() }).parse(request.query);
+  const query = z.object({ versionId: idSchema.optional(), revision: z.coerce.number().int().positive().optional(),mode:z.enum(['preserve','standard']).default('preserve') }).parse(request.query);
   const version = query.versionId ? await store.getVersion(params(request).id, query.versionId) : null;
   const deck = version?.deck ?? await store.getDeck(params(request).id);
   if (query.revision && Number(query.revision) !== deck.revision) throw new DocumentError(409, 'VERSION_CONFLICT', '文稿已更新，请确认新版本后导出');
@@ -157,10 +209,17 @@ app.get('/api/decks/:id/export.pptx', async (request, reply) => {
   for (const slide of deck.slides) for (const element of slide.elements) {
     if (element.assetId && !assets.has(element.assetId)) assets.set(element.assetId, await store.getAsset(element.assetId));
   }
-  const bytes = await exportPptx(deck, assets, version ? [] : await comments.commentsForExport(deck,accessOf(request)));
+  const exportComments=version?[]:await comments.commentsForExport(deck,accessOf(request));
+  const original=deck.pptxSource&&query.mode==='preserve'?await store.getPptxSource(deck):null;
+  if(original&&exportComments.length)throw new DocumentError(422,'PPTX_PRESERVATION_UNSUPPORTED','新增的 Mappt 评论需要使用标准导出；保真导出保留源文件中的原始评论',[{message:'新增评论尚未支持合并回源文件'}]);
+  const bytes = original?await exportPreservedPptx(deck,assets,original.data,original.source):await exportPptx(deck,assets,exportComments);
   return reply.type('application/vnd.openxmlformats-officedocument.presentationml.presentation')
     .header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(deck.title)}.pptx`)
     .header('X-Mappt-Revision', String(deck.revision)).header('X-Mappt-Version', version?.id ?? 'current').send(bytes);
+});
+app.get('/api/decks/:id/export-check',async request=>{
+  const deck=await store.getDeck(params(request).id),original=await store.getPptxSource(deck);
+  return {revision:deck.revision,preserving:Boolean(original),issues:original?preservationIssues(deck,original.source):[],importWarnings:original?.source.warnings??[]};
 });
 app.get('/api/decks/:id/export.pdf',async(request,reply)=>{
   const query=z.object({versionId:idSchema.optional(),revision:z.coerce.number().int().positive().optional()}).parse(request.query),version=query.versionId?await store.getVersion(params(request).id,query.versionId):null,deck=version?.deck??await store.getDeck(params(request).id);
@@ -177,7 +236,7 @@ app.get('/api/decks/:id/slides/:slideId/preview', async (request, reply) => {
   if (!slide) throw new DocumentError(410, 'TARGET_DELETED', '页面不存在');
   return reply.type('image/png').send(await renderSlidePng(deck, slide));
 });
-app.get('/api/decks/:id/check', async request => ({ warnings: layoutWarnings(await store.getDeck(params(request).id)) }));
+app.get('/api/decks/:id/check', async request => ({ warnings: layoutWarnings(await store.getDeck(params(request).id),measurePreviewText) }));
 
 const sockets = new Map<WebSocket, { access: auth.Access; knownDecks: Set<string>; deckId?: string }>();
 async function onlineMembers(deckId: string) {

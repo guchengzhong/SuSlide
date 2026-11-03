@@ -24,7 +24,8 @@ paragraphs=r.findall('.//p:txBody/a:p',ns)
 assert len(paragraphs)==5,len(paragraphs)
 assert r.find('.//a:bodyPr',ns).get('anchor')=='ctr'
 assert paragraphs[0].find('a:pPr',ns).get('algn')=='ctr'
-assert paragraphs[0].find('a:pPr/a:lnSpc/a:spcPct',ns).get('val')=='150000'
+assert paragraphs[0].find('a:pPr/a:lnSpc/a:spcPts',ns).get('val')=='5400'
+assert paragraphs[0].find('a:pPr/a:lnSpc/a:spcPct',ns) is None
 run=next(n for n in paragraphs[0].findall('a:r',ns) if n.find('a:t',ns).text=='重点')
 rp=run.find('a:rPr',ns)
 assert rp.get('b')=='1' and rp.get('i')=='1' and rp.get('u')=='sng' and rp.get('sz')=='3600'
@@ -46,5 +47,31 @@ test('原生文本导出保留空段落', async () => {
   ] }) }];
   const deck = applyBatch(empty, { idempotencyKey: 'empty', readSet: dependenciesFor(empty, ops), ops }).deck;
   const result = spawnSync('python3', ['-c', 'import io,sys,zipfile,xml.etree.ElementTree as E;r=E.fromstring(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read("ppt/slides/slide1.xml"));ns={"a":"http://schemas.openxmlformats.org/drawingml/2006/main"};assert len(r.findall(".//a:p",ns))==3'], { input: await exportPptx(deck, new Map()), encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('富文本可显式取消整框粗体、斜体和下划线，其他片段仍继承原样式', async () => {
+  const empty = newDeck('run_overrides', '代码高亮', 'slide');
+  const element = makeElement({ id: 'code', type: 'text', paragraphs: [{ runs: [
+    { text: 'import' },
+    { text: ' plain', style: { bold: false, italic: false, underline: false, color: '#000000' } },
+    { text: ' keyword' },
+  ] }] });
+  Object.assign(element.style, { bold: true, italic: true, underline: true, color: '#7855A0' });
+  const ops: Operation[] = [{ type: 'addElement', slideId: 'slide', element }];
+  const deck = applyBatch(empty, { idempotencyKey: 'runs', readSet: dependenciesFor(empty, ops), ops }).deck;
+  const result = spawnSync('python3', ['-c', `
+import io,sys,zipfile,xml.etree.ElementTree as E
+r=E.fromstring(zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).read('ppt/slides/slide1.xml'))
+ns={'a':'http://schemas.openxmlformats.org/drawingml/2006/main'}
+runs=r.findall('.//a:r',ns)
+assert [run.find('a:t',ns).text for run in runs]==['import',' plain',' keyword']
+for index in [0,2]:
+    p=runs[index].find('a:rPr',ns)
+    assert p.get('b')=='1' and p.get('i')=='1' and p.get('u')=='sng',p.attrib
+p=runs[1].find('a:rPr',ns)
+assert p.get('b','0')=='0' and p.get('i','0')=='0' and p.get('u','none')=='none',p.attrib
+assert p.find('a:solidFill/a:srgbClr',ns).get('val')=='000000'
+`], { input: await exportPptx(deck, new Map()), encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
 });

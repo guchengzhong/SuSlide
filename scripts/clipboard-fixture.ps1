@@ -17,6 +17,15 @@ public static class FixtureClipboard {
 }
 '@
 [FixtureClipboard]::Capture()
+function Wait-Drawing($sequence) {
+ for($i=0;$i -lt 50;$i++) {
+  if([FixtureClipboard]::GetClipboardSequenceNumber() -ne $sequence){throw 'Clipboard changed during fixture setup'}
+  $data=[Windows.Forms.Clipboard]::GetDataObject();$png=$data.GetData('PNG',$false);$native=$data.GetData('Art::GVML ClipFormat',$false)
+  if($png -is [IO.MemoryStream] -and $png.Length -gt 8 -and $native -is [IO.MemoryStream] -and $native.Length -gt 4){$bytes=$native.ToArray();if($bytes[0] -eq 80 -and $bytes[1] -eq 75){return}}
+  Start-Sleep -Milliseconds 40
+ }
+ throw 'WPS clipboard drawing was not ready'
+}
 function Wait-Control {
  $deadline=[DateTime]::UtcNow.AddSeconds(90)
  while(-not [IO.File]::Exists('__CONTROL__')) { if([DateTime]::UtcNow -gt $deadline){return 'done'}; Start-Sleep -Milliseconds 100 }
@@ -32,11 +41,15 @@ try {
  [void]$slide.Shapes.Range(@(2,3)).Group()
  [void]$slide.Shapes.AddPicture('__IMAGE__',0,-1,440,150,120,80)
  $slide.Shapes.Range(@(1,2,3)).Copy();$sequence=[FixtureClipboard]::GetClipboardSequenceNumber()
+ Wait-Drawing $sequence
  [Console]::WriteLine('{"ready":true,"source":"WPS 12"}')
  # The parent writes a private control file after browser checks.
  $command=Wait-Control
- if($command -eq 'unsupported') {
-   $star=$slide.Shapes.AddShape(12,60,60,200,200);$star.Copy();$sequence=[FixtureClipboard]::GetClipboardSequenceNumber()
+ if($command -in @('unsupported','mixed')) {
+   $star=$slide.Shapes.AddShape(12,60,60,200,200)
+   $star.TextFrame.TextRange.Text='Editable label';$star.TextFrame.TextRange.Font.Size=22;$star.TextFrame.TextRange.Font.Color.RGB=0xFFFFFF
+   if($command -eq 'mixed'){$slide.Shapes.Range(@(1..$slide.Shapes.Count)).Copy()}else{$star.Copy()}
+   $sequence=[FixtureClipboard]::GetClipboardSequenceNumber();Wait-Drawing $sequence
    [Console]::WriteLine('{"ready":true,"unsupported":true}')
    [void](Wait-Control)
  }

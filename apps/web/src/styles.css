@@ -1,5 +1,11 @@
 @font-face { font-family: 'Noto Sans CJK SC'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/NotoSansSC-Regular.woff2') format('woff2'); }
 @font-face { font-family: 'Noto Sans CJK SC'; font-style: normal; font-weight: 700; font-display: swap; src: url('/fonts/NotoSansSC-Bold.woff2') format('woff2'); }
+@font-face { font-family: 'Noto Sans SC'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/NotoSansSC-Regular.woff2') format('woff2'); }
+@font-face { font-family: 'Noto Sans SC'; font-style: normal; font-weight: 700; font-display: swap; src: url('/fonts/NotoSansSC-Bold.woff2') format('woff2'); }
+@font-face { font-family: 'Arial'; font-style: normal; font-weight: 400; font-display: swap; src: local('Arial'), url('/fonts/Arimo-Regular.woff2') format('woff2'); }
+@font-face { font-family: 'Arial'; font-style: normal; font-weight: 700; font-display: swap; src: local('Arial Bold'), url('/fonts/Arimo-Bold.woff2') format('woff2'); }
+@font-face { font-family: 'Arial'; font-style: italic; font-weight: 400; font-display: swap; src: local('Arial Italic'), url('/fonts/Arimo-RegularItalic.woff2') format('woff2'); }
+@font-face { font-family: 'Arial'; font-style: italic; font-weight: 700; font-display: swap; src: local('Arial Bold Italic'), url('/fonts/Arimo-BoldItalic.woff2') format('woff2'); }
 :root { font-family: 'Segoe UI', 'Microsoft YaHei', 'Noto Sans CJK SC', Arial, sans-serif; color: #262626; background: #f3f3f3; font-synthesis: style; font-size: 13px; --accent: #c5532f; --border: #d5d5d5; --text: #262626; --muted: #737373; --agent: #805aa8; }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 1050px; }
@@ -211,6 +217,29 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 .agent-explanation { margin: 14px 0 13px; color: #7b728d; font-size: 12px; line-height: 1.75; }
 .copy-prompt { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; min-height: 35px; padding: 8px 6px; color: #7954aa; font-size: 11px; border: 1px solid #e0d4f0; border-radius: 6px; background: #fff; }
 .copy-prompt:hover { background: #f4effc; border-color: #d1bde9; }
+.agent-connect-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.copy-prompt.connect-btn { background: #7c4bb9; color: #fff; border-color: #6a3aa5; font-weight: 500; }
+.copy-prompt.connect-btn:hover { background: #6c3ba9; }
+.copy-prompt.secondary { background: #f9f7fc; color: #6a5786; border-color: #e6dfef; }
+.connect-card { margin-top: 14px; padding: 12px; border-radius: 6px; background: #fff; border: 1px solid #e5daf3; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 2px 8px #0000000a; }
+.connect-step { display: flex; flex-direction: column; gap: 4px; }
+.step-tag { font-size: 11px; font-weight: 700; color: #623f99; }
+.step-hint { font-size: 11px; color: #7f7391; margin: 0; line-height: 1.5; }
+.code-box { display: flex; align-items: center; justify-content: space-between; background: #232029; color: #a4f0b2; padding: 6px 10px; border-radius: 4px; font-family: monospace; font-size: 11px; overflow-x: auto; gap: 8px; }
+.code-box code { white-space: nowrap; user-select: all; }
+.code-box button { background: none; border: 0; color: #e4ddf2; cursor: pointer; padding: 2px; }
+.code-box button:hover { color: #fff; }
+.code-input-row { display: flex; gap: 8px; margin-top: 4px; }
+.code-input-row input { flex: 1; border: 1px solid #d4c8e7; border-radius: 4px; padding: 6px 10px; font-size: 13px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; }
+.code-input-row button { height: 32px; padding: 0 14px; }
+.connect-error { font-size: 11px; color: #c44030; margin: 0; }
+.inspect-result { background: #f8f4fd; border: 1px solid #dfd1f3; border-radius: 5px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.inspect-row { display: flex; align-items: center; gap: 8px; color: #4e327a; }
+.inspect-row strong { display: block; font-size: 12px; }
+.inspect-row span { display: block; font-size: 11px; color: #7f7096; }
+.approve-connect-btn { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; height: 32px; background: #288049; color: white; border: 0; border-radius: 4px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.approve-connect-btn:hover { background: #206d3d; }
+.connect-status-badge { font-size: 11px; color: #777; }
 .follow-control { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; border-top: 1px solid #eee9f6; border-bottom: 1px solid #eee9f6; color: #776588; font-size: 11px; }
 .follow-control > span { display: flex; align-items: center; gap: 6px; }
 .switch { width: 34px; height: 20px; background: #d5dce6; border-radius: 20px; padding: 2px; }
@@ -350,6 +379,13 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 .image-panel-actions button:hover:not(:disabled) { background: #fce9de; border-color: #d9ad97; }
 .image-crop-backdrop { position: fixed; inset: 0; z-index: 120; background: #0007; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .image-crop-dialog { display: flex; flex-direction: column; width: min(960px, 100%); max-height: calc(100dvh - 48px); border: 1px solid #aaa; background: #fafafa; box-shadow: 0 12px 48px #0005; }
+.pptx-dialog { width: min(560px, 100%); padding: 20px; gap: 8px; overflow: auto; }
+.pptx-dialog h2, .pptx-dialog [role="status"] { display: flex; align-items: center; gap: 8px; margin: 0; }
+.pptx-dialog h2 { font-size: 16px; }
+.pptx-dialog p, .pptx-dialog li { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.pptx-dialog p { margin: 4px 0; }
+.pptx-dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.pptx-dialog .dialog-actions > button { padding: 7px 12px; border: 1px solid #ccc; }
 .image-crop-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid #d5d5d5; background: white; }
 .image-crop-header > span { display: flex; align-items: center; gap: 8px; color: #444; }
 .image-crop-header strong { font-size: 13px; }

@@ -1,12 +1,18 @@
 import { z } from 'zod';
+export { measureFontText, metricFontFamily, metricFontNames } from './fontMetrics.ts';
+import { validateDeck } from './validation.ts';
+export { parseDeck, validateDeck } from './validation.ts';
+export { planSelection, selectionCommandSchema, transformGeometry, type SelectionCommand } from './commands.ts';
+import { vectorPathSchema } from './path.ts';
+export { vectorPathSchema, pathData, paintColor, type PathCommand, type VectorPath } from './path.ts';
 export { compareDecks, forkDeck, versionFieldLabels, type DeckComparison, type SlideChange, type ObjectChange, type VersionField } from './versions.ts';
 import { chartSchema, chartDataSchema, chartSeriesSchema, chartOptionsSchema, chartThemeColors, type Chart } from './chart.ts';
-export { chartSchema, chartDataSchema, chartSeriesSchema, chartOptionsSchema, chartThemeColors, defaultChartOptions, chartKindLabels, createChart, copyChart, parseChartTsv, chartEditOperations, chartDrawing, chartSvg, type Chart, type ChartSeries, type ChartOptions, type ChartPrimitive } from './chart.ts';
+export { chartSchema, chartDataSchema, chartSeriesSchema, chartOptionsSchema, chartThemeColors, defaultChartOptions, chartKindLabels, chartSeriesKind, chartSeriesMarkers, chartSeriesOrder, createChart, copyChart, parseChartTsv, chartEditOperations, chartDrawing, chartSvg, type Chart, type ChartSeries, type ChartOptions, type ChartPrimitive } from './chart.ts';
 import { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableLayout, tableGrid, themedTableOptions, type Table } from './table.ts';
-export { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableGrid, tableMinimumGrid, tableContentHeights, tableGeometry, resolvedTable, tableMinimumHeightForDisplay, tableCellStyle, tableLayout, createTable, tableMetricOperations, tableEditOperations, copyTable, themedTableOptions, parseTableTsv, defaultTableOptions, type Table, type TableCell, type TableCellStyle, type TableOptions } from './table.ts';
+export { tableSchema, tableCellSchema, tableCellStyleSchema, tableCellUpdateSchema, tableColumnSchema, tableRowSchema, tableOptionsSchema, tableIds, tableGrid, tableMinimumGrid, tableContentHeights, tableGeometry, resolvedTable, tableMinimumHeightForDisplay, tableCellStyle, tableCellPadding, tableCellBorders, tableLayout, tableBorderLines, createTable, tableMetricOperations, tableEditOperations, copyTable, themedTableOptions, parseTableTsv, defaultTableOptions, type Table, type TableCell, type TableCellStyle, type TableOptions } from './table.ts';
 import { logoSchema, type Logo } from './logo.ts';
 export { logoSchema, logoElements, defaultLogoBox, type Logo } from './logo.ts';
-import { slideLayoutSchema, layoutOperations, layoutLabels, layoutSlots, layoutChangedObjectIds, placeholderKindMatches, placeholderRole, type SlideLayout } from './layouts.ts';
+import { slideLayoutSchema, layoutOperations, layoutLabels, layoutChangedObjectIds, placeholderRole, type SlideLayout } from './layouts.ts';
 export { slideLayoutSchema, layoutNameSchema, placeholderRoleSchema, layoutOperations, layoutAdditions, placeholderKindMatches, layoutLabels, placeholderLabels, layoutSlots, placeholderRole, detachPlaceholders, copySlideLayout, type SlideLayout, type LayoutName, type PlaceholderRole } from './layouts.ts';
 import { themeSchema, themeBindingsSchema, themeBindings, themeOperations, themedStyle, type Theme } from './theme.ts';
 export { themeSchema, themeBindingsSchema, themeBindings, defaultThemeBindings, themedStyle, themeOperations, themeOptions, themes, defaultTheme, type Theme, type ThemeBindings } from './theme.ts';
@@ -23,6 +29,8 @@ export { geometryBounds, selectionBounds, alignSelection, distributeSelection, s
 export { expandSelection, selectionUnits, translateUnits } from './groups.ts';
 export { dependencyValue, operationAffectsDependency } from './history.ts';
 
+export const maxElementsPerSlide = 300;
+export const maxOperationsPerBatch = 600;
 export const idSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 export const geometrySchema = z.object({
@@ -35,7 +43,10 @@ export const geometrySchema = z.object({
 export const styleSchema = z.object({
   theme: themeBindingsSchema.nullable().optional(),
   fill: color,
+  fillOpacity: z.number().min(0).max(1).optional(),
   stroke: color,
+  strokeOpacity: z.number().min(0).max(1).optional(),
+  shadow: z.object({ color, opacity: z.number().min(0).max(1), blur: z.number().min(0).max(100), x: z.number().min(-200).max(200), y: z.number().min(-200).max(200), rotateWithShape: z.boolean() }).nullable().optional(),
   strokeWidth: z.number().min(0).max(20),
   color,
   fontFamily: z.string().min(1).max(100),
@@ -46,11 +57,12 @@ export const styleSchema = z.object({
   lineHeight: z.number().min(0.8).max(3).optional(),
   align: z.enum(['left', 'center', 'right']),
   valign: z.enum(['top', 'middle', 'bottom']).optional(),
+  textOverflow: z.enum(['clip','visible']).optional(),
   opacity: z.number().min(0).max(1),
 });
 export const elementInputSchema = z.object({
   id: idSchema,
-  type: z.enum(['text', 'rect', 'roundRect', 'triangle', 'ellipse', 'image', 'line', 'table', 'chart']),
+  type: z.enum(['text', 'rect', 'roundRect', 'triangle', 'ellipse', 'image', 'line', 'table', 'chart', 'path']),
   name: z.string().min(1).max(100),
   text: z.string().max(10000),
   paragraphs: richTextSchema.optional(),
@@ -60,6 +72,8 @@ export const elementInputSchema = z.object({
   table: tableSchema.optional(),
   chart: chartSchema.optional(),
   connector: connectorSchema.optional(),
+  path: vectorPathSchema.optional(),
+  officeFallback: z.string().min(1).max(300).optional(),
   locked: z.boolean().optional(),
   hidden: z.boolean().optional(),
   geometry: geometrySchema,
@@ -67,6 +81,8 @@ export const elementInputSchema = z.object({
 }).refine(e => e.type !== 'image' || (Boolean(e.assetId) !== Boolean(e.emptyImage)), '图片必须引用资源，或显式声明为空图框')
   .refine(e => (e.type === 'table') === Boolean(e.table), '表格必须提供 table 数据，其他对象不使用 table')
   .refine(e => (e.type === 'chart') === Boolean(e.chart), '图表必须提供 chart 数据，其他对象不使用 chart')
+  .refine(e => (e.type === 'path') === Boolean(e.path), '矢量对象必须提供 path 数据')
+  .refine(e => !e.officeFallback || e.type === 'image', 'Office 预览标记仅用于图片')
   .refine(e => e.type !== 'chart' || e.geometry.rotation === 0 && e.style.opacity === 1, '原生图表暂不支持旋转与透明度')
   .refine(e => e.type !== 'table' || e.geometry.rotation === 0, '原生表格暂不支持旋转')
   .refine(e => !e.emptyImage || e.type === 'image', '空图框仅用于图片对象')
@@ -81,7 +97,7 @@ export type Element = ElementInput & {
   fieldVersions: { text: number; geometry: number; style: number; state?: number; image?: number; connector?: number; table?: number; chart?: number };
 };
 export const groupInputSchema = z.object({
-  id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100),
+  id: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(maxElementsPerSlide),
 });
 export type GroupInput = z.infer<typeof groupInputSchema>;
 export type ElementGroup = GroupInput & { version: number };
@@ -109,6 +125,7 @@ export type Deck = {
   theme?: Theme;
   fieldVersions: { title: number; slides: number; footer?: number; logo?: number; theme?: number };
   deletedIds: Record<string, number>;
+  pptxSource?: { id: string; name: string };
 };
 export const dependencySchema = z.object({
   targetId: idSchema,
@@ -122,15 +139,15 @@ export const objectStateSchema = z.object({ locked: z.boolean().optional(), hidd
 export type ObjectState = z.infer<typeof objectStateSchema>;
 const imagePatchSchema = z.object({ assetId: idSchema.nullable().optional(), crop: cropSchema.optional(), fit: imageFitSchema.optional() }).refine(p => Object.keys(p).length > 0, '缺少图片修改');
 export type ImagePatch = z.infer<typeof imagePatchSchema>;
-const notesSchema = z.string().max(20000, '每页备注最多 20,000 字').refine(t => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(t), '备注包含不支持的控制字符');
+export const notesSchema = z.string().max(20000, '每页备注最多 20,000 字').refine(t => !/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(t), '备注包含不支持的控制字符');
 export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('setNotes'), slideId: idSchema, notes: notesSchema }),
   z.object({ type: z.literal('setText'), slideId: idSchema, objectId: idSchema, text: z.string().max(10000) }),
   z.object({ type: z.literal('setRichText'), slideId: idSchema, objectId: idSchema, paragraphs: richTextSchema }),
   z.object({ type: z.literal('setConnector'), slideId: idSchema, objectId: idSchema, connector: connectorSchema }),
   z.object({ type: z.literal('setChartData'), slideId: idSchema, objectId: idSchema, categories: chartDataSchema.shape.categories, series: chartDataSchema.shape.series }),
-  z.object({ type: z.literal('setChartSeries'), slideId: idSchema, objectId: idSchema, seriesId: idSchema, name: chartSeriesSchema.shape.name.optional(), values: chartSeriesSchema.shape.values.optional(), color: color.nullable().optional() }).refine(p => p.name !== undefined || p.values !== undefined || p.color !== undefined, '缺少系列修改'),
-  z.object({ type: z.literal('setChartOptions'), slideId: idSchema, objectId: idSchema, options: chartOptionsSchema.partial().refine(o => Object.keys(o).length > 0, '缺少图表选项') }),
+  z.object({ type: z.literal('setChartSeries'), slideId: idSchema, objectId: idSchema, seriesId: idSchema, name: chartSeriesSchema.shape.name.optional(), values: chartSeriesSchema.shape.values.optional(), color: color.nullable().optional(), pointColors: chartSeriesSchema.shape.pointColors.nullable().optional(), plotKind: chartSeriesSchema.shape.plotKind.nullable().optional(), markers: chartSeriesSchema.shape.markers.nullable().optional() }).refine(p => p.name !== undefined || p.values !== undefined || p.color !== undefined || p.pointColors !== undefined || p.plotKind !== undefined || p.markers !== undefined, '缺少系列修改'),
+  z.object({ type: z.literal('setChartOptions'), slideId: idSchema, objectId: idSchema, options: chartOptionsSchema.partial().refine(o => Object.keys(o).length > 0, '缺少图表选项'), replace: z.boolean().optional() }),
   z.object({ type: z.literal('setTableCells'), slideId: idSchema, objectId: idSchema, cells: z.array(tableCellUpdateSchema).min(1).max(1000).refine(cells => new Set(cells.map(c => c.cellId)).size === cells.length, '批量单元格 ID 不能重复') }),
   z.object({ type: z.literal('setTableCell'), slideId: idSchema, objectId: idSchema, cellId: idSchema, text: z.string().max(2000).optional(), style: tableCellStyleSchema.optional() }).refine(p => p.text !== undefined || p.style !== undefined, '缺少单元格修改'),
   z.object({ type: z.literal('setTableOptions'), slideId: idSchema, objectId: idSchema, options: tableOptionsSchema.partial().refine(p => Object.keys(p).length > 0, '缺少表格样式修改') }),
@@ -141,15 +158,15 @@ export const operationSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('deleteTableColumn'), slideId: idSchema, objectId: idSchema, columnId: idSchema }),
   z.object({ type: z.literal('setImage'), slideId: idSchema, objectId: idSchema, image: imagePatchSchema }),
   z.object({ type: z.literal('setGeometry'), slideId: idSchema, objectId: idSchema, geometry: geometryPatch }),
-  z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch }),
+  z.object({ type: z.literal('setStyle'), slideId: idSchema, objectId: idSchema, style: stylePatch, replace: z.boolean().optional() }),
   z.object({ type: z.literal('setObjectState'), slideId: idSchema, objectId: idSchema, state: objectStateSchema }),
   z.object({ type: z.literal('addElement'), slideId: idSchema, element: elementInputSchema, index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteElement'), slideId: idSchema, objectId: idSchema }),
-  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), notes: notesSchema.optional(), background: color.optional(), themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(), elements: z.array(elementInputSchema).max(100).optional(), groups: z.array(groupInputSchema).max(50).optional(), index: z.number().int().min(0).optional() }),
+  z.object({ type: z.literal('addSlide'), slideId: idSchema, name: z.string().min(1).max(100), notes: notesSchema.optional(), background: color.optional(), themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(), elements: z.array(elementInputSchema).max(maxElementsPerSlide).optional(), groups: z.array(groupInputSchema).max(150).optional(), index: z.number().int().min(0).optional() }),
   z.object({ type: z.literal('deleteSlide'), slideId: idSchema }),
   z.object({ type: z.literal('reorderSlides'), slideIds: z.array(idSchema).min(1).max(100) }),
-  z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(100) }),
-  z.object({ type: z.literal('groupElements'), slideId: idSchema, groupId: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(100) }),
+  z.object({ type: z.literal('reorderElements'), slideId: idSchema, objectIds: z.array(idSchema).max(maxElementsPerSlide) }),
+  z.object({ type: z.literal('groupElements'), slideId: idSchema, groupId: idSchema, name: z.string().min(1).max(100), objectIds: z.array(idSchema).min(2).max(maxElementsPerSlide) }),
   z.object({ type: z.literal('ungroupElements'), slideId: idSchema, groupId: idSchema }),
   z.object({ type: z.literal('renameSlide'), slideId: idSchema, name: z.string().min(1).max(100) }),
   z.object({ type: z.literal('setBackground'), slideId: idSchema, background: color, followTheme: z.boolean().nullable().optional() }),
@@ -164,7 +181,7 @@ export type Operation = z.infer<typeof operationSchema>;
 export const batchSchema = z.object({
   idempotencyKey: idSchema,
   readSet: z.array(dependencySchema).max(5000),
-  ops: z.array(operationSchema).min(1).max(200),
+  ops: z.array(operationSchema).min(1).max(maxOperationsPerBatch),
 });
 export type Batch = z.infer<typeof batchSchema>;
 export type OperationDetail = {
@@ -202,6 +219,8 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
     ...(input.type === 'line' ? { connector: input.connector ? structuredClone(input.connector) : { start, end, endArrow: false } } : {}),
     ...(input.table ? { table: structuredClone(input.table) } : {}),
     ...(input.chart ? { chart: structuredClone(input.chart) } : {}),
+    ...(input.path ? { path: structuredClone(input.path) } : {}),
+    ...(input.officeFallback ? { officeFallback: input.officeFallback } : {}),
     ...(input.image ? { image: structuredClone(input.image) } : {}),
     ...(input.locked !== undefined ? { locked: input.locked } : {}), ...(input.hidden !== undefined ? { hidden: input.hidden } : {}),
     geometry: g,
@@ -209,13 +228,15 @@ export function makeElement(input: Partial<ElementInput> & Pick<ElementInput, 'i
   };
 }
 export function newDeck(id: string, title: string, slideId: string): Deck {
-  return {
+  const deck: Deck = {
     id, title, schemaVersion: 1, revision: 1,
     pageSize: { width: 1280, height: 720 },
     fieldVersions: { title: 1, slides: 1 }, deletedIds: {},
     slides: [{ id: slideId, name: '第 1 页', background: '#FFFFFF', elements: [], version: 1,
       fieldVersions: { name: 1, background: 1, elements: 1 } }],
   };
+  validateDeck(deck);
+  return deck;
 }
 function slideOf(deck: Deck, id: string): Slide {
   const slide = deck.slides.find(s => s.id === id);
@@ -351,10 +372,13 @@ function assertAvailableId(deck: Deck, id: string, restore: boolean): number {
   if (id === deck.id || deck.slides.some(s => s.id === id || s.elements.some(e => e.id === id || e.table && tableIds(e.table).some(item => item.id === id) || e.chart?.series.some(s => s.id === id)) || s.groups?.some(g => g.id === id))) {
     throw new DocumentError(409, 'ID_EXISTS', '对象 ID 已存在', { id });
   }
-  const deletedVersion = deck.deletedIds[id];
+  const deletedVersion = Object.hasOwn(deck.deletedIds, id) ? deck.deletedIds[id] : undefined;
   if (deletedVersion && !restore) throw new DocumentError(410, 'ID_RETIRED', '已删除的对象 ID 不可重复使用', { id });
   if (deletedVersion) delete deck.deletedIds[id];
   return deletedVersion ? deletedVersion + 1 : 1;
+}
+function retireId(deck: Deck, id: string, version: number) {
+  Object.defineProperty(deck.deletedIds, id, { value: version + 1, enumerable: true, writable: true, configurable: true });
 }
 function initializeTable(deck: Deck, table: Table, parentId: string, restore: boolean): Table {
   const result = structuredClone(table);
@@ -367,29 +391,17 @@ function initializeTable(deck: Deck, table: Table, parentId: string, restore: bo
   }
   return result;
 }
-function retireTable(deck: Deck, table: Table) { for (const item of tableIds(table)) deck.deletedIds[item.id] = item.version + 1; }
+function retireTable(deck: Deck, table: Table) { for (const item of tableIds(table)) retireId(deck, item.id, item.version); }
 function initializeChart(deck: Deck, chart: Chart, parentId: string, restore: boolean): Chart {
   const next = structuredClone(chart);
   if (deck.theme && next.options.themeColors && !restore) next.options.colors = chartThemeColors(deck.theme);
   next.series.forEach(s => { if (s.id === parentId) throw new DocumentError(409, 'ID_EXISTS', '图表与系列 ID 不能相同'); s.version = assertAvailableId(deck, s.id, restore); }); return next;
 }
-function retireChart(deck: Deck, chart: Chart) { for (const s of chart.series) deck.deletedIds[s.id] = (s.version ?? 1) + 1; }
-function checkGroups(slide: Slide) {
-  const grouped = new Set<string>();
-  for (const group of slide.groups ?? []) {
-    if (group.objectIds.length < 2 || new Set(group.objectIds).size !== group.objectIds.length) throw new DocumentError(422, 'INVALID_GROUP', '组合必须包含至少两个不同对象');
-    const indexes = group.objectIds.map(id => slide.elements.findIndex(e => e.id === id)).sort((a, b) => a - b);
-    if (indexes[0] < 0 || indexes.some((index, i) => i > 0 && index !== indexes[i - 1] + 1)) throw new DocumentError(422, 'INVALID_GROUP_ORDER', '组合成员必须存在并在图层中连续排列');
-    for (const id of group.objectIds) {
-      if (grouped.has(id)) throw new DocumentError(422, 'OVERLAPPING_GROUPS', '同一对象只能属于一个组合，请先解组');
-      grouped.add(id);
-    }
-  }
-}
+function retireChart(deck: Deck, chart: Chart) { for (const s of chart.series) retireId(deck, s.id, s.version ?? 1); }
 export function applyBatch(source: Deck, input: Batch, options: { restore?: boolean; actorRole?: 'editor' | 'agent' } = {}) {
-  // Theme undo can restore all styles in a 100 × 100 deck. These limits apply only
+  // Theme undo can restore all styles in a 100 × 300 deck. These limits apply only
   // to server-owned inverse operations; public requests retain the smaller batch limit.
-  const batch = (options.restore ? batchSchema.extend({ ops: z.array(operationSchema).min(1).max(25000), readSet: z.array(dependencySchema).max(25000) }) : batchSchema).parse(input);
+  const batch = (options.restore ? batchSchema.extend({ ops: z.array(operationSchema).min(1).max(65000), readSet: z.array(dependencySchema).max(65000) }) : batchSchema).parse(input);
   if (!options.restore && batch.ops.some(op => op.type === 'setTheme' && op.applyToContent === false)) throw new DocumentError(422, 'THEME_RESTORE_ONLY', 'applyToContent=false 仅供服务端撤销恢复；请省略此字段应用整稿主题');
   checkDependencies(source, batch.readSet, batch.ops);
   const deck = structuredClone(source);
@@ -456,9 +468,9 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       if (deck.slides.length === 1) throw new DocumentError(422, 'LAST_SLIDE', '至少保留一页');
       const index = deck.slides.indexOf(slide);
       inverse.unshift({ type: 'addSlide', slideId: slide.id, name: slide.name, notes: slide.notes, background: slide.background, themeBackground: slide.themeBackground, layout: slide.layout, elements: slide.elements.map(inputOf), groups: slide.groups?.map(({ version, ...group }) => group), index });
-      deck.deletedIds[slide.id] = slide.version + 1;
-      slide.elements.forEach(e => { deck.deletedIds[e.id] = e.version + 1; if (e.table) retireTable(deck, e.table); if (e.chart) retireChart(deck, e.chart); });
-      slide.groups?.forEach(g => { deck.deletedIds[g.id] = g.version + 1; });
+      retireId(deck, slide.id, slide.version);
+      slide.elements.forEach(e => { retireId(deck, e.id, e.version); if (e.table) retireTable(deck, e.table); if (e.chart) retireChart(deck, e.chart); });
+      slide.groups?.forEach(g => { retireId(deck, g.id, g.version); });
       deck.slides.splice(index, 1); deck.fieldVersions.slides++;
       details.push({ type: op.type, slideId: slide.id, label: '删除页面', before: slide.name });
     } else if (op.type === 'reorderSlides') {
@@ -502,7 +514,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         inverse.unshift({ type: 'groupElements', slideId: slide.id, groupId: group.id, name: group.name, objectIds: [...group.objectIds] });
         slide.groups = slide.groups!.filter(g => g.id !== group.id);
         slide.fieldVersions.groups = (slide.fieldVersions.groups ?? 1) + 1;
-        deck.deletedIds[group.id] = group.version + 1;
+        retireId(deck, group.id, group.version);
         details.push({ type: op.type, slideId: slide.id, objectId: group.id, objectIds: group.objectIds, label: `解组${group.name}`, before: group.name, after: `${group.objectIds.length} 个独立对象` });
       } else if (op.type === 'reorderElements') {
         if (op.objectIds.length !== slide.elements.length || new Set(op.objectIds).size !== slide.elements.length || op.objectIds.some(id => !slide.elements.some(element => element.id === id))) {
@@ -527,7 +539,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
         if (op.followTheme === null) delete slide.themeBackground; else slide.themeBackground = op.followTheme ?? false;
         slide.fieldVersions.background++;
       } else if (op.type === 'addElement') {
-        if (slide.elements.length >= 100) throw new DocumentError(422, 'ELEMENT_LIMIT', '原型每页最多支持 100 个对象');
+        if (slide.elements.length >= maxElementsPerSlide) throw new DocumentError(422, 'ELEMENT_LIMIT', `每页最多支持 ${maxElementsPerSlide} 个对象`);
         const v = assertAvailableId(deck, op.element.id, Boolean(options.restore));
         slide.elements.splice(Math.min(op.index ?? slide.elements.length, slide.elements.length), 0,
           { ...structuredClone(op.element), ...(op.element.table ? { table: initializeTable(deck, op.element.table, op.element.id, Boolean(options.restore)) } : {}), ...(op.element.chart ? { chart: initializeChart(deck, op.element.chart, op.element.id, Boolean(options.restore)) } : {}), ...(deck.theme && op.element.style.theme && !options.restore && !op.element.locked ? { style: themedStyle(op.element, deck.theme) } : {}), version: v, fieldVersions: { text: v, geometry: v, style: v, state: v, ...(op.element.type === 'image' ? { image: v } : {}), ...(op.element.type === 'line' ? { connector: v } : {}), ...(op.element.type === 'table' ? { table: v } : {}), ...(op.element.type === 'chart' ? { chart: v } : {}) } });
@@ -548,7 +560,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           if (!options.restore) editable(element);
           if (slide.groups?.some(g => g.objectIds.includes(element.id))) throw new DocumentError(422, 'GROUPED_OBJECT', '请先解组，再删除组内对象；两步可在同一修改组提交');
           inverse.unshift({ type: 'addElement', slideId: slide.id, element: inputOf(element), index: slide.elements.indexOf(element) });
-          deck.deletedIds[element.id] = element.version + 1; if (element.table) retireTable(deck, element.table); if (element.chart) retireChart(deck, element.chart);
+          retireId(deck, element.id, element.version); if (element.table) retireTable(deck, element.table); if (element.chart) retireChart(deck, element.chart);
           slide.elements = slide.elements.filter(e => e.id !== element.id); slide.fieldVersions.elements++;
           details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `删除${element.name}`, before: element.text || element.name });
         } else if (op.type === 'setChartData' || op.type === 'setChartSeries' || op.type === 'setChartOptions') {
@@ -556,21 +568,24 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           if (!chart) throw new DocumentError(422, 'NOT_CHART', '该对象不是图表');
           if (op.type === 'setChartSeries') {
             const series = chart.series.find(s => s.id === op.seriesId); if (!series) throw new DocumentError(410, 'TARGET_DELETED', '目标系列已不存在');
-            inverse.unshift({ type: op.type, slideId: slide.id, objectId: element.id, seriesId: series.id, ...(op.name !== undefined ? { name: series.name } : {}), ...(op.values !== undefined ? { values: [...series.values] } : {}), ...(op.color !== undefined ? { color: series.color ?? null } : {}) });
+            inverse.unshift({ type: op.type, slideId: slide.id, objectId: element.id, seriesId: series.id, ...(op.name !== undefined ? { name: series.name } : {}), ...(op.values !== undefined ? { values: [...series.values] } : {}), ...(op.color !== undefined ? { color: series.color ?? null } : {}), ...(op.pointColors !== undefined ? { pointColors: series.pointColors ? [...series.pointColors] : null } : {}), ...(op.plotKind !== undefined ? { plotKind: series.plotKind ?? null } : {}), ...(op.markers !== undefined ? { markers: series.markers ?? null } : {}) });
             const before = `${series.name}: ${series.values.join(', ')}`;
             if (op.name !== undefined) series.name = op.name; if (op.values !== undefined) series.values = [...op.values];
             if (op.color === null) delete series.color; else if (op.color) series.color = op.color;
+            if (op.pointColors === null) delete series.pointColors; else if (op.pointColors) series.pointColors = [...op.pointColors];
+            if (op.plotKind === null) delete series.plotKind; else if (op.plotKind) series.plotKind = op.plotKind;
+            if (op.markers === null) delete series.markers; else if (op.markers !== undefined) series.markers = op.markers;
             series.version = (series.version ?? 1) + 1;
             details.push({ type: op.type, slideId: slide.id, objectId: element.id, seriesId: series.id, label: `修改${element.name} · ${series.name}`, before, after: `${series.name}: ${series.values.join(', ')}` });
           } else {
             if (op.type === 'setChartOptions') {
-              inverse.unshift({ ...op, options: structuredClone(chart.options) });
-              chart.options = chartOptionsSchema.parse({ ...chart.options, ...op.options, ...(op.options.colors && op.options.themeColors === undefined ? { themeColors: false } : {}) });
+              inverse.unshift({ ...op, options: structuredClone(chart.options), replace: true });
+              chart.options = chartOptionsSchema.parse({ ...(op.replace ? {} : chart.options), ...op.options, ...(op.options.colors && op.options.themeColors === undefined ? { themeColors: false } : {}) });
               if (op.options.themeColors && deck.theme && !options.restore) chart.options.colors = chartThemeColors(deck.theme);
             } else {
               const data = chartDataSchema.parse({ categories: op.categories, series: op.series });
               inverse.unshift({ ...op, categories: [...chart.categories], series: structuredClone(chart.series) });
-              for (const s of chart.series) if (!data.series.some(n => n.id === s.id)) deck.deletedIds[s.id] = (s.version ?? 1) + 1;
+              for (const s of chart.series) if (!data.series.some(n => n.id === s.id)) retireId(deck, s.id, s.version ?? 1);
               const next = data.series.map(s => { const previous = chart.series.find(p => p.id === s.id); if (s.id === element.id) throw new DocumentError(409, 'ID_EXISTS', '图表与系列 ID 不能相同'); return { ...s, version: previous ? (previous.version ?? 1) + 1 : assertAvailableId(deck, s.id, Boolean(options.restore)) }; });
               chart.categories = data.categories; chart.series = next;
             }
@@ -617,7 +632,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
               if (index < 0) throw new DocumentError(410, 'TARGET_DELETED', '目标行已不存在');
               if (table.rows.length === 1) throw new DocumentError(422, 'TABLE_LAST_ROW', '至少保留一行');
               const row = table.rows[index]; inverse.unshift({ type: 'insertTableRow', slideId: slide.id, objectId: element.id, index, row: structuredClone(row) });
-              deck.deletedIds[row.id] = 2; row.cells.forEach(c => { deck.deletedIds[c.id] = (c.version ?? 1) + 1; }); table.rows.splice(index, 1);
+              retireId(deck, row.id, 1); row.cells.forEach(c => { retireId(deck, c.id, c.version ?? 1); }); table.rows.splice(index, 1);
             } else if (op.type === 'insertTableColumn') {
               if (op.cells.length !== table.rows.length) throw new DocumentError(422, 'TABLE_DIMENSIONS', '新列必须为每一行提供单元格');
               assertAvailableId(deck, op.column.id, Boolean(options.restore)); const index = Math.min(op.index, table.columns.length);
@@ -629,7 +644,7 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
               if (table.columns.length === 1) throw new DocumentError(422, 'TABLE_LAST_COLUMN', '至少保留一列');
               const column = table.columns[index], cells = table.rows.map(r => structuredClone(r.cells[index]));
               inverse.unshift({ type: 'insertTableColumn', slideId: slide.id, objectId: element.id, index, column: structuredClone(column), cells });
-              deck.deletedIds[column.id] = 2; cells.forEach(c => { deck.deletedIds[c.id] = (c.version ?? 1) + 1; }); table.columns.splice(index, 1); table.rows.forEach(r => r.cells.splice(index, 1));
+              retireId(deck, column.id, 1); cells.forEach(c => { retireId(deck, c.id, c.version ?? 1); }); table.columns.splice(index, 1); table.rows.forEach(r => r.cells.splice(index, 1));
             }
             element.fieldVersions.table = (element.fieldVersions.table ?? 1) + 1;
             details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `${op.type === 'setTableOptions' ? '设置表格样式' : op.type === 'setTableGrid' ? '调整行高与列宽' : op.type === 'insertTableRow' ? '插入表格行' : op.type === 'deleteTableRow' ? '删除表格行' : op.type === 'insertTableColumn' ? '插入表格列' : '删除表格列'} · ${element.name}`, after: `${table.rows.length} 行 × ${table.columns.length} 列` });
@@ -684,13 +699,13 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
           element.fieldVersions.geometry++; element.version++;
         } else if (op.type === 'setStyle') {
           editable(element);
-          const previous = { italic: false, underline: false, lineHeight: 1.2, valign: element.type === 'table' ? 'middle' as const : 'top' as const, ...element.style };
-          inverse.unshift({ ...op, style: { ...previous, theme: previous.theme ?? null } });
-          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).map(key => ({ theme: '主题继承', fill: '填充色', stroke: '描边色', strokeWidth: '描边宽度', color: '文字颜色', fontFamily: '字体', fontSizePt: '字号', bold: '粗体', italic: '斜体', underline: '下划线', lineHeight: '行距', align: '段落对齐', valign: '垂直对齐', opacity: '不透明度' } as Record<string, string>)[key] ?? key).join('、') });
+          const previous = { textOverflow: 'clip' as const, shadow: null, fillOpacity: 1, strokeOpacity: 1, italic: false, underline: false, lineHeight: 1.2, valign: element.type === 'table' ? 'middle' as const : 'top' as const, ...element.style };
+          inverse.unshift({ ...op, style: structuredClone(element.style), replace: true });
+          details.push({ type: op.type, slideId: slide.id, objectId: element.id, label: `修改${element.name}样式`, after: Object.keys(op.style).map(key => ({ theme: '主题继承', fill: '填充色', stroke: '描边色', strokeWidth: '描边宽度', color: '文字颜色', fontFamily: '字体', fontSizePt: '字号', bold: '粗体', italic: '斜体', underline: '下划线', lineHeight: '行距', align: '段落对齐', valign: '垂直对齐', textOverflow: '文字溢出显示', opacity: '不透明度' } as Record<string, string>)[key] ?? key).join('、') });
           const bindings = { ...themeBindings(element) };
           for (const field of ['fill', 'stroke', 'color', 'fontFamily'] as const) if (field in op.style) delete bindings[field];
-          element.style = styleSchema.parse({ ...previous, ...op.style, theme: op.style.theme === undefined ? bindings : op.style.theme });
-          if (element.style.theme === null) delete element.style.theme;
+          element.style = styleSchema.parse(op.replace ? op.style : { ...previous, ...op.style, theme: op.style.theme === undefined ? bindings : op.style.theme });
+          if (!op.replace && element.style.theme === null) delete element.style.theme;
           if (op.style.theme && deck.theme && !options.restore) element.style = themedStyle(element, deck.theme);
           element.fieldVersions.style++; element.version++;
         }
@@ -698,36 +713,34 @@ export function applyBatch(source: Deck, input: Batch, options: { restore?: bool
       slide.version++;
     }
   }
+  deck.revision = source.revision + 1;
+  validateDeck(deck);
   deck.slides.forEach(slide => {
-    checkGroups(slide);
-    for (const element of slide.elements) if (element.chart) {
-      element.chart = chartSchema.parse(element.chart);
-      if (element.geometry.width < 240 || element.geometry.height < 180 || element.geometry.rotation !== 0 || element.style.opacity !== 1) throw new DocumentError(422, 'CHART_GEOMETRY', '图表至少需要 240×180 px，暂不支持旋转与透明度');
-    }
     for (const element of slide.elements) if (element.table) {
-      element.table = tableSchema.parse(element.table);
       const grid = tableGrid(element);
-      if (grid.rowHeights.reduce((s, h) => s + h, 0) > 1440) throw new DocumentError(422, 'TABLE_TOO_TALL', '表格内容过高，请增宽列、缩小字号或拆分到多页');
-      if ([...grid.columnWidths, ...grid.rowHeights].some(value => value < 7.999)) throw new DocumentError(422, 'TABLE_TOO_SMALL', '表格过小，每行每列至少需要 8 px');
       const previous = source.slides.find(s => s.id === slide.id)?.elements.find(e => e.id === element.id);
       // Geometry versions include content-driven growth so stale alignment/glue reads cannot use an old frame.
-      if (previous?.table && element.fieldVersions.geometry === previous.fieldVersions.geometry && Math.abs(grid.rowHeights.reduce((s, h) => s + h, 0) - tableGrid(previous).rowHeights.reduce((s, h) => s + h, 0)) > .001) element.fieldVersions.geometry++;
-    }
-    if (slide.layout) for (const [role, id] of Object.entries(slide.layout.slots)) {
-      const element = slide.elements.find(e => e.id === id), spec = layoutSlots[slide.layout.type].find(s => s.role === role);
-      if (!element || !spec || !placeholderKindMatches(spec.kind, element.type) || slide.groups?.some(g => g.objectIds.includes(id!))) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
+      if (previous?.table && element.fieldVersions.geometry === previous.fieldVersions.geometry && Math.abs(grid.rowHeights.reduce((s, h) => s + h, 0) - tableGrid(previous).rowHeights.reduce((s, h) => s + h, 0)) > .001) {
+        element.fieldVersions.geometry++;
+        if (!Number.isSafeInteger(element.fieldVersions.geometry)) throw new DocumentError(422, 'VERSION_LIMIT', '对象版本计数超出范围');
+      }
     }
     for (const element of slide.elements) if (element.connector) {
-      for (const endpoint of [element.connector.start, element.connector.end]) if ('objectId' in endpoint) {
-        const target = slide.elements.find(e => e.id === endpoint.objectId);
-        if (!target || target.type === 'line') throw new DocumentError(422, 'INVALID_CONNECTOR_TARGET', '连接线只能引用同页的图形、图片或文本框；删除目标前需断开连接或同时删除连接线', { objectId: element.id, targetId: endpoint.objectId });
+      const previousSlide = source.slides.find(s => s.id === slide.id);
+      const previous = previousSlide?.elements.find(e => e.id === element.id);
+      if (previous?.connector) {
+        const before = resolveGeometry(previousSlide!, previous), after = resolveGeometry(slide, element);
+        if ((Object.keys(before) as (keyof Geometry)[]).some(key => Math.abs(before[key] - after[key]) > 1e-7)) {
+          element.fieldVersions.geometry++;
+          if (element.version === previous.version) element.version++;
+          if (!Number.isSafeInteger(element.fieldVersions.geometry) || !Number.isSafeInteger(element.version)) throw new DocumentError(422, 'VERSION_LIMIT', '对象版本计数超出范围');
+        }
       }
     }
   });
-  deck.revision = source.revision + 1;
   return { deck, inverse, undoReadSet: dependenciesFor(deck, inverse), details };
 }
-export function layoutWarnings(deck: Deck) {
+export function layoutWarnings(deck: Deck, measure?: Parameters<typeof layoutText>[1]) {
   return deck.slides.flatMap(slide => slide.elements.flatMap(element => {
     if (element.hidden) return [];
     const g = resolveGeometry(slide, element);
@@ -737,8 +750,8 @@ export function layoutWarnings(deck: Deck) {
       if (chart.options.legend && legendCount > legendCapacity) warnings.push({ slideId: slide.id, objectId: element.id, message: '图例过多，网页预览仅显示部分；请增大图表、减少分类或隐藏图例，完整数据仍保留' });
       if (chart.options.title.length > g.width / (font * .85) || chart.categories.some(c => c.length > 10) || chart.series.some(s => s.name.length > 11)) warnings.push({ slideId: slide.id, objectId: element.id, message: '图表标签较长，网页预览可能省略；完整文字保留在数据和 PPTX 中' });
     }
-    if (element.table) for (const cell of tableLayout(element)) if (cell.text.overflow) warnings.push({ slideId: slide.id, objectId: element.id, cellId: cell.cell.id, message: `第 ${cell.rowIndex + 1} 行第 ${cell.columnIndex + 1} 列文字超出单元格，请增大行高/列宽或缩小字号` });
-    if (element.type === 'text' && layoutText(element).overflow) warnings.push({ slideId: slide.id, objectId: element.id, message: '文字超出文本框，请增大文本框或调整字号与行距' });
+    if (element.table) for (const cell of tableLayout(element, measure)) if (cell.text.overflow) warnings.push({ slideId: slide.id, objectId: element.id, cellId: cell.cell.id, message: `第 ${cell.rowIndex + 1} 行第 ${cell.columnIndex + 1} 列文字超出单元格，请增大行高/列宽或缩小字号` });
+    if (element.type === 'text' && layoutText(element, measure).overflow) warnings.push({ slideId: slide.id, objectId: element.id, message: '文字超出文本框，请增大文本框或调整字号与行距' });
     const angle = g.rotation * Math.PI / 180;
     const width = Math.abs(g.width * Math.cos(angle)) + Math.abs(g.height * Math.sin(angle));
     const height = Math.abs(g.width * Math.sin(angle)) + Math.abs(g.height * Math.cos(angle));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, copyTable, createTable, dependenciesFor, geometryOperation, layoutWarnings, makeElement, newDeck, parseTableTsv, resolveEndpoint, resolvedSlide, tableEditOperations, tableGeometry, tableGrid, tableLayout, tableMetricOperations, tableSchema, themes, type Deck, type Operation } from './index.ts';
+import { applyBatch, copyTable, createTable, dependenciesFor, geometryOperation, layoutWarnings, makeElement, newDeck, parseTableTsv, resolveEndpoint, resolvedSlide, tableBorderLines, tableEditOperations, tableGeometry, tableGrid, tableLayout, tableMetricOperations, tableSchema, themes, type Deck, type Operation } from './index.ts';
 function apply(deck: Deck, ops: Operation[], restore = false) { return applyBatch(deck, { idempotencyKey: 'table_test', readSet: dependenciesFor(deck, ops), ops }, { restore }); }
 function fixture() { let id = 0; const deck = newDeck('table_deck', '表格', 'slide'); return apply(deck, [{ type: 'addElement', slideId: 'slide', element: createTable('table', 3, 2, () => `part_${++id}`, [['项目', '数量'], ['A', '001'], ['B', '20']]) }]).deck; }
 const element = (deck: Deck) => deck.slides[0].elements[0];
@@ -107,4 +107,39 @@ test('Excel TSV 引号内换行/Tab、转义引号和前导零原样保留，超
   assert.deepEqual(parseTableTsv('"a\tb"\t"""引号"""'), [['a\tb', '"引号"']]);
   assert.throws(() => parseTableTsv(Array.from({ length: 51 }, () => 'x').join('\n'))); assert.throws(() => parseTableTsv('"未闭合'));
   const broken = structuredClone(element(fixture()).table!); broken.rows[0].cells.pop(); assert.equal(tableSchema.safeParse(broken).success, false);
+});
+test('宽字母真实换行参与自动行高，文字全部位于裁剪范围内并更新连接点', () => {
+  let id = 0; const t = createTable('wide_text', 1, 1, () => `wide_${++id}`, [['W']]);
+  t.geometry = { x: 10, y: 10, width: 140, height: 40, rotation: 0 }; t.style.fontFamily = 'Arial'; t.style.fontSizePt = 18;
+  const base = apply(newDeck('wide_deck', 'Wide table text', 'slide'), [{ type: 'addElement', slideId: 'slide', element: t }]).deck;
+  const result = apply(base, [{ type: 'setTableCell', slideId: 'slide', objectId: t.id, cellId: t.table!.rows[0].cells[0].id, text: 'W'.repeat(80) }]);
+  const rendered = tableLayout(element(result.deck))[0], visible = rendered.text.fragments.filter(f => f.y <= rendered.height - rendered.padding.top - rendered.padding.bottom).map(f => f.text).join('');
+  assert.equal(visible, 'W'.repeat(80)); assert.equal(rendered.text.overflow, false);
+  assert.ok(rendered.height > 500); assert.ok(element(result.deck).fieldVersions.geometry > element(base).fieldVersions.geometry);
+  assert.equal(resolveEndpoint(result.deck.slides[0], { objectId: t.id, anchor: 'bottom' }).y, 10 + rendered.height);
+  const undone = applyBatch(result.deck, { idempotencyKey: 'undo_wide', readSet: result.undoReadSet, ops: result.inverse }, { restore: true }).deck;
+  assert.deepEqual(tableGrid(element(undone)), tableGrid(element(base)));
+});
+test('相邻单元格共用边界只绘制一次，较粗表头边框不会被下行覆盖', () => {
+  const e = element(fixture()), header = e.table!.rows[0].cells[0];
+  header.style = { borders: { bottom: { color: '#FF0000', width: 4 } } };
+  const cells = tableLayout(e), lines = tableBorderLines(cells), y = cells[0].height;
+  const shared = lines.filter(b => b.points[1] === y && b.points[3] === y && Math.min(b.points[0], b.points[2]) === 0);
+  assert.equal(shared.length, 1); assert.equal(shared[0].width, 4); assert.equal(shared[0].color, '#FF0000');
+  assert.equal(lines.length, 17);
+});
+
+test('显式单元格行距控制内容高度，增大行距使旧位置提案失效且撤销精确恢复', () => {
+  let id = 0; const table = createTable('table', 1, 1, () => `line_${++id}`, [['One\nTwo\nThree']]);
+  table.style.fontFamily = 'Arial'; table.geometry.height = 8; table.table!.options.padding = 0;
+  const base = apply(newDeck('spacing_deck', 'Explicit spacing', 'slide'), [{ type: 'addElement', slideId: 'slide', element: table }]).deck;
+  const previous = tableGrid(element(base)).rowHeights[0]; assert.equal(previous, 116);
+  const edit = apply(base, [{ type: 'setTableCell', slideId: 'slide', objectId: table.id, cellId: table.table!.rows[0].cells[0].id, style: { lineHeight: 1.2 } }]);
+  assert.ok(Math.abs(tableGrid(element(edit.deck)).rowHeights[0] - 86.4) < .001); assert.equal(tableLayout(element(edit.deck))[0].text.overflow, false);
+  const move: Operation[] = [{ type: 'setGeometry', slideId: 'slide', objectId: table.id, geometry: { x: 300 } }], readSet = dependenciesFor(edit.deck, move);
+  const expanded = apply(edit.deck, [{ type: 'setTableCell', slideId: 'slide', objectId: table.id, cellId: table.table!.rows[0].cells[0].id, style: { lineHeight: 1.8 } }]);
+  assert.ok(Math.abs(tableGeometry(element(expanded.deck)).height - 129.6) < .001);
+  assert.throws(() => applyBatch(expanded.deck, { idempotencyKey: 'stale_spacing', ops: move, readSet }), /内容已被修改/);
+  const undone = applyBatch(edit.deck, { idempotencyKey: 'undo_spacing', ops: edit.inverse, readSet: edit.undoReadSet }, { restore: true }).deck;
+  assert.equal(tableGrid(element(undone)).rowHeights[0], previous); assert.equal(cell(undone, 0).style?.lineHeight, undefined);
 });

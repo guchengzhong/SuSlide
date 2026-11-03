@@ -20,7 +20,9 @@ test('圆角、三角与旋转图形连接点随几何移动，连线不改写�
   const result = resolvedSlide(moved.deck.slides[0]);
   assert.deepEqual(resolveEndpoint(result, line.connector!.start), { x: 300, y: 250 });
   assert.notDeepEqual(result.elements[0].geometry, resolveGeometry(slide, line));
-  assert.deepEqual(moved.deck.slides[0].elements[0], line);
+  assert.deepEqual(moved.deck.slides[0].elements[0].connector, line.connector);
+  assert.equal(moved.deck.slides[0].elements[0].fieldVersions.connector, line.fieldVersions.connector);
+  assert.equal(moved.deck.slides[0].elements[0].fieldVersions.geometry, line.fieldVersions.geometry + 1);
   const restored = applyBatch(moved.deck, { idempotencyKey: 'undo_move', readSet: moved.undoReadSet, ops: moved.inverse }).deck;
   assert.deepEqual(resolveGeometry(restored.slides[0], line), resolveGeometry(slide, line));
 });

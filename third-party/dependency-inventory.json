@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-28T23:32:48.207Z",
+  "generatedAt": "2026-10-29T13:03:53.297Z",
   "scope": "Installed package-lock metadata and direct dependency license files; not a complete legal audit.",
   "direct": [
     {
@@ -20,6 +20,16 @@
       "repository": "git+https://github.com/fastify/fastify-websocket.git",
       "licenseFiles": [
         "third-party/@fastify__websocket/LICENSE"
+      ]
+    },
+    {
+      "name": "@fontsource/arimo",
+      "version": "5.3.0",
+      "scope": "runtime",
+      "license": "OFL-1.1",
+      "repository": "git+https://github.com/fontsource/font-files.git",
+      "licenseFiles": [
+        "third-party/@fontsource__arimo/LICENSE"
       ]
     },
     {
@@ -50,6 +60,16 @@
       "repository": "git@github.com:yisibl/resvg-js.git",
       "licenseFiles": [
         "third-party/@resvg__resvg-js/LICENSE"
+      ]
+    },
+    {
+      "name": "@xmldom/xmldom",
+      "version": "0.9.12",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "git://github.com/xmldom/xmldom.git",
+      "licenseFiles": [
+        "third-party/@xmldom__xmldom/LICENSE"
       ]
     },
     {
@@ -562,6 +582,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/@fastify/websocket/-/websocket-11.3.4.tgz",
       "integrity": "sha512-firnJtEOv6pfdoXIzFDMbd+omgWwFNfLtdM8JejNFr/9lT/9DHkEhjTShuRFeE4phqrevD2B3JRW0v6uyzWhHQ=="
+    },
+    {
+      "location": "node_modules/@fontsource/arimo",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@fontsource/arimo/-/arimo-5.3.0.tgz",
+      "integrity": "sha512-nhxZ2sTVZYX8DJBgLuyX360B5vE4mxqpmjlKTRfucIqfcWRVx9vOYzWBc1IgEX0ist48VMC10PRKbFyH+4QFvQ=="
     },
     {
       "location": "node_modules/@fontsource/noto-sans-sc",
@@ -1090,6 +1118,14 @@
       "dev": true,
       "resolved": "https://registry.npmjs.org/@vitejs/plugin-react/-/plugin-react-6.1.2.tgz",
       "integrity": "sha512-fhJNGUdscQa4HkI0xFxwonWyhnVReCPDbXI7FH7jmzpnVCrFQI7PRrhWecO263610vOrs9tr2Y4xcf8uAdFxbw=="
+    },
+    {
+      "location": "node_modules/@xmldom/xmldom",
+      "version": "0.9.12",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.9.12.tgz",
+      "integrity": "sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A=="
     },
     {
       "location": "node_modules/abstract-logging",

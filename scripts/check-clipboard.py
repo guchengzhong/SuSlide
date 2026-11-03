@@ -1,7 +1,7 @@
 """Real browser clipboard, exact multi-selection, thumbnail slideshow and WPS drawing paste."""
 from browser_session import editor_context
 from pathlib import Path
-import base64,json,subprocess,time,urllib.request,uuid,struct,zlib
+import base64,json,subprocess,time,urllib.request,urllib.error,uuid,struct,zlib
 from playwright.sync_api import sync_playwright,expect
 root=Path(__file__).resolve().parent.parent
 env=dict(l.split('=',1) for l in (root/'.env').read_text().splitlines() if '=' in l)
@@ -26,7 +26,7 @@ def until(test,label):
     end=time.time()+20
     while time.time()<end:
         if test():expect(p.locator('.save-state')).to_contain_text('已保存');passed(label);return
-        time.sleep(.08)
+        p.wait_for_timeout(80)
     p.screenshot(path=str(root/'.local/clipboard-failure.png'),full_page=True);raise AssertionError(label)
 def png():
     def chunk(n,d):return struct.pack('>I',len(d))+n+d+struct.pack('>I',zlib.crc32(n+d)&0xffffffff)
@@ -119,11 +119,31 @@ with sync_playwright() as pw:
         until(lambda:any(e['text']=='WPS 对象在网页继续编辑' for e in objects(1)),'粘贴的 WPS 文字可双击修改并保存')
         data=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/decks/'+deck_id+'/export.pptx',headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN']})).read();(root/'.local/clipboard-export.pptx').write_bytes(data)
             # Unsupported native shape uses the preview, with an explicit image notice.
-        control.write_text('unsupported');assert 'unsupported' in fixture.stdout.readline()
+        control.write_text('mixed');assert 'unsupported' in fixture.stdout.readline()
         before=len(objects(1));p.get_by_label('幻灯片编辑区',exact=True).focus()
         p.evaluate("document.querySelector('.canvas-workspace').dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}))")
-        until(lambda:len(objects(1))==before+1 and objects(1)[-1]['type']=='image','不支持的 WPS 形状明确提示并回退为图片')
-        expect(p.get_by_text('该 Office 对象暂不支持可编辑粘贴，已作为图片插入',exact=True)).to_be_visible()
+        until(lambda:len(objects(1))==before+6,'混合选区保留文字、图形与原图，仅复杂成员生成图片预览')
+        imported=objects(1)[before:];assert len([e for e in imported if e.get('officeFallback')])==1
+        assert any(e['type']=='text' and e['text']=='MAPPT native clipboard' for e in imported)
+        assert any(e['type']=='text' and e['text']=='Editable label' for e in imported)
+        expect(p.locator('.toast')).to_contain_text('1 个复杂对象使用独立图片预览')
+        preview=next(e for e in imported if e.get('officeFallback'));preview_bytes=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/assets/'+preview['assetId'],headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN']})).read()
+        pixels=p.evaluate('''async image=>{const b=await createImageBitmap(new Blob([Uint8Array.from(atob(image),c=>c.charCodeAt(0))],{type:'image/png'}));const c=document.createElement('canvas');c.width=b.width;c.height=b.height;const x=c.getContext('2d');x.drawImage(b,0,0);const rgba=x.getImageData(0,0,b.width,b.height).data;let white=0;for(let i=0;i<rgba.length;i+=4)if(rgba[i+3]>250&&rgba[i]>245&&rgba[i+1]>245&&rgba[i+2]>245)white++;return [x.getImageData(0,0,1,1).data[3],x.getImageData(Math.floor(b.width/2),Math.floor(b.height/2),1,1).data[3],white]}''',base64.b64encode(preview_bytes).decode())
+        assert pixels==[0,255,0],pixels;passed('复杂成员预览有透明背景，原白字保持独立文字且不重复烘焙到图片')
+        try:api('/api/decks/'+deck_id+'/clipboard',{'image':False,'render':{'snapshot':'0'*64,'count':4,'objects':[{'path':[3],'hideText':False}]}})
+        except urllib.error.HTTPError as error:assert error.code==409 and json.loads(error.read())['code']=='CLIPBOARD_CHANGED'
+        else:raise AssertionError('A stale clipboard snapshot was accepted')
+        passed('剪贴板版本不匹配时拒绝生成错误对象预览')
+        p.get_by_role('button',name='撤销',exact=True).click();until(lambda:len(objects(1))==before,'混合原生对象与图片预览可以一次撤销')
+        p.get_by_role('button',name='重做',exact=True).click();until(lambda:len(objects(1))==before+6,'重做保留原生文字、组合与独立预览')
+        held=[]
+        p.route('**/clipboard',lambda route:held.append(route) if route.request.post_data_json.get('render') else route.continue_())
+        p.get_by_label('幻灯片编辑区',exact=True).focus();p.evaluate("document.querySelector('.canvas-workspace').dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}))")
+        end=time.time()+10
+        while not held and time.time()<end:p.wait_for_timeout(40)
+        assert held;p.get_by_role('button',name='选择第 3 页',exact=True).click();held.pop().continue_();p.unroute('**/clipboard')
+        expect(p.get_by_role('status').filter(has_text='正在粘贴')).to_have_count(0,timeout=20000)
+        assert len(objects(1))==before+6 and not objects(2);passed('生成复杂对象预览期间切页取消插入，两个页面内容均不受影响')
     finally:
         if fixture.poll() is None:control.write_text('done')
         fixture.communicate(timeout=20)

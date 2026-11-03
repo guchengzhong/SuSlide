@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, dependenciesFor, DocumentError, layoutWarnings, makeElement, newDeck, type Deck, type Operation } from './index.ts';
+import { applyBatch, dependenciesFor, DocumentError, layoutText, layoutWarnings, makeElement, newDeck, resolveRunStyle, type Deck, type Operation } from './index.ts';
 
 function apply(deck: Deck, ops: Operation[], key = 'request') {
   return applyBatch(deck, { idempotencyKey: key, readSet: dependenciesFor(deck, ops), ops });
@@ -94,9 +94,10 @@ test('旧文稿新增文字样式后，撤销正确恢复未声明的默认样�
   assert.equal(colorChanged.slides[0].elements[0].style.italic, true);
   assert.equal(colorChanged.slides[0].elements[0].style.lineHeight, 1.5);
   const restored = applyBatch(changed.deck, { idempotencyKey: 'undo_format', readSet: changed.undoReadSet, ops: changed.inverse }).deck;
-  assert.equal(restored.slides[0].elements[0].style.italic, false);
-  assert.equal(restored.slides[0].elements[0].style.underline, false);
-  assert.equal(restored.slides[0].elements[0].style.lineHeight, 1.2);
+  assert.deepEqual(restored.slides[0].elements[0].style, base.slides[0].elements[0].style);
+  assert.equal(resolveRunStyle(restored.slides[0].elements[0]).italic, false);
+  assert.equal(resolveRunStyle(restored.slides[0].elements[0]).underline, false);
+  assert.deepEqual(layoutText(restored.slides[0].elements[0]), layoutText(base.slides[0].elements[0]));
 });
 test('调整层级后撤销，保留之后发生的文字修改', () => {
   const base = apply(sample(), [{ type: 'addElement', slideId: 'slide_a', element: makeElement({ id: 'box', type: 'rect' }) }]).deck;

@@ -95,7 +95,7 @@ try {
         p.get_by_role('button',name='重做',exact=True).click();until(lambda:any(e['text']=='白字标签可编辑' for e in elements()),'重做保留标签组合和底色')
         # Readiness/cache must not keep an older clipboard payload.
         control.write_text('unsupported');assert 'unsupported' in fixture.stdout.readline()
-        paste();until(lambda:len(elements())==7 and elements()[-1]['type']=='image','热启动的宿主进程读取新的剪贴板，复杂形状仍可图片回退')
+        paste();until(lambda:len(elements())==8 and any(e.get('officeFallback') for e in elements()[-2:]) and elements()[-1]['text']=='Editable label','热启动的宿主进程读取新的剪贴板，复杂形状独立预览且文字可编辑')
         p.get_by_role('button',name='撤销',exact=True).click();until(lambda:len(elements())==6,'图片回退可一次撤销')
         p.reload(wait_until='networkidle');expect(p.get_by_role('button',name='圆角标签 文字',exact=True)).to_be_visible()
         p.screenshot(path=str(root/'.local/office-text-saved.png'),full_page=True)

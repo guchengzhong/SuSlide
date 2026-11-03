@@ -34,6 +34,7 @@ const notice = `# Third-party notices\n\n` +
   `The lockfile and third-party/dependency-inventory.json record the installed dependency graph. This inventory is not a complete license audit.\n\n` +
   `| Dependency | Version | Declared license | Scope |\n| --- | --- | --- | --- |\n${rows}\n\n` +
   `Noto Sans SC fonts are licensed under OFL-1.1. See apps/web/public/fonts/OFL.txt and SOURCE.json. ` +
+  `The Arial-compatible Arimo fonts are also licensed under OFL-1.1; see apps/web/public/fonts/Arimo-OFL.txt and Arimo-SOURCE.json. ` +
   `The supplied SFNT files are decompressed from the pinned Fontsource WOFF2 files without changing glyphs or internal font names.\n\n` +
   `The server preview renderer @resvg/resvg-js declares MPL-2.0 and is used unmodified. Its license is included in third-party/. ` +
   `Corresponding upstream source for the installed version: https://github.com/yisibl/resvg-js/tree/v${manifest.dependencies['@resvg/resvg-js']}. ` +
