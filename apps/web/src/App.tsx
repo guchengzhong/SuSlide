@@ -1,8 +1,9 @@
 import { useMemo, useEffect, useRef, useState } from 'react';
 import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, Check, ChevronDown, ChevronLeft, ChevronRight, CloudCheck, Copy, Download, FileText, Layers, Link, LoaderCircle, Maximize2, MessageSquare, Plus, Presentation, Redo2, RefreshCw, Sparkles, Trash2, Undo2, X } from 'lucide-react';
-import { planSelection, type SelectionCommand, chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, geometryOperation, resolvedSlide, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionUnits, makeElement, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
+import { planSelection, type SelectionCommand, chartThemeColors, copyChart, copyTable, defaultTableOptions, copySlideLayout, detachPlaceholders, layoutAdditions, layoutOperations, layoutSlots, defaultThemeBindings, themedStyle, copyConnector, geometryOperation, resolvedSlide, expandSelection, fullCrop, hasRichFormatting, imageOptions, plainText, textParagraphs, selectionUnits, makeElement, compareDecks, type Alignment, type Deck, type Element, type ElementInput, type Geometry, type ImagePatch, type ObjectState, type Operation, type OperationDetail, type RunStyle, type Style } from '@mappt/document';
 import type { Proposal } from '../../api/src/store.ts';
 import { SlideCanvas, SlideThumbnailPreview } from './Canvas.tsx';
+import { GhostOverlay } from './GhostOverlay.tsx';
 import { PptxImportDialog, pptxDialogKey } from './PptxImportDialog.tsx';
 import { clipboardFormats, imageUpload, nativeTextTarget, previewSignature, readObjects, readSystemClipboard, snapshotClipboard, type ObjectClipboard, type PasteData } from './clipboard.ts';
 import { CanvasMenu } from './CanvasMenu.tsx';
@@ -89,11 +90,32 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const commandContext = useRef('');
   const lastPage = useRef({ deckId: '', index: 0 });
   const proposal = proposals.find(p => p.id === previewId);
+  const pendingProposal = proposal ?? proposals.find(p => p.status === 'pending');
   const viewDeck = proposal?.draft ?? deck;
   const fallbackIndex = lastPage.current.deckId === viewDeck?.id ? Math.min(lastPage.current.index, (viewDeck?.slides.length ?? 1) - 1) : 0;
   const sourceSlide = viewDeck?.slides.find(s => s.id === slideId) ?? viewDeck?.slides[fallbackIndex];
   if (viewDeck && sourceSlide) lastPage.current = { deckId: viewDeck.id, index: viewDeck.slides.findIndex(s => s.id === sourceSlide.id) };
   const slide = useMemo(() => sourceSlide ? resolvedSlide(sourceSlide) : undefined, [sourceSlide]);
+
+  // 计算当前待审提案针对当前页面的差异对象
+  const activeProposalDiff = useMemo(() => {
+    if (!pendingProposal || !deck) return null;
+    const diff = compareDecks(deck, pendingProposal.draft);
+    const pageChange = diff.slides.find(s => s.id === slide?.id);
+    const draftPage = pendingProposal.draft.slides.find(s => s.id === slide?.id);
+    return {
+      diff,
+      pageChange,
+      draftPage: draftPage ? resolvedSlide(draftPage) : undefined,
+    };
+  }, [pendingProposal, deck, slide?.id]);
+
+  // 当处于幽灵态（未 previewId 但有 pendingProposal）时，提取新增元素渲染半透明幽灵
+  const ghostElements = useMemo(() => {
+    if (proposal || !activeProposalDiff?.pageChange || !activeProposalDiff?.draftPage) return [];
+    const addedIds = activeProposalDiff.pageChange.objects.filter(o => o.status === 'added').map(o => o.id);
+    return activeProposalDiff.draftPage.elements.filter(e => addedIds.includes(e.id));
+  }, [proposal, activeProposalDiff]);
   const selection = slide?.elements.filter(item => selectedIds.includes(item.id)) ?? [];
   const selectionLocked = selection.some(item => item.locked);
   const selectionHidden = selection.length > 0 && selection.every(item => item.hidden);
@@ -676,12 +698,33 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{pasting && <span role="status"><LoaderCircle size={13} className="spin"/>正在粘贴…</span>}{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>
         <div className="canvas-scroll-area"><div className="canvas-stage-area">{loading || !slide ? <div className="loading-state">{loading && <LoaderCircle size={24} className="spin" />}<span>{loading ? '正在打开演示…' : '当前工作空间还没有文稿'}</span>{!loading && canCreateDocument && <button onClick={() => { void workspace.create(); }}>新建演示文稿</button>}</div> : <div className={`slide-paper ${proposal ? 'draft-paper' : ''}`} style={{ width: canvasWidth, height: canvasWidth * 9 / 16 }}>
           {view.rulers && <><div className="canvas-ruler horizontal" aria-label="水平像素标尺">{Array.from({ length: 13 }, (_, index) => <span key={index} style={{ left: index * 100 * scale }}>{index * 100}</span>)}<b>px</b></div><div className="canvas-ruler vertical" aria-label="垂直像素标尺">{Array.from({ length: 8 }, (_, index) => <span key={index} style={{ top: index * 100 * scale }}>{index * 100}</span>)}</div></>}
-          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selectedIds.filter(id=>selection.some(e=>e.id===id))} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} readOnly={readOnly} editingTextId={textEdit?.element.id} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
+          <SlideCanvas deck={viewDeck ?? undefined} slide={slide} width={canvasWidth} selectedIds={selectedIds.filter(id=>selection.some(e=>e.id===id))} agentTargetIds={agentTargets} agentCellId={targetDetail?.cellId} ghostElements={ghostElements} readOnly={readOnly} editingTextId={textEdit?.element.id} showGrid={view.grid} showGuides={view.guides} snap={view.snap}
             onSelect={selectObjects} onEditText={editText} onEditImage={editImage} onEditTable={editTable} onEditChart={editChart}
             onConnector={(objectId, connector) => { if (slide) void edit([{ type: 'setConnector', slideId: slide.id, objectId, connector }], dragBase.current ?? undefined); }}
             onGeometryStart={() => { if (deckRef.current) dragBase.current = structuredClone(deckRef.current); }}
             onGeometry={changes => { commitGeometries(changes, dragBase.current); dragBase.current = undefined; }}
             onContextMenu={point => setCanvasMenu(point)} />
+          {pendingProposal && activeProposalDiff?.pageChange && (
+            <GhostOverlay
+              scale={scale}
+              slide={slide}
+              proposal={pendingProposal}
+              inPreview={Boolean(proposal)}
+              diffObjects={activeProposalDiff.pageChange.objects}
+              draftSlide={activeProposalDiff.draftPage}
+              processing={processing === pendingProposal.id}
+              onApply={() => { void decide(pendingProposal, 'apply'); }}
+              onReject={() => { void decide(pendingProposal, 'reject'); }}
+              onTogglePreview={() => {
+                if (proposal) {
+                  setPreviewId(null);
+                  setFollow(false);
+                } else {
+                  showProposal(pendingProposal);
+                }
+              }}
+            />
+          )}
           {textEdit && <TextEditor ref={textEditor} key={textEdit.element.id} element={textEdit.element} scale={scale}
             onFinish={save => { void finishText(save); }} onSelectionStyle={style => setTextSelectionStyle(previous => JSON.stringify(previous) === JSON.stringify(style) ? previous : style)} />}
         </div>}

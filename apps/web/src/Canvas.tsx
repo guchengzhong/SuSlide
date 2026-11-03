@@ -45,6 +45,7 @@ type CanvasProps = {
   editingTextId?: string;
   agentTargetIds?: string[];
   agentCellId?: string;
+  ghostElements?: Element[];
   readOnly?: boolean;
   showPlaceholders?: boolean;
   showGrid?: boolean;
@@ -62,7 +63,7 @@ type CanvasProps = {
 };
 type Gesture = { kind: 'drag' | 'transform'; items: { id: string; geometry: Geometry }[]; desired?: Map<string, Geometry>; transform?: { id: string; matrix: Konva.Transform } };
 type Marquee = { start: { x: number; y: number }; end: { x: number; y: number }; initial: string[] };
-export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], editingTextId, agentTargetIds = [], agentCellId, readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
+export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], editingTextId, agentTargetIds = [], agentCellId, ghostElements = [], readOnly = true, showPlaceholders = false, showGrid = false, showGuides = false, snap = true, onSelect, onEditText, onEditImage, onEditTable, onEditChart, onConnector, onGeometryStart, onGeometry, onContextMenu }: CanvasProps) {
   const [endpointDraft, setEndpointDraft] = useState<{ id: string; connector: Connector } | null>(null);
   const endpointDraftRef = useRef<typeof endpointDraft>(null);
   const slide = useMemo(()=>resolvedSlide(endpointDraft ? { ...inputSlide, elements: inputSlide.elements.map(e => e.id === endpointDraft.id ? { ...e, connector: endpointDraft.connector } : e) } : inputSlide),[inputSlide,endpointDraft]);
@@ -335,6 +336,30 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         if (element.type === 'ellipse') return <Ellipse key={element.id} ref={ref} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
           offsetX={0} offsetY={0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
         return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
+      })}
+      {ghostElements.map(element => {
+        const g = element.geometry;
+        const role = placeholderRole(slide, element.id);
+        const prompt = role && !element.text ? `[草稿] ${placeholderLabels[role]}` : '';
+        const props = {
+          id: `ghost_${element.id}`, x: g.x + g.width / 2, y: g.y + g.height / 2,
+          width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
+          rotation: g.rotation, opacity: 0.65, listening: false,
+        };
+        if (element.type === 'text') return <Text key={element.id} {...props} text={prompt || element.text}
+          fontFamily={element.style.fontFamily} fontSize={element.style.fontSizePt * 96 / 72}
+          fontStyle={[element.style.bold ? 'bold' : '', element.style.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'}
+          fill="#8B5CF6" align={element.style.align} verticalAlign={element.style.valign ?? 'top'}
+          lineHeight={element.style.lineHeight ?? 1.2} wrap="word" />;
+        if (element.type === 'ellipse') return <Ellipse key={element.id} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
+          offsetX={0} offsetY={0} fill="#8B5CF622" stroke="#8B5CF6" strokeWidth={1.5 / scale} dash={[6 / scale, 4 / scale]} />;
+        if (element.type === 'line') return <Shape key={element.id} {...props} stroke="#8B5CF6" strokeWidth={Math.max(2, element.style.strokeWidth)}
+          dash={[6 / scale, 4 / scale]} sceneFunc={(context, shape) => {
+            const w = shape.width(), h = shape.height();
+            context.beginPath(); context.moveTo(0, h / 2); context.lineTo(w, h / 2); context.strokeShape(shape);
+          }} />;
+        return <Rect key={element.id} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0}
+          fill="#8B5CF620" stroke="#8B5CF6" strokeWidth={1.5 / scale} dash={[6 / scale, 4 / scale]} />;
       })}
       {deck && footerElements(deck, slide).map(({ element: e }) => <Text key={e.id} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} text={e.text} fontFamily={e.style.fontFamily} fontSize={e.style.fontSizePt * 96 / 72} fill={e.style.color} align={e.style.align} verticalAlign="middle" listening={false} />)}
       {deck && logoElements(deck, slide).map(e => <UploadedImage key={e.id} assetId={e.assetId} options={imageOptions(e)} x={e.geometry.x} y={e.geometry.y} width={e.geometry.width} height={e.geometry.height} opacity={e.style.opacity} listening={false} />)}
