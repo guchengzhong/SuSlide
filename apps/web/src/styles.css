@@ -508,6 +508,18 @@ input[type=number]::-webkit-inner-spin-button { opacity: 0; }
 @media(max-width: 1000px) { .versions-body { grid-template-columns: 205px minmax(0, 1fr); }.version-previews { grid-template-columns: minmax(0, 1fr); }.version-restore > span { display: none; }.version-restore input { width: 230px; } }
 @media(max-width: 850px) { .table-dialog-body { grid-template-columns: minmax(0, 1fr) 220px; }.table-toolbar { gap: 3px; } }
 
+.auto-approve-control {
+  background: #fdfcff;
+  border-bottom: 1px solid #ebdcfc;
+}
+.auto-approve-control span {
+  color: #7c3aed;
+  font-weight: 500;
+}
+.auto-approve-control .switch.on {
+  background: #7c3aed;
+}
+
 /* --- Ghost Mode & Inline Review Capsule --- */
 .ghost-overlay-container {
   position: absolute;

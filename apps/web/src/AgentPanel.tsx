@@ -26,6 +26,20 @@ type Props = { deck: Deck; canReview: boolean; proposals: Proposal[]; events: Ev
   processing: string | null; onFollow: (value: boolean) => void; onPreview: (proposal: Proposal, target?: OperationDetail) => void;
   onDecide: (proposal: Proposal, action: 'apply' | 'reject') => void; refresh: () => void; notify: (text: string) => void };
 export function AgentPanel({ deck, canReview, proposals, events, follow, previewId, processing, onFollow, onPreview, onDecide, refresh, notify, userId,slideId,selectedIds,canRun,tasks,refreshTasks,onTaskCreated,onTaskProposal }: Props) {
+  const [autoApprove, setAutoApprove] = useState(() => localStorage.getItem(`mappt.autoApprove.${deck.id}`) === 'true');
+  const autoApproving = useRef<Set<string>>(new Set());
+
+  // 监听并执行免审核自动采纳逻辑
+  useEffect(() => {
+    if (!autoApprove || !canReview) return;
+    const pendingList = proposals.filter(p => p.status === 'pending');
+    for (const p of pendingList) {
+      if (!autoApproving.current.has(p.id)) {
+        autoApproving.current.add(p.id);
+        onDecide(p, 'apply');
+      }
+    }
+  }, [proposals, autoApprove, canReview, onDecide]);
   const panel=useRef<HTMLDivElement>(null);
   const [connectOpen, setConnectOpen] = useState(false);
   const [inputCode, setInputCode] = useState('');
@@ -139,6 +153,22 @@ export function AgentPanel({ deck, canReview, proposals, events, follow, preview
       </div>}
     </section>
     <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
+    <div className="follow-control auto-approve-control">
+      <span><Sparkles size={14} /> 免审核自动合入模式 (Auto-Approve)</span>
+      <button
+        aria-label="免审核自动合入"
+        aria-pressed={autoApprove}
+        className={`switch ${autoApprove ? 'on' : ''}`}
+        onClick={() => {
+          const next = !autoApprove;
+          setAutoApprove(next);
+          localStorage.setItem(`mappt.autoApprove.${deck.id}`, String(next));
+          notify(next ? '已开启免审核模式：Agent 新提案将自动采纳合入正式文稿' : '已关闭免审核模式：修改需人工逐项审阅确认');
+        }}
+      >
+        <span />
+      </button>
+    </div>
     <div className="panel-section proposal-section"><div className="section-title"><span>修改提案</span><span className="count-badge">{pendingCount}</span></div>
       {!proposals.length && <div className="empty-agent"><GitCompareArrows size={29} /><strong>你的创作，你来决定</strong><p>Agent 提交修改后，可以逐项查看变化，再应用到正式文稿。</p></div>}
       {proposals.map(proposal => <article key={proposal.id} data-testid="proposal-card" data-proposal-id={proposal.id} className={`proposal-card ${previewId === proposal.id ? 'previewing' : ''}`}>
