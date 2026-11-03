@@ -120,6 +120,23 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
   const selectionLocked = selection.some(item => item.locked);
   const selectionHidden = selection.length > 0 && selection.every(item => item.hidden);
   const units = slide ? selectionUnits(slide, selection.map(item => item.id)) : [];
+  // 提取 Agent 正在操作或最近操作过的幻灯片 ID（基于事件流与最新提案）
+  const agentActiveSlideIds = useMemo(() => {
+    const ids = new Set<string>();
+    // 1. 最近的 agent 事件
+    for (const e of events.slice(0, 15)) {
+      if ((e.actor.role === 'agent' || e.kind.startsWith('proposal.')) && typeof e.data?.slideId === 'string') {
+        ids.add(e.data.slideId);
+      }
+    }
+    // 2. 待审提案的变动页面
+    for (const p of proposals.filter(p => p.status === 'pending')) {
+      for (const d of p.details) {
+        if (d.slideId) ids.add(d.slideId);
+      }
+    }
+    return ids;
+  }, [events, proposals]);
   const selectedGroups = slide?.groups?.filter(group => group.objectIds.every(id => selection.some(item => item.id === id))) ?? [];
   const singleGroup = units.length === 1 && selectedGroups.length === 1 ? selectedGroups[0] : undefined;
   const selectedId = selection.length === 1 ? selection[0].id : null;
@@ -267,7 +284,7 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     try {
       const operationId = await workspace.decide(value, action);
       if (operationId) { setUndoStack(list => [...list, operationId]); setRedoStack([]); }
-      setPreviewId(null); setFollow(false);
+      setPreviewId(null);
     } finally { busy.current = false; setProcessing(null); }
   }
   async function uploadImage(file?: File, replacement = imageReplacement.current) {
@@ -690,9 +707,35 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
     <input ref={pptxInput} type="file" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" aria-label="选择 PPTX 文件" hidden onChange={event=>{importPresentation(event.target.files?.[0]);event.target.value=''}}/>
     <main className="editor-body">
       {view.thumbnails && <aside className="slides-sidebar"><div className="slides-heading"><span>幻灯片</span><span>{viewDeck?.slides.length ?? 0}</span></div><div className="slide-list">
-        {viewDeck?.slides.map((page, index) => <button key={page.id} title="单击选择，双击从此页放映" className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''}`} onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); if (!proposal) setFollow(false); }} onDoubleClick={()=>{setSlideId(page.id);setPresenting(true)}} aria-label={`选择第 ${index + 1} 页`}>
-          <span className="slide-number">{index + 1}</span>{workspace.commentSummary.pages[page.id]?.open>0&&<span className="slide-comment-count" title={`${workspace.commentSummary.pages[page.id].open} 条未解决讨论`}><MessageSquare size={10}/>{workspace.commentSummary.pages[page.id].open}</span>}<span className="thumbnail-paper"><SlideThumbnailPreview deck={viewDeck!} slide={page} width={172} variant={previewId??'formal'}/></span><span className="slide-name">{page.name}</span>
-        </button>)}
+        {viewDeck?.slides.map((page, index) => {
+          const isAgentActive = agentActiveSlideIds.has(page.id);
+          return (
+            <button
+              key={page.id}
+              title={isAgentActive ? "单击选择；Agent 正在此页操作" : "单击选择，双击从此页放映"}
+              className={`slide-thumbnail ${slide?.id === page.id ? 'selected' : ''} ${isAgentActive ? 'agent-active' : ''}`}
+              onClick={() => { setSlideId(page.id); setSelectedId(null); setTextEdit(null); }}
+              onDoubleClick={() => { setSlideId(page.id); setPresenting(true); }}
+              aria-label={`选择第 ${index + 1} 页`}
+            >
+              <span className="slide-number">{index + 1}</span>
+              {workspace.commentSummary.pages[page.id]?.open > 0 && (
+                <span className="slide-comment-count" title={`${workspace.commentSummary.pages[page.id].open} 条未解决讨论`}>
+                  <MessageSquare size={10} />{workspace.commentSummary.pages[page.id].open}
+                </span>
+              )}
+              {isAgentActive && (
+                <span className="slide-agent-badge" title="Agent 活跃页面">
+                  <Sparkles size={10} />
+                </span>
+              )}
+              <span className="thumbnail-paper">
+                <SlideThumbnailPreview deck={viewDeck!} slide={page} width={172} variant={previewId ?? 'formal'} />
+              </span>
+              <span className="slide-name">{page.name}</span>
+            </button>
+          );
+        })}
       </div><div className="slide-sidebar-actions"><IconButton label="上移页面" disabled={readOnly || !slide || viewDeck?.slides[0]?.id === slide.id} onClick={() => reorder(-1)}><ArrowUp size={15} /></IconButton><IconButton label="下移页面" disabled={readOnly || !slide || viewDeck?.slides.at(-1)?.id === slide.id} onClick={() => reorder(1)}><ArrowDown size={15} /></IconButton><IconButton label="复制页面" disabled={readOnly} onClick={() => perform('duplicateSlide')}><Copy size={14} /></IconButton><IconButton label="删除页面" disabled={readOnly || (deck?.slides.length ?? 0) < 2 || Boolean(slide?.elements.some(e => e.locked))} onClick={() => perform('deleteSlide')}><Trash2 size={14} /></IconButton></div><button className="add-page" disabled={readOnly} onClick={() => perform('addSlide')}><Plus size={15} /> 添加页面</button></aside>}
       <div className="canvas-workspace" ref={area} tabIndex={0} aria-label="幻灯片编辑区">
         <div className="canvas-context"><span className={`canvas-mode ${proposal ? 'draft' : ''}`}><i aria-hidden="true" />{proposal ? <><Sparkles size={13} /> Agent 草稿预览</> : '正式文稿'}</span>{pasting && <span role="status"><LoaderCircle size={13} className="spin"/>正在粘贴…</span>}{proposal && <button onClick={() => { setPreviewId(null); setFollow(false); setSelectedId(null); }}>返回正式稿 <ArrowLeft size={12} /></button>}</div>

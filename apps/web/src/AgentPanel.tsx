@@ -152,7 +152,7 @@ export function AgentPanel({ deck, canReview, proposals, events, follow, preview
         )}
       </div>}
     </section>
-    <div className="follow-control"><span><Radio size={14} /> 跟随 Agent 查看修改</span><button aria-label="跟随 Agent" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
+    <div className="follow-control"><span><Radio size={14} /> 左侧缩略图标记 Agent 轨迹</span><button aria-label="标记 Agent 轨迹" aria-pressed={follow} className={`switch ${follow ? 'on' : ''}`} onClick={() => onFollow(!follow)}><span /></button></div>
     <div className="follow-control auto-approve-control">
       <span><Sparkles size={14} /> 免审核自动合入模式 (Auto-Approve)</span>
       <button
