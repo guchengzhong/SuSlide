@@ -28,8 +28,8 @@ test('意外命令工具和过大 JSONL 输出会停止进程并以失败结束'
   const bad=await run('unexpected').run.done;assert.equal(bad.reason,'UNEXPECTED_TOOL');assert.equal(bad.terminalCalls,1);const huge=await run('flood').run.done;assert.equal(huge.reason,'OUTPUT_LIMIT');assert.equal(huge.completed,false);
 });
 test('保持已有模型/服务设置并拒绝把静态鉴权值放入 CLI 参数',()=>{
-  const oldBin=process.env.MAPPT_CODEX_BIN,oldDir=process.env.MAPPT_CODEX_PROFILE_DIR;process.env.MAPPT_CODEX_BIN=binary;process.env.MAPPT_CODEX_PROFILE_DIR=root;
+  const oldBin=process.env.SUSLIDE_CODEX_BIN,oldDir=process.env.SUSLIDE_CODEX_PROFILE_DIR;process.env.SUSLIDE_CODEX_BIN=binary;process.env.SUSLIDE_CODEX_PROFILE_DIR=root;
   try{fs.writeFileSync(path.join(root,'auth.json'),'{}');fs.writeFileSync(path.join(root,'config.toml'),'model="existing-model"\nmodel_provider="custom"\n[model_providers.custom]\nname="existing"\nbase_url="https://example.test/v1"\nwire_api="responses"\nrequires_openai_auth=true\n');const config=readRunnerSettings();assert.equal(config.model,'existing-model');assert.ok(config.options.some(([k,v])=>k==='model_providers.custom.base_url'&&v==='https://example.test/v1'));
     fs.appendFileSync(path.join(root,'config.toml'),'http_headers={Authorization="must-remain-private"}\n');assert.throws(()=>readRunnerSettings(),/CODEX_CONFIG/);
-  }finally{if(oldBin===undefined)delete process.env.MAPPT_CODEX_BIN;else process.env.MAPPT_CODEX_BIN=oldBin;if(oldDir===undefined)delete process.env.MAPPT_CODEX_PROFILE_DIR;else process.env.MAPPT_CODEX_PROFILE_DIR=oldDir}
+  }finally{if(oldBin===undefined)delete process.env.SUSLIDE_CODEX_BIN;else process.env.SUSLIDE_CODEX_BIN=oldBin;if(oldDir===undefined)delete process.env.SUSLIDE_CODEX_PROFILE_DIR;else process.env.SUSLIDE_CODEX_PROFILE_DIR=oldDir}
 });

@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { DocumentError, idSchema, type Deck } from '@mappt/document';
+import { DocumentError, idSchema, RenderCache, type Deck } from '@suslide/document';
 import { assertDeck, type Access } from './auth.ts';
 import { appendEvent, pool, transaction } from './store.ts';
 let signingKey: Buffer;
@@ -16,7 +16,8 @@ export async function initializeSharing() {
 }
 const signature=(id:string)=>createHmac('sha256',signingKey).update('mappt-share:'+id).digest('base64url');
 const token=(id:string)=>`${id}.${signature(id)}`;
-const columns=`s.*,v.revision,v.state->>'title' AS title,jsonb_array_length(v.state->'slides') AS page_count,u.username,u.name,u.default_workspace_id`;
+const columns=`s.*,v.revision,COALESCE(v.record->>'title',v.state->>'title') AS title,
+  COALESCE((v.record->>'slideCount')::int,jsonb_array_length(v.state->'slides')) AS page_count,u.username,u.name,u.default_workspace_id`;
 const joins='FROM presentation_shares s JOIN deck_versions v ON v.id=s.version_id JOIN users u ON u.id=s.created_by';
 function active(row:any){return !row.revoked&&row.expires_at.getTime()>Date.now()}
 async function publisherAllowed(row:any){try{await assertDeck(pool,row.deck_id,{user:{id:row.created_by,username:row.username,name:row.name,defaultWorkspaceId:row.default_workspace_id},actor:{id:row.created_by,name:row.name,role:'editor'}},'edit');return true}catch(e){if(e instanceof DocumentError&&[403,404].includes(e.status))return false;throw e}}
@@ -40,11 +41,31 @@ export async function createShare(deckId:string,value:unknown,access:Access){
 export async function revokeShare(deckId:string,id:string,access:Access){
   await transaction(async db=>{await db.query('SELECT id FROM decks WHERE id=$1 FOR UPDATE',[deckId]);await assertDeck(db,deckId,access,'edit',true);const r=await db.query('UPDATE presentation_shares SET revoked=true WHERE id=$1 AND deck_id=$2 AND NOT revoked RETURNING id',[id,deckId]);if(r.rows[0])await appendEvent(db,deckId,'share.revoked',access.actor,{shareId:id})});return {ok:true};
 }
+type ShareOutline = { title: string; pages: { id: string; name: string }[] };
+const outlines = new RenderCache<ShareOutline>(2 * 1024 * 1024, value => Buffer.byteLength(JSON.stringify(value)));
+async function shareOutline(versionId: string): Promise<ShareOutline> {
+  const cached = outlines.get(versionId);
+  if (cached) return cached;
+  const { rows } = await pool.query<ShareOutline>(`SELECT COALESCE(record->>'title',state->>'title') AS title,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('id',slide->>'id','name',slide->>'name') ORDER BY seq)
+       FROM jsonb_array_elements(state->'slides') WITH ORDINALITY AS p(slide,seq)), '[]'::jsonb) AS pages
+    FROM deck_versions WHERE id=$1`, [versionId]);
+  if (!rows[0]) throw new DocumentError(410,'SHARE_INACTIVE','分享已到期、撤销或失效');
+  outlines.set(versionId, rows[0]);
+  return rows[0];
+}
 export async function publicShare(value:string){
   if(!/^share_[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/.test(value))throw new DocumentError(404,'SHARE_NOT_FOUND','找不到这条分享链接');
   const [id,provided]=value.split('.'),expected=signature(id);if(!timingSafeEqual(Buffer.from(provided),Buffer.from(expected)))throw new DocumentError(404,'SHARE_NOT_FOUND','找不到这条分享链接');
-  const row=(await pool.query(`SELECT ${columns},v.state ${joins} WHERE s.id=$1`,[id])).rows[0];if(!row)throw new DocumentError(404,'SHARE_NOT_FOUND','找不到这条分享链接');
+  const row=(await pool.query(`SELECT s.*,v.revision,u.username,u.name,u.default_workspace_id ${joins} WHERE s.id=$1`,[id])).rows[0];if(!row)throw new DocumentError(404,'SHARE_NOT_FOUND','找不到这条分享链接');
   if(!active(row)||!await publisherAllowed(row))throw new DocumentError(410,'SHARE_INACTIVE','分享已到期、撤销或失效');
-  const deck=row.state as Deck;
-  return {deck,allowDownload:row.allow_download as boolean,info:{title:deck.title,revision:deck.revision,createdAt:row.created_at.toISOString(),expiresAt:row.expires_at.toISOString(),allowDownload:row.allow_download as boolean,slides:deck.slides.map((s,i)=>({index:i,name:s.name}))}};
+  const versionId: string = row.version_id, revision: number = row.revision, allowDownload: boolean = row.allow_download;
+  const { title, pages } = await shareOutline(versionId);
+  const source = { id: row.deck_id as string, title, revision, async loadDeck(): Promise<Deck> {
+    const { rows } = await pool.query<{ state: Deck }>('SELECT state FROM deck_versions WHERE id=$1 AND deck_id=$2', [versionId,row.deck_id]);
+    if (!rows[0]) throw new DocumentError(410,'SHARE_INACTIVE','分享已到期、撤销或失效');
+    return rows[0].state;
+  } };
+  return { source, pages, versionId, allowDownload, info: { title, revision, createdAt:row.created_at.toISOString(),
+    expiresAt:row.expires_at.toISOString(), allowDownload, slides:pages.map((s,index)=>({index,name:s.name})) } };
 }

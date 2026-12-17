@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { Crop, RefreshCw, X } from 'lucide-react';
-import { fullCrop, imageFitLabels, imageLayout, imageOptions, type Deck, type Element, type ImageCrop, type ImageOptions } from '@mappt/document';
+import { fullCrop, imageFitLabels, imageUsesCameraExif, imageOptions, type Deck, type Element, type ImageCrop, type ImageOptions } from '@suslide/document';
 import { assetImage } from './api.ts';
+import { drawImageFrame } from './image.ts';
 import { CommitField, IconButton } from './ui.tsx';
 
 type Props = { deck: Deck; element: Element; onClose: () => void; onApply: (options: ImageOptions) => Promise<boolean> };
@@ -13,6 +14,7 @@ const handles: [Handle, string][] = [['nw', '左上角'], ['n', '上边'], ['ne'
 
 export function ImageCropDialog({ deck, element, onClose, onApply }: Props) {
   const original = imageOptions(element);
+  const cameraExif = imageUsesCameraExif(element, Boolean(deck.pptxSource));
   const [crop, setCrop] = useState(original.crop), cropRef = useRef(crop);
   const [fit, setFit] = useState(original.fit), fitRef = useRef(fit);
   const [image, setImage] = useState<HTMLImageElement>();
@@ -34,9 +36,10 @@ export function ImageCropDialog({ deck, element, onClose, onApply }: Props) {
   function updateFit(value: ImageOptions['fit']) { fitRef.current = value; setFit(value); }
   useEffect(() => {
     let active = true;
-    void assetImage(element.assetId!).then(value => { if (active) setImage(value); }).catch(() => { if (active) setError('原图加载失败，请关闭后重试'); });
+    setImage(undefined);
+    void assetImage(element.assetId!, cameraExif).then(value => { if (active) setImage(value); }).catch(() => { if (active) setError('原图加载失败，请关闭后重试'); });
     return () => { active = false; };
-  }, [element.assetId]);
+  }, [element.assetId, cameraExif]);
   useEffect(() => {
     if (!workspace.current || !image) return;
     const container = workspace.current;
@@ -56,10 +59,9 @@ export function ImageCropDialog({ deck, element, onClose, onApply }: Props) {
   useLayoutEffect(() => {
     const context = previewCanvas.current?.getContext('2d');
     if (!context || !image) return;
-    const { source: s, destination: d } = imageLayout({ crop, fit }, preview, { width: image.naturalWidth, height: image.naturalHeight });
     context.setTransform(dpr, 0, 0, dpr, 0, 0); context.clearRect(0, 0, preview.width, preview.height);
-    context.drawImage(image, s.x, s.y, s.width, s.height, d.x, d.y, d.width, d.height);
-  }, [image, crop, fit, preview.width, preview.height, dpr]);
+    drawImageFrame(context, image, { crop, fit, flipH: original.flipH, flipV: original.flipV }, preview);
+  }, [image, crop, fit, preview.width, preview.height, dpr, original.flipH, original.flipV]);
   useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('button')?.focus(); }, []);
   function begin(handle: Handle, event: PointerEvent<HTMLElement>) {
     if (busyRef.current || !stage.current || !image || event.button !== 0) return;

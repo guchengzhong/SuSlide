@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Resvg } from '@resvg/resvg-js';
-import { createChart, createTable, defaultFooter, defaultStyle, dependenciesFor, makeElement, themes, type Deck, type ElementInput, type Geometry, type Operation, type Style, type Theme } from '@mappt/document';
+import { createChart, createTable, defaultFooter, defaultStyle, dependenciesFor, makeElement, themes, type Deck, type ElementInput, type Geometry, type Operation, type Style, type Theme } from '@suslide/document';
 
 const root=path.resolve(import.meta.dirname,'..'),file=path.join(root,'.local/scenario-examples.json'),base='http://127.0.0.1:3001';
-const headers={Authorization:`Bearer ${process.env.MAPPT_EDITOR_TOKEN}`,'Content-Type':'application/json'};
+const headers={Authorization:`Bearer ${process.env.SUSLIDE_EDITOR_TOKEN}`,'Content-Type':'application/json'};
 type Example={key:string;deckId:string;title:string;versionId?:string;refs:Record<string,string>;assets:Record<string,string>};
 type Manifest={workspaceId:string;workspaceName:string;examples:Example[];materials:string};
 let manifest:Manifest=fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):{workspaceId:'',workspaceName:'示例与验收',examples:[],materials:'原创示意插画、原创讲解文字与虚构示例数据'};
@@ -70,7 +70,7 @@ function pictures(deck:Deck,assets:Record<string,string>){
   return {ops,refs:{title:'photo_cover_title',hero:'photo_cover_image',image:'photo_story_image',body:'photo_story_body'}};
 }
 async function versionTwo(deckId:string){let before:number|undefined;for(;;){const r=await call(`/api/decks/${deckId}/versions?limit=100${before?'&beforeRevision='+before:''}`),v=r.versions.find((v:{revision:number})=>v.revision===2);if(v)return v.id;if(!r.nextBeforeRevision)throw new Error('Example baseline version missing');before=r.nextBeforeRevision}}
-if(!process.env.MAPPT_EDITOR_TOKEN)throw new Error('Run with the private local .env file');
+if(!process.env.SUSLIDE_EDITOR_TOKEN)throw new Error('Run with the private local .env file');
 if(!manifest.workspaceId){const w=await call('/api/workspaces',{name:manifest.workspaceName});manifest.workspaceId=w.id;save()}
 for(const [key,title]of [['report','示例｜数据汇报：季度运营观察'],['teaching','示例｜教学讲解：二分查找'],['pictures','示例｜图文介绍：山海之间']]){
   let example=manifest.examples.find(e=>e.key===key);

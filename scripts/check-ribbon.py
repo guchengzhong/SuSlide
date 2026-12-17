@@ -16,7 +16,7 @@ checks = []
 def request(path, body=None):
     req = urllib.request.Request('http://127.0.0.1:3001' + path,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 deck = request('/api/decks', {'title': '功能区验收'})
 deck_id, slide_id = deck['id'], deck['slides'][0]['id']
@@ -43,7 +43,7 @@ def until(predicate, description):
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     b = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
-    context = editor_context(b,viewport={'width': 1440, 'height': 1000})
+    context = editor_context(b,permissions=['clipboard-read','clipboard-write'],viewport={'width': 1440, 'height': 1000})
     context.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p = context.new_page()
     errors = []

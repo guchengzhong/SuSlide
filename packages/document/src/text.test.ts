@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, dependenciesFor, hasRichFormatting, layoutText, listMarkers, makeElement, newDeck, normalizeParagraphs, plainText, richTextSchema, type Operation, type TextParagraph } from './index.ts';
+import { DOMParser } from '@xmldom/xmldom';
+import { applyBatch, dependenciesFor, hasRichFormatting, layoutText, listMarkers, makeElement, newDeck, normalizeParagraphs, plainText, richTextSchema, runStyleSchema, scriptFontScale, textParagraphs, type Operation, type TextParagraph } from './index.ts';
+import { html as editorHtml, readParagraphs } from '../../../apps/web/src/TextEditor.tsx';
 
 const paragraphs: TextParagraph[] = [{ runs: [{ text: '保持' }, { text: '重点', style: { bold: true, color: '#C5532F' } }, { text: '可编辑' }], align: 'center' },
   { runs: [{ text: '第一个要点' }], list: 'number' }, { runs: [{ text: '第二个要点' }], list: 'number', level: 1 }];
@@ -70,4 +72,115 @@ test('小字段落及空段落使用自身字号，不被文本框的大字号�
     {runs:[{text:'Smaller body',style:{fontSizePt:12}}]}, {runs:[{text:'',style:{fontSizePt:10}}]}]});
   const layout=layoutText(text);
   assert.ok(Math.abs(layout.height-(24+12+10)*4/3*1.2)<.001);
+});
+
+function parseEditorDom(markup: string): HTMLElement {
+  const doc = new DOMParser().parseFromString(`<div>${markup.replaceAll('<br>', '<br/>')}</div>`, 'application/xml');
+  const attach = (node: Node) => {
+    if (node.nodeType === 1) {
+      const el = node as unknown as HTMLElement & { style: Record<string, string> };
+      const css: Record<string, string> = {};
+      for (const entry of (el.getAttribute('style') ?? '').split(';')) {
+        const colon = entry.indexOf(':');
+        if (colon < 0) continue;
+        const key = entry.slice(0, colon).trim().replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
+        const value = entry.slice(colon + 1).trim();
+        css[key] = value;
+        if (key === 'margin') {
+          const parts = value.split(/\s+/);
+          if (parts.length === 4) css.marginLeft = parts[3];
+        }
+      }
+      Object.defineProperty(el, 'style', { value: css, configurable: true });
+    }
+    for (const child of Array.from(node.childNodes ?? [])) attach(child);
+  };
+  attach(doc.documentElement as unknown as Node);
+  return doc.documentElement as unknown as HTMLElement;
+}
+
+test('上下标基线校验非零千分之一百分比整数，normalize 与 HTML 读写保持基线及标称字号', () => {
+  assert.equal(runStyleSchema.parse({ baseline: 30000 }).baseline, 30000);
+  assert.equal(runStyleSchema.parse({ baseline: -25000 }).baseline, -25000);
+  assert.throws(() => runStyleSchema.parse({ baseline: 0 }));
+  assert.throws(() => runStyleSchema.parse({ baseline: 12.5 }));
+
+  const element = makeElement({
+    id: 'sci', type: 'text',
+    paragraphs: [
+      { runs: [
+        { text: 'Scale: 10', style: { fontSizePt: 24, color: '#17213b' } },
+        { text: '-', style: { fontSizePt: 24, baseline: 35000 } },
+        { text: '3', style: { baseline: 35000 } },
+        { text: ' mol · H' },
+        { text: '2', style: { baseline: -25000, color: '#C5532F' } },
+        { text: 'O' },
+      ] },
+      { runs: [{ text: 'Page ' }, { text: '2', field: 'slideNumber', style: { baseline: 30000 } }] },
+    ],
+  });
+
+  const normalized = normalizeParagraphs(textParagraphs(element), element);
+  assert.equal(hasRichFormatting(normalized), true);
+  assert.deepEqual(normalized[0].runs, [
+    { text: 'Scale: 10' },
+    { text: '-3', style: { baseline: 35000 } },
+    { text: ' mol · H' },
+    { text: '2', style: { baseline: -25000, color: '#C5532F' } },
+    { text: 'O' },
+  ]);
+  assert.deepEqual(normalizeParagraphs([{ runs: [{ text: 'normal', style: { baseline: 0 as number } }] }], element), [{ runs: [{ text: 'normal' }] }]);
+
+  const scale = .625;
+  const rendered = editorHtml(normalized, element, scale);
+  assert.match(rendered, /<sup data-baseline="35000"[^>]*font-size:65%/);
+  assert.match(rendered, /<sub data-baseline="-25000"[^>]*font-size:65%/);
+
+  const roundtripped = normalizeParagraphs(readParagraphs(parseEditorDom(rendered), scale), element);
+  assert.deepEqual(roundtripped, normalized);
+
+  const editedDom = parseEditorDom(rendered.replace('Scale: 10', 'Range: 10'));
+  const edited = normalizeParagraphs(readParagraphs(editedDom, scale), element);
+  assert.equal(edited[0].runs[0].text, 'Range: 10');
+  assert.deepEqual(edited[0].runs.slice(1), normalized[0].runs.slice(1));
+  assert.deepEqual(edited[1], normalized[1]);
+
+  const bareTags = parseEditorDom('<div><span>x<sup>2</sup> + y<sub>i</sub></span></div>');
+  assert.deepEqual(normalizeParagraphs(readParagraphs(bareTags, 1), element), [
+    { runs: [{ text: 'x' }, { text: '2', style: { baseline: 30000 } }, { text: ' + y' }, { text: 'i', style: { baseline: -25000 } }] },
+  ]);
+});
+
+test('layoutText 按约 65% 字号缩放上下标字号与宽度、偏移实际 y 且保持行高', () => {
+  const plain = makeElement({ id: 'plain_line', type: 'text', text: '103 H2O' });
+  const scientific = makeElement({
+    id: 'sci_line', type: 'text',
+    paragraphs: [{ runs: [
+      { text: '10' },
+      { text: '-3', style: { baseline: 30000 } },
+      { text: ' H' },
+      { text: '2', style: { baseline: -25000 } },
+      { text: 'O' },
+    ] }],
+  });
+  const measure = (value: string, style: { fontSizePt: number }) => [...value].length * style.fontSizePt;
+  const plainLayout = layoutText(plain, measure);
+  const sciLayout = layoutText(scientific, measure);
+
+  assert.equal(sciLayout.height, plainLayout.height);
+  assert.equal(sciLayout.fragments.length, 5);
+  const [base, sup, mid, sub, tail] = sciLayout.fragments;
+  assert.equal(base.style.fontSizePt, 24);
+  assert.ok(Math.abs(sup.style.fontSizePt - 24 * scriptFontScale) < 1e-6);
+  assert.ok(Math.abs(sub.style.fontSizePt - 24 * scriptFontScale) < 1e-6);
+  assert.ok(Math.abs(sup.width - 2 * 24 * scriptFontScale) < 1e-6);
+  assert.ok(Math.abs(sub.width - 1 * 24 * scriptFontScale) < 1e-6);
+  assert.ok(Math.abs(mid.x - (base.x + base.width + sup.width)) < 1e-6);
+  assert.ok(Math.abs(tail.x - (sub.x + sub.width)) < 1e-6);
+  assert.ok(Math.abs(sup.y - (base.y - 24 * 96 / 72 * .3)) < 1e-6);
+  assert.ok(Math.abs(sub.y - (base.y + 24 * 96 / 72 * .25)) < 1e-6);
+  assert.ok(sup.y < base.y && base.y < sub.y);
+
+  const supOnly = makeElement({ id: 'sup_only', type: 'text', paragraphs: [{ runs: [{ text: '1', style: { baseline: 30000 } }] }] });
+  assert.equal(layoutText(supOnly, measure).height, plainLayout.height);
 });

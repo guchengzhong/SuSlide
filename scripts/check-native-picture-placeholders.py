@@ -14,7 +14,7 @@ def chunk(n, d): return struct.pack('>I', len(d)) + n + d + struct.pack('>I', zl
 row = b'\0' + b''.join(bytes(colors[x // 100]) for x in range(300))
 (out / 'bands.png').write_bytes(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB',300,100,8,6,0,0,0)) + chunk(b'IDAT',zlib.compress(row * 100)) + chunk(b'IEND',b''))
 generator = r'''
-import {readFileSync,writeFileSync} from 'node:fs';import {applyBatch,dependenciesFor,layoutSlots,makeElement,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {readFileSync,writeFileSync} from 'node:fs';import {applyBatch,dependenciesFor,layoutSlots,makeElement,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 const base=newDeck('native_picture','Native picture placeholders','blank'),ops=[{type:'setLayout',slideId:'blank',layout:{type:'blank',slots:{}}}];
 for(const name of Object.keys(layoutSlots).slice(1).filter(name=>name!=='data')){ops.push({type:'addSlide',slideId:name,name},{type:'applyLayout',slideId:name,layout:{type:name,slots:Object.fromEntries(layoutSlots[name].map(s=>[s.role,`${name}_${s.role}`]))}});}
 for(const name of ['cropped','full','rotated']){ops.push({type:'addSlide',slideId:name,name},{type:'applyLayout',slideId:name,layout:{type:'picture',slots:{title:`${name}_title`,body:`${name}_body`,picture:`${name}_picture`}}},{type:'setImage',slideId:name,objectId:`${name}_picture`,image:{assetId:'bands',fit:'contain',crop:name==='full'?{x:0,y:0,width:1,height:1}:{x:1/3,y:0,width:1/3,height:1}}},{type:'setGeometry',slideId:name,objectId:`${name}_picture`,geometry:{x:200,y:180,width:600,height:300,rotation:name==='rotated'?30:0}});if(name==='rotated')ops.push({type:'setStyle',slideId:name,objectId:`${name}_picture`,style:{opacity:.5}});if(name==='cropped'){const line=makeElement({id:'glued_line',type:'line',connector:{start:{objectId:'cropped_picture',anchor:'right'},end:{x:1100,y:330},endArrow:true}});line.style.strokeWidth=2;ops.push({type:'addElement',slideId:name,element:line});}}
@@ -25,13 +25,13 @@ source = subprocess.check_output(['wslpath','-w',str(out/'source.pptx')],text=Tr
 ps = r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-picture-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-picture-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0);$Counts=@();$Names=@()
 foreach($i in 1..8){$S=$P.Slides.Item($i);$Counts+=[int]$S.Shapes.Placeholders.Count;$Names+=[string]$S.CustomLayout.Name}
 if(($Counts -join ',') -ne '0,2,2,3,2,2,3,2'){throw "Incorrect native placeholder counts: $Counts"}
-if(($Names -join ',') -ne 'Mappt_blank,Mappt_title,Mappt_content,Mappt_columns,Mappt_agenda,Mappt_section,Mappt_picture,Mappt_closing'){throw 'Native layout link changed'}
+if(($Names -join ',') -ne 'SuSlide_blank,SuSlide_title,SuSlide_content,SuSlide_columns,SuSlide_agenda,SuSlide_section,SuSlide_picture,SuSlide_closing'){throw 'Native layout link changed'}
 if($P.Slides.Item(7).Shapes.Item('picture_picture').PlaceholderFormat.Type -ne 18){throw 'Empty frame is not a native picture placeholder'}
 $P.Slides.Item(7).Export((Join-Path $Dir 'empty.png'),'PNG',1280,720)
 foreach($Case in @(@{Index=9;File='cropped.png'},@{Index=10;File='full.png'},@{Index=11;File='rotated.png'})){$P.Slides.Item($Case.Index).Export((Join-Path $Dir $Case.File),'PNG',1280,720)}

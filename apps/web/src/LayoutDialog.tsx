@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { LayoutTemplate, X } from 'lucide-react';
-import { applyBatch, dependenciesFor, layoutAdditions, layoutLabels, layoutSlots, placeholderKindMatches, placeholderLabels, type Deck, type LayoutName, type PlaceholderRole, type SlideLayout, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, layoutAdditions, layoutLabels, layoutSlots, placeholderKindMatches, placeholderLabels, type Deck, type LayoutName, type PlaceholderRole, type SlideLayout, type Operation } from '@suslide/document';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 import { uid } from './useWorkspace.ts';

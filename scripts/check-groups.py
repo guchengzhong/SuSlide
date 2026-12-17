@@ -16,7 +16,7 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 checks = []
 def request(path, body=None):
     req = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 deck = request('/api/decks', {'title': '持久化组合验收'})
 deck_id, slide_id = deck['id'], deck['slides'][0]['id']
@@ -130,8 +130,8 @@ with sync_playwright() as pw:
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const deckId=process.argv[1], mode=process.argv[2];
-const client=new Client({name:'mappt-group-probe',version:'0.1.0'});
-await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+const client=new Client({name:'suslide-group-probe',version:'0.1.0'});
+await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const result=await client.callTool({name,arguments:args});if(result.isError)throw new Error(JSON.stringify(result));return JSON.parse(result.content.find(c=>c.type==='text').text);}
 try {
 const snapshot=await tool('presentation_inspect',{deckId}), slide=snapshot.slides[0];

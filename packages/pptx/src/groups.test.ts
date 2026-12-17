@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 
 test('原生组合包含文字、旋转形状和图片，保留关系、层级、子对象坐标及唯一 ID', async () => {

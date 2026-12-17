@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@mappt/document';
+import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { importPptx } from './import.ts';
 import { exportPreservedPptx } from './roundtrip.ts';
@@ -52,6 +52,26 @@ test('只修改数据点颜色保持工作簿字节不变，清空覆盖后恢�
   const zip = await JSZip.loadAsync(await exportPreservedPptx(edit, new Map(), f.bytes, f.source));
   assert.equal((await zip.file(f.bookPart)!.async('nodebuffer')).equals(await f.zip.file(f.bookPart)!.async('nodebuffer')), true);
   const doc = await readXml(zip, f.chartPart); assert.equal(children(descendant(doc, 'ser'), 'dPt').length, 0);
+});
+
+test('只改一个数值时，同一数据范围内其他单元格的公式保留', async () => {
+  const f = await fixture();
+  const workbook = await JSZip.loadAsync(await f.zip.file(f.bookPart)!.async('nodebuffer'));
+  const part = 'xl/worksheets/sheet1.xml', sheet = await readXml(workbook,part);
+  const cellAt = (doc:Document, ref:string) => Array.from(doc.getElementsByTagNameNS('*','c')).find(c => c.getAttribute('r') === ref)!;
+  const unchanged = cellAt(sheet,'B3'), formula = sheet.createElementNS(unchanged.namespaceURI,'f');
+  formula.textContent = '21/1000';
+  unchanged.insertBefore(formula,child(unchanged,'v')!);
+  workbook.file(part,serializeXml(sheet));
+  f.zip.file(f.bookPart,await workbook.generateAsync({type:'nodebuffer'}));
+  const original = await f.zip.generateAsync({type:'nodebuffer'}), imported = await importSource(original);
+  const slide = imported.deck.slides[0], chart = slide.elements.find(e => e.chart)!;
+  const edited = apply(imported.deck,[{type:'setChartSeries',slideId:slide.id,objectId:chart.id,seriesId:chart.chart!.series[0].id,values:[.009,.021]}]).deck;
+  const result = await JSZip.loadAsync(await exportPreservedPptx(edited,new Map(),original,imported.source));
+  const output = await JSZip.loadAsync(await result.file(f.bookPart)!.async('nodebuffer'));
+  const checked = await readXml(output,part);
+  assert.equal(child(cellAt(checked,'B2'),'v')?.textContent,'0.009');
+  assert.equal(serializeXml(cellAt(checked,'B3')), serializeXml(unchanged));
 });
 
 test('公式单元格、共享工作簿和重叠数值范围不会被静默重写', async () => {

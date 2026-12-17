@@ -1,6 +1,7 @@
+import { mergeDraftChanges } from './localDrafts.ts';
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, History, MessageSquare, MoreHorizontal, RefreshCw, RotateCcw, Send, Trash2 } from 'lucide-react';
-import type { Deck } from '@mappt/document';
+import type { Deck } from '@suslide/document';
 import type { CommentAction, CommentThread } from '../../api/src/comments.ts';
 import type { EventRecord } from '../../api/src/store.ts';
 import { api } from './api.ts';
@@ -14,7 +15,15 @@ export function CommentsPanel({deck,slideId,userId,canComment,connected,events,o
   const [threads,setThreads]=useState<CommentThread[]>([]),[cursor,setCursor]=useState<string|null>(null),[scope,setScope]=useState<'page'|'all'>('page'),[state,setState]=useState<'open'|'resolved'|'all'>('open'),[loading,setLoading]=useState(true),[error,setError]=useState(''),[drafts,setDrafts]=useState<Record<string,Draft>>(()=>readDrafts(storageKey)),[busy,setBusy]=useState<string[]>([]),[failures,setFailures]=useState<Record<string,string>>({});
   const draftRef=useRef(drafts),generation=useRef(0),seenEvent=useRef(events[0]?.id??'0'),actionKeys=useRef(new Map<string,string>()),busyRef=useRef(new Set<string>());draftRef.current=drafts;
   const selectedPage=scope==='page'?slideId:undefined,newKey=`new:${slideId}`;
-  function persist(next:Record<string,Draft>){draftRef.current=next;setDrafts(next);try{localStorage.setItem(storageKey,JSON.stringify(next))}catch{notify('评论候选暂时无法保存到浏览器，请保持页面开启并复制所需内容。')}}
+  function persist(next: Record<string, Draft>) {
+    const previous = draftRef.current;
+    draftRef.current = next;
+    setDrafts(next);
+    try {
+      const stored = mergeDraftChanges(readDrafts(storageKey), previous, next);
+      localStorage.setItem(storageKey, JSON.stringify(stored));
+    } catch { notify('评论候选暂时无法保存到浏览器，请保持页面开启并复制所需内容。'); }
+  }
   function removeDraft(key:string){const next={...draftRef.current};delete next[key];persist(next);setFailures(values=>{const n={...values};delete n[key];return n})}
   function write(key:string,base:Omit<Draft,'key'|'text'>,value:string){const old=draftRef.current[key];if(!value&&base.type!=='edit'){removeDraft(key);return}persist({...draftRef.current,[key]:{...(old??base),text:value,key:uid('comment')}});setFailures(f=>({...f,[key]:''}))}
   async function copy(value:string){try{await navigator.clipboard.writeText(value);notify('已复制评论候选')}catch{notify('请选中评论候选后复制')}}
@@ -28,7 +37,7 @@ export function CommentsPanel({deck,slideId,userId,canComment,connected,events,o
     try{const result=await api<{thread:CommentThread}>(`/api/decks/${deck.id}/comments`,{method:'POST',headers:{'X-Mappt-User':userId},body:JSON.stringify({idempotencyKey,action})});setThreads(v=>merged(v,[result.thread]));actionKeys.current.delete(signature);if(requestKey&&draftRef.current[key]?.key===requestKey)removeDraft(key);await refreshSummary()}
     catch(e){setFailures(f=>({...f,[key]:e instanceof Error?e.message:'评论保存失败，候选仍保留'}));if('threadId'in action)await allPosts(action.threadId)}finally{busyRef.current.delete(key);setBusy([...busyRef.current])}}
   function send(key:string){const d=draftRef.current[key];if(!d?.text.trim())return;const action:CommentAction=d.type==='create'?{type:'create',slideId:d.slideId,text:d.text,anchorRevision:d.anchorRevision!}:d.type==='reply'?{type:'reply',threadId:d.threadId!,text:d.text,expectedStateVersion:d.expectedStateVersion!}:{type:'edit',threadId:d.threadId!,postId:d.postId!,text:d.text,expectedVersion:d.expectedVersion!};void mutate(action,key,d.key)}
-  function candidate(key:string,base:Omit<Draft,'key'|'text'>,label:string,enabled:boolean){const draft=drafts[key];return <div className="comment-candidate"><textarea aria-label={label} rows={3} maxLength={3000} value={draft?.text??''} disabled={!enabled||busy.includes(key)} placeholder={base.type==='create'?'对当前页面提出建议…':'写下回复…'} onChange={e=>write(key,base,e.target.value)} onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send(key)}}}/>{failures[key]&&<p className="comment-error" role="alert">{failures[key]}</p>}{draft&&<div className="comment-draft-actions"><button disabled={!draft.text} onClick={()=>void copy(draft.text)}><Copy size={12}/>复制候选</button><button disabled={busy.includes(key)} onClick={()=>removeDraft(key)}>取消候选</button><button className="comment-send" disabled={!enabled||busy.includes(key)||!draft.text.trim()} onClick={()=>send(key)}><Send size={12}/>{busy.includes(key)?'发送中…':base.type==='edit'?'保存评论':'发送'}</button></div>}</div>}
+  function candidate(key:string,base:Omit<Draft,'key'|'text'>,label:string,enabled:boolean){const draft=drafts[key];return <div className="comment-candidate"><textarea aria-label={label} rows={3} maxLength={3000} value={draft?.text??''} disabled={!enabled||busy.includes(key)} placeholder={base.type==='create'?'对当前页面提出建议…':'写下回复…'} onChange={e=>write(key,base,e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing)return;if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();send(key)}}}/>{failures[key]&&<p className="comment-error" role="alert">{failures[key]}</p>}{draft&&<div className="comment-draft-actions"><button disabled={!draft.text} onClick={()=>void copy(draft.text)}><Copy size={12}/>复制候选</button><button disabled={busy.includes(key)} onClick={()=>removeDraft(key)}>取消候选</button><button className="comment-send" disabled={!enabled||busy.includes(key)||!draft.text.trim()} onClick={()=>send(key)}><Send size={12}/>{busy.includes(key)?'发送中…':base.type==='edit'?'保存评论':'发送'}</button></div>}</div>}
   const visible=threads.filter(t=>(!selectedPage||t.slideId===selectedPage)&&(state==='all'||t.resolved===(state==='resolved')||Object.values(drafts).some(d=>d.threadId===t.id))),orphanDrafts=Object.entries(drafts).filter(([,d])=>d.type==='create'&&!deck.slides.some(s=>s.id===d.slideId));
   return <div className="comments-panel" onKeyDown={e=>e.stopPropagation()}><section className="comments-heading"><div><MessageSquare size={17}/><strong>页面评论</strong><button aria-label="刷新评论" onClick={()=>void load()}><RefreshCw size={14}/></button></div><div className="comment-filters"><select aria-label="评论页面范围" value={scope} onChange={e=>setScope(e.target.value as 'page'|'all')}><option value="page">当前页面</option><option value="all">全部页面</option></select><select aria-label="讨论状态筛选" value={state} onChange={e=>setState(e.target.value as typeof state)}><option value="open">未解决</option><option value="resolved">已解决</option><option value="all">全部讨论</option></select></div></section>
     {!canComment&&<div className="notice">当前可以阅读讨论，发表评论需要评论者或编辑者权限。</div>}<section className="comment-compose"><div className="section-title">{deck.slides.find(s=>s.id===slideId)?.name??'当前页面'}</div>{candidate(newKey,{type:'create',slideId,anchorRevision:deck.revision},'新页面评论',canComment)}<p className="rich-text-help">讨论实时保存，正文改动仍按原版本保存。Ctrl＋Enter 发送。</p></section>

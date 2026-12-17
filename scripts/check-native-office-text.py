@@ -7,7 +7,7 @@ source=subprocess.check_output(['wslpath','-w',str(root/'.local/office-text-expo
 ps=r'''
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ErrorActionPreference='Stop';$app=$null;$p=$null;$alerts=$null
-$dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-label-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($dir)
+$dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-label-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($dir)
 $source=Join-Path $dir 'source.pptx';$saved=Join-Path $dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$source,$true)
 function Read-Shapes($shapes) {
  foreach($shape in $shapes) {

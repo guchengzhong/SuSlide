@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, pending_edits
 """Browser acceptance checks against the running local prototype."""
 from pathlib import Path
 import base64
@@ -22,7 +22,7 @@ checks = []
 def request(path, data=None):
     payload = None if data is None else json.dumps(data, ensure_ascii=False).encode()
     req = urllib.request.Request('http://127.0.0.1:3001' + path, data=payload,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 def current():
     return request('/api/decks/' + deck_id)
@@ -96,7 +96,7 @@ with sync_playwright() as pw:
     field.fill('断线期间保留的修改')
     field.press('Tab')
     expect(page.locator('.save-state')).to_contain_text('待重新保存', timeout=10000)
-    assert json.loads(page.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'))
+    assert pending_edits(page)
     context.set_offline(False)
     wait_for(lambda d: text_value(d) == '断线期间保留的修改', '断网候选保留与重连提交', seconds=20)
 
@@ -132,7 +132,7 @@ with sync_playwright() as pw:
     png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(b'\x00\x53\x6f\xe7\xff')) + chunk(b'IEND', b'')
     pixel = output / 'test-pixel.png'
     pixel.write_bytes(png)
-    page.locator('input[type=file]').set_input_files(str(pixel))
+    page.locator('input[type="file"][accept*="image/png"]').set_input_files(str(pixel))
     wait_for(lambda d: any(e['type'] == 'image' for s in d['slides'] for e in s['elements']), '上传 PNG 并创建图片对象')
     expect(page.locator('.property-panel .section-title').first).to_contain_text('test-pixel.png')
     image = next(e for s in current()['slides'] for e in s['elements'] if e['type'] == 'image')
@@ -170,7 +170,7 @@ with sync_playwright() as pw:
     wait_for(lambda d: len(d['slides']) == 2, '重做删除页面')
 
     page.get_by_role('button', name='Agent 工作区').click()
-    page.get_by_label('跟随 Agent', exact=True).click()
+    page.get_by_label('跟随实时草稿', exact=True).click()
     probe = subprocess.run(['node', '--env-file=.env', '--import', 'tsx', 'scripts/mcp-probe.ts', deck_id, 'MCP 实时协作的新标题'], cwd=root, capture_output=True, text=True, timeout=30)
     assert probe.returncode == 0, probe.stderr
     proposal = json.loads(probe.stdout.strip())

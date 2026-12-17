@@ -1,14 +1,15 @@
+import { apiBase as base } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import JSZip from 'jszip';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { dependenciesFor, makeElement, type Deck, type Operation } from '@mappt/document';
+import { dependenciesFor, makeElement, type Deck, type Operation } from '@suslide/document';
 import type { CommentAction, CommentThread } from '../apps/api/src/comments.ts';
 import { pool } from '../apps/api/src/store.ts';
 type User = { cookie: string; id: string; workspaceId: string };
-const base = 'http://127.0.0.1:3001', users: User[] = [], deckIds: string[] = [], clients: Client[] = [];
+const users: User[] = [], deckIds: string[] = [], clients: Client[] = [];
 const uid = () => 'comment_' + randomUUID().replaceAll('-', '');
 async function request(user: User, path: string, data?: unknown, expected = 200) {
   const r = await fetch(base + path, { method: data === undefined ? 'GET' : 'POST', headers: { Cookie: user.cookie, Origin: 'http://localhost:5173', 'Content-Type': 'application/json' }, body: data === undefined ? undefined : JSON.stringify(data) }), body = await r.json();

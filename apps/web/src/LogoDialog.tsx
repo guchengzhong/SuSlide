@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
-import { defaultLogoBox, logoSchema, type Deck, type Logo } from '@mappt/document';
+import { defaultLogoBox, logoSchema, type Deck, type Logo } from '@suslide/document';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 import { api } from './api.ts';

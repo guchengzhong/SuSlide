@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright, expect
 root=Path(__file__).resolve().parent.parent
 env=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line);opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));checks=[]
 def request(path,body=None):
-    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'});return json.loads(opener.open(r,timeout=20).read())
+    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'});return json.loads(opener.open(r,timeout=20).read())
 for _ in range(40):
     try:request('/health');break
     except Exception:time.sleep(.2)
@@ -22,8 +22,8 @@ def chunk(name,data):return struct.pack('>I',len(data))+name+data+struct.pack('>
 pixels=b'\0'+bytes([230,50,50,255,40,190,90,255,45,90,220,255]);png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',3,1,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 asset=request('/api/assets',{'name':'历史版本原图.png','mime':'image/png','data':base64.b64encode(png).decode()});deck=request('/api/decks',{'title':'版本浏览与恢复验收'});deck_id=deck['id']
 setup=r'''
-import {createChart,createTable,defaultFooter,defaultLogoBox,defaultStyle,dependenciesFor,makeElement,themes} from '@mappt/document';
-const [deckId,assetId]=process.argv.slice(1),root='http://127.0.0.1:3001',headers={Authorization:`Bearer ${process.env.MAPPT_EDITOR_TOKEN}`,'Content-Type':'application/json'};
+import {createChart,createTable,defaultFooter,defaultLogoBox,defaultStyle,dependenciesFor,makeElement,themes} from '@suslide/document';
+const [deckId,assetId]=process.argv.slice(1),root='http://127.0.0.1:3001',headers={Authorization:`Bearer ${process.env.SUSLIDE_EDITOR_TOKEN}`,'Content-Type':'application/json'};
 async function call(path,data){const r=await fetch(root+path,{method:data?'POST':'GET',headers,body:data?JSON.stringify(data):undefined});const j=await r.json();if(!r.ok)throw new Error(JSON.stringify(j));return j;}
 let deck=await call(`/api/decks/${deckId}`),n=0;const slideId=deck.slides[0].id;
 async function apply(ops){deck=(await call(`/api/decks/${deckId}/operations`,{idempotencyKey:`seed_${crypto.randomUUID()}`,readSet:dependenciesFor(deck,ops),ops})).deck;}
@@ -70,7 +70,7 @@ with sync_playwright() as pw:
     passed('单独导出旧版本，保留已删除页面、文字、原图及原生表格/图表/组合')
     probe=r'''
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const [deckId]=process.argv.slice(1),client=new Client({name:'version-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+const [deckId]=process.argv.slice(1),client=new Client({name:'version-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('object_get',{deckId,slideId:'history_second',objectId:'history_second_title'});const proposal=await tool('proposal_create',{deckId,title:'Codex 修改来源验证',idempotencyKey:`version_${crypto.randomUUID()}`,readSet:[r.textDependency],ops:[{type:'setText',slideId:'history_second',objectId:'history_second_title',text:'Codex 获批版本'}]});console.log(JSON.stringify(proposal));}finally{await client.close();}
 '''
@@ -87,7 +87,7 @@ try{const r=await tool('object_get',{deckId,slideId:'history_second',objectId:'h
     p.route('**/api/decks/*/versions/*/fork',lost_response);d.get_by_role('button',name='恢复为副本',exact=True).click();expect(d.get_by_role('alert')).to_contain_text('模拟恢复响应丢失');assert current()==source_before;passed('恢复响应丢失时保留版本/名称候选与原稿')
     p.unroute('**/api/decks/*/versions/*/fork',lost_response);d.get_by_role('button',name='恢复为副本',exact=True).click();expect(d).not_to_be_visible();copy_id=captured['deck']['id'];until(lambda:p.evaluate('localStorage.getItem("mappt.deck.local-editor")')==copy_id,'重试打开同一个恢复副本');expect(p.get_by_label('文稿名称',exact=True)).to_have_value(copy_title)
     assert len([x for x in request('/api/decks')['decks'] if x['title']==copy_title])==1;assert current()==source_before;restored=copy_current();assert restored['revision']==1 and len(restored['slides'])==2 and next(e for e in restored['slides'][0]['elements'] if e['id']=='history_title')['text']=='历史原稿标题';passed('幂等恢复只创建一个副本，当前原稿和其他会话内容保留')
-    p.get_by_role('button',name='Mappt 工作区',exact=True).click();expect(p.locator('.workspace-menu').get_by_role('button',name=copy_title,exact=True)).to_be_visible();p.get_by_role('button',name='Mappt 工作区',exact=True).click();passed('恢复副本立即进入工作区文稿列表')
+    p.get_by_role('button',name='SuSlide 工作区',exact=True).click();expect(p.locator('.workspace-menu').get_by_role('button',name=copy_title,exact=True)).to_be_visible();p.get_by_role('button',name='SuSlide 工作区',exact=True).click();passed('恢复副本立即进入工作区文稿列表')
     p.get_by_role('button',name='查看版本记录',exact=True).click();d=p.get_by_role('dialog',name='版本记录',exact=True);expect(d.get_by_role('button',name='查看版本 1',exact=True)).to_contain_text('恢复副本');expect(d.get_by_role('button',name='查看版本 1',exact=True)).to_contain_text('恢复自 版本浏览与恢复验收 · 版本 2');d.press('Escape');passed('副本从版本 1 开始，保存来源文稿和历史版本')
     p.get_by_role('button',name='标题',exact=True).dblclick();edit=p.get_by_label('画布文字编辑',exact=True);edit.fill('副本后续编辑');edit.press('Control+Enter');until(lambda:next(e for e in copy_current()['slides'][0]['elements'] if e['id']=='history_title')['text']=='副本后续编辑','恢复副本中的组合文字仍可编辑')
     p.locator('.layer-row').filter(has_text='表格').first.click();p.get_by_role('button',name='编辑表格数据与样式',exact=True).click();t=p.get_by_role('dialog',name='编辑表格',exact=True);expect(t.get_by_label('第 2 行第 2 列',exact=True)).to_have_value('001');t.get_by_label('第 2 行第 2 列',exact=True).fill('009');t.get_by_role('button',name='应用表格修改',exact=True).click();until(lambda:next(e for e in copy_current()['slides'][0]['elements'] if e['id']=='history_table')['table']['rows'][1]['cells'][1]['text']=='009','恢复副本中的真实表格保留前导零并可继续编辑')

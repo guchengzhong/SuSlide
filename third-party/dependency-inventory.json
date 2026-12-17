@@ -608,25 +608,25 @@
       "integrity": "sha512-MgP/I06GdvsilDspMk/qmRzpk8LOUStP6jFAbSRi40W09DhoyUn+Mj7eyKICPqeYKybOjVFLVIAQzvu1bfIa7Q=="
     },
     {
-      "location": "node_modules/@mappt/api",
+      "location": "node_modules/@suslide/api",
       "license": "UNKNOWN",
       "dev": false,
       "resolved": "apps/api"
     },
     {
-      "location": "node_modules/@mappt/document",
+      "location": "node_modules/@suslide/document",
       "license": "UNKNOWN",
       "dev": false,
       "resolved": "packages/document"
     },
     {
-      "location": "node_modules/@mappt/pptx",
+      "location": "node_modules/@suslide/pptx",
       "license": "UNKNOWN",
       "dev": false,
       "resolved": "packages/pptx"
     },
     {
-      "location": "node_modules/@mappt/web",
+      "location": "node_modules/@suslide/web",
       "license": "UNKNOWN",
       "dev": false,
       "resolved": "apps/web"

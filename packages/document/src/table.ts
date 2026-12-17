@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { measureFontText } from './fontMetrics.ts';
-import { defaultStyle, layoutText, makeElement, type ElementInput, type Geometry, type Operation, type Style } from './index.ts';
+import { defaultStyle, layoutText, makeElement, type Deck, type ElementInput, type Geometry, type Operation, type Style } from './index.ts';
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/), color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const inset = z.number().finite().min(0).max(32);
 const tableBorderSchema = z.object({ color, width: z.number().finite().min(0).max(8) });
@@ -30,6 +30,16 @@ export const tableSchema = z.object({ columns: z.array(tableColumnSchema).min(1)
   .refine(t => { const ids = [...t.columns.map(c => c.id), ...t.rows.flatMap(r => [r.id, ...r.cells.map(c => c.id)])]; return new Set(ids).size === ids.length; }, '表格行、列、单元格 ID 不能重复')
   .refine(t => t.rows.reduce((sum, r) => sum + r.cells.reduce((n, c) => n + c.text.length, 0), 0) <= 100000, '表格文字合计不能超过 10 万字');
 export type Table = z.infer<typeof tableSchema>;
+/** Bulk cell operations repeatedly read global IDs from the same, immutable snapshot. */
+export function cellsForBatch(deck: Deck, ops: Operation[]): ReadonlyMap<string, TableCell> | undefined {
+  if (!ops.some(op => op.type === 'setTableCells' || (op.type === 'setTableCell' && ops.length > 1))) return;
+  const cells = new Map<string, TableCell>();
+  for (const slide of deck.slides) for (const element of slide.elements) {
+    for (const row of element.table?.rows ?? []) for (const cell of row.cells) cells.set(cell.id, cell);
+  }
+  return cells;
+}
+
 export const defaultTableOptions: TableOptions = { headerRows: 1, bandedRows: true, headerFill: '#536FE7', headerColor: '#FFFFFF', bandFill: '#E7EEFF', borderColor: '#536FE7', borderWidth: 1, padding: 6,
   theme: { headerFill: 'accent', headerColor: 'background', bandFill: 'softAccent', borderColor: 'accent' } };
 export function tableIds(table: Table): { id: string; version: number }[] {

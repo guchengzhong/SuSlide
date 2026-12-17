@@ -1,12 +1,13 @@
+import { apiBase as base } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createChart, createTable, dependenciesFor, makeElement, type Deck, type Operation } from '@mappt/document';
+import { createChart, createTable, dependenciesFor, makeElement, type Deck, type Operation } from '@suslide/document';
 import { pool } from '../apps/api/src/store.ts';
 type User={cookie:string;id:string;workspaceId:string};
-const base='http://127.0.0.1:3001',users:User[]=[],ids:string[]=[],clients:Client[]=[];let owner:User,editor:User,peer:User,viewer:User,outsider:User;
+const users:User[]=[],ids:string[]=[],clients:Client[]=[];let owner:User,editor:User,peer:User,viewer:User,outsider:User;
 const uid=()=>randomUUID().replaceAll('-','');
 async function request(user:User|null,path:string,data?:unknown,status=200){const r=await fetch(base+path,{method:data===undefined?'GET':'POST',headers:{Origin:'http://localhost:5173','Content-Type':'application/json',...(user?{Cookie:user.cookie}:{})},body:data===undefined?undefined:JSON.stringify(data)}),body=await r.json();assert.equal(r.status,status,body.message??'Unexpected response');return {body,r}}
 async function account(name:string){const {body,r}=await request(null,'/api/auth/register',{username:'task_'+uid().slice(0,16),name,password:'Test-'+uid()}),u={cookie:r.headers.get('set-cookie')!.split(';')[0],id:body.user.id,workspaceId:body.user.defaultWorkspaceId};users.push(u);return u}
@@ -27,6 +28,48 @@ test('所选对象范围允许读取页上下文，但正文/样式/数据写入
   const attempts:Operation[][]=[[{type:'setText',slideId:s.id,objectId:s.elements[1].id,text:'越界'}],[{type:'deleteElement',slideId:s.id,objectId:selected[0]}],[{type:'addElement',slideId:s.id,element:makeElement({id:'new_target',type:'text'})}],[{type:'setNotes',slideId:s.id,notes:'越界备注'}],[{type:'setObjectState',slideId:s.id,objectId:selected[0],state:{locked:false}}],[{type:'renameDeck',title:'越界整稿'}],[...allowed,{type:'setText',slideId:s.id,objectId:s.elements[1].id,text:'混入越界'}]];
   for(const ops of attempts){assert.equal((await tool(c,'proposal_validate',{deckId:d.id,readSet:dependenciesFor(d,ops),ops},true)).code,'AGENT_OBJECT_SCOPE');await tool(c,'proposal_create',{deckId:d.id,title:'不得提交',idempotencyKey:'scope_'+uid(),readSet:dependenciesFor(d,ops),ops},true)}
   const forged=[{type:'setText',slideId:d.slides[1].id,objectId:selected[0],text:'伪造页号'}];assert.equal((await tool(c,'proposal_validate',{deckId:d.id,readSet:[{targetId:selected[0],field:'text',version:s.elements[0].fieldVersions.text}],ops:forged},true)).code,'AGENT_SCOPE');assert.deepEqual((await request(owner,`/api/decks/${d.id}`)).body,d);assert.equal((await request(owner,`/api/decks/${d.id}/proposals`)).body.proposals.length,0);
+});
+test('多用户交错批准表格批量修改后，独立文字不阻塞位置撤销，实际行高变化仍受保护', async () => {
+  for (const scope of ['page', 'object']) {
+    let deck = await fixture();
+    const slide = deck.slides[0], table = slide.elements.find(e => e.type === 'table')!;
+    const cells = table.table!.rows.flatMap(row => row.cells), loc = { slideId: slide.id, objectId: table.id };
+    const a = await credential(deck, editor, scope === 'object' ? [table.id] : null), c = await client(a.token);
+    const edit = async (user: User, ops: Operation[]) => {
+      const batch = { idempotencyKey: uid(), ops, readSet: dependenciesFor(deck, ops) };
+      const first = (await request(user, `/api/decks/${deck.id}/operations`, batch)).body;
+      const duplicate = (await request(user, `/api/decks/${deck.id}/operations`, batch)).body;
+      assert.equal(duplicate.operation.id, first.operation.id); assert.equal(duplicate.deck.revision, first.deck.revision);
+      deck = first.deck; return first.operation.id as string;
+    };
+    const undo = async (id: string) => {
+      const key = { idempotencyKey: uid() }, route = `/api/decks/${deck.id}/undo/${id}`;
+      const first = (await request(owner, route, key)).body, duplicate = (await request(owner, route, key)).body;
+      assert.equal(duplicate.operation.id, first.operation.id); assert.equal(duplicate.deck.revision, first.deck.revision);
+      deck = first.deck; return first.operation.id as string;
+    };
+    const move = (x: number): Operation[] => [{ type: 'setGeometry', ...loc, geometry: { x } }];
+    const read = () => deck.slides[0].elements.find(e => e.id === table.id)!;
+    const short: Operation = { type: 'setTableCells', ...loc, cells: cells.map((cell, i) => ({ cellId: cell.id, text: String(i) })) };
+    const proposal = await tool(c, 'proposal_create', { deckId: deck.id, title: '填入四个格子', idempotencyKey: uid(), readSet: dependenciesFor(deck, [short]), ops: [short] });
+    const first = await edit(owner, move(80)), second = await edit(owner, move(100));
+    await undo(second);
+    const oldGeometry = read().fieldVersions.geometry, decision = { idempotencyKey: uid() };
+    const approved = (await request(peer, `/api/proposals/${proposal.proposalId}/apply`, decision)).body;
+    deck = approved.deck;
+    assert.equal((await request(peer, `/api/proposals/${proposal.proposalId}/apply`, decision)).body.deck.revision, deck.revision);
+    assert.equal(read().fieldVersions.geometry, oldGeometry, '短文本没有改变表格显示尺寸');
+    const restored = await undo(first);
+    assert.equal(read().geometry.x, table.geometry.x);
+    assert.deepEqual(read().table!.rows.flatMap(r => r.cells.map(v => v.text)), ['0','1','2','3']);
+    await undo(restored); assert.equal(read().geometry.x, 80);
+    const beforeGrowth = read().fieldVersions.geometry;
+    await edit(peer, [{ type: 'setTableCell', ...loc, cellId: cells[0].id, text: 'A\n'.repeat(15) }]);
+    assert.ok(read().fieldVersions.geometry > beforeGrowth);
+    await edit(peer, [{ type: 'setTableCell', ...loc, cellId: cells[0].id, text: '0' }]);
+    const response = await request(owner, `/api/decks/${deck.id}/undo/${first}`, { idempotencyKey: uid() }, 409);
+    assert.equal(response.body.code, 'UNDO_CONFLICT');
+  }
 });
 test('选择命令规划遵守对象任务范围，组合扩展和联动删除不能扩大写入授权',async()=>{
   let d=await fixture();const s=d.slides[0],target=s.elements[0].id,other=s.elements[1].id,a=await credential(d,owner,[target]),c=await client(a.token);
@@ -58,4 +101,30 @@ test('未确认任务提交可幂等找回；描述/范围变更拒绝复用编�
   let d=await fixture();const scope={kind:'pages',slideIds:[d.slides[1].id]},t=await seedTask(d,editor,'completed','retry_'+uid(),scope);d=await apply(d,[{type:'deleteSlide',slideId:d.slides[1].id}]);const body={idempotencyKey:t.key,prompt:t.prompt,scope:t.scope};const [a,b]=await Promise.all([request(editor,`/api/decks/${d.id}/tasks`,body),request(editor,`/api/decks/${d.id}/tasks`,body)]);assert.equal(a.body.id,t.id);assert.equal(b.body.id,t.id);await request(editor,`/api/decks/${d.id}/tasks`,{...body,prompt:'另一个要求'},409);
   await request(editor,`/api/decks/${d.id}/tasks`,{...body,idempotencyKey:'deleted_'+uid()},410);await request(editor,`/api/decks/${d.id}/tasks`,{idempotencyKey:'missing_'+uid(),prompt:'无目标',scope:{kind:'objects',slideId:d.slides[0].id,objectIds:['missing_object']}},410);
   for(let i=0;i<3;i++)await seedTask(d,editor);await request(editor,`/api/decks/${d.id}/tasks`,{idempotencyKey:'full_'+uid(),prompt:'应排队拒绝',scope:{kind:'deck'}},429);assert.equal((await request(owner,`/api/decks/${d.id}/tasks`)).body.tasks.length,4);
+});
+
+test('最近 30 项任务的提案分组、顺序和停止权限与单项详情一致', async () => {
+  const deck = await fixture();
+  const route = `/api/decks/${deck.id}/tasks`;
+  assert.deepEqual((await request(viewer, route)).body.tasks, []);
+  const tasks = [];
+  for (let i = 0; i < 31; i++) tasks.push(await seedTask(deck, editor, i === 30 ? 'running' : 'completed'));
+
+  const latest = tasks[30];
+  const proposalIds = ['a', 'b', 'c'].map(suffix => `${latest.id}_${suffix}`);
+  for (const id of [...proposalIds].reverse()) {
+    await pool.query(`INSERT INTO proposals(id,deck_id,actor_id,idempotency_key,request_hash,record,created_at)
+      VALUES($1,$2,$3,$1,'fixture',$4,'2026-01-01T00:00:00Z')`, [id,deck.id,latest.credential.id,{id}]);
+  }
+
+  for (const user of [editor, owner, peer, viewer]) {
+    const { tasks: list } = (await request(user, route)).body;
+    assert.deepEqual(list.map((t: {id:string}) => t.id), tasks.slice(1).reverse().map(t => t.id));
+    assert.deepEqual(list[0].proposalIds, proposalIds);
+    assert.equal(list[0].canStop, user === owner || user === editor);
+    assert.deepEqual(list[1].proposalIds, []);
+    assert.equal(list[1].canStop, false);
+    assert.deepEqual((await request(user, route + '/' + latest.id)).body, list[0]);
+  }
+  await request(outsider, route, undefined, 403);
 });

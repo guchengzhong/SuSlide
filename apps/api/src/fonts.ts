@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { metricFontFamily, metricFontNames } from '@mappt/document';
-export { measureFontText as measurePreviewText } from '@mappt/document';
+import { metricFontFamily, metricFontNames } from '@suslide/document';
+export { measureFontText as measurePreviewText } from '@suslide/document';
 
 export const fontDirectory=path.resolve(import.meta.dirname,'../../web/public/fonts');
 export const previewFontFamily=metricFontFamily;

@@ -1,0 +1,25 @@
+.draft-progress { margin: 8px 0; padding: 9px; border: 1px solid #d8c7ec; background: #f6f0fc; color: #593181; border-radius: 5px; font-size: 12px; }
+.draft-progress > div { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.draft-progress p { margin: 6px 0; line-height: 1.4; }
+.draft-progress small { color: #777080; }
+.draft-progress button { display: block; margin-top: 8px; padding: 5px 8px; background: white; border: 1px solid #c9b2e0; color: #63368e; border-radius: 4px; cursor: pointer; }
+.draft-progress.conflict { border-color: #dbac90; background: #fff4e9; color: #824321; }
+.canvas-context .live-draft-indicator { color: #684190; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-pill.building { background: #eee2fc; color: #7039a6; }
+.status-pill.stopped { background: #f0edf4; color: #6c6477; }
+.ghost-overlay-container .ghost-element-highlight { pointer-events: none; cursor: default; }
+.ghost-overlay-container .ghost-badge { pointer-events: none; }
+.ghost-element-highlight.follow-single { animation: none; border-style: solid; border-width: 1.5px; background: rgba(139, 92, 246, 0.04); box-shadow: 0 0 0 1px rgba(139, 92, 246, 0.16); transition: opacity 0.45s ease; }
+.ghost-element-highlight.follow-single.faded { opacity: 0; }
+.ghost-element-highlight.follow-single .ghost-badge { top: -24px; padding: 2px 7px; font-size: 10px; border-radius: 3px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14); }
+.block-plan-region { position: absolute; pointer-events: none; box-sizing: border-box; border: 1.5px dashed rgba(109, 76, 163, 0.45); background: rgba(139, 92, 246, 0.025); border-radius: 3px; display: flex; align-items: flex-start; justify-content: flex-start; padding: 4px 6px; }
+.block-plan-region.active { border-color: rgba(109, 76, 163, 0.78); background: rgba(139, 92, 246, 0.05); }
+.block-plan-tag { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 2px; font-size: 10px; color: #5b3b82; background: rgba(246, 240, 252, 0.92); border: 1px solid rgba(182, 155, 224, 0.55); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.capsule-live-label { color: #7047a1; font-size: 11px; }
+.ghost-overlay-container .ghost-review-capsule { width: max-content; max-width: calc(100% - 32px); flex-wrap: wrap; border-radius: 14px; }
+.ghost-overlay-container .capsule-header { min-width: 0; flex: 1 1 180px; }
+.ghost-overlay-container .capsule-info { min-width: 0; flex: 1; }
+.ghost-overlay-container .capsule-meta-row { flex-wrap: wrap; }
+.ghost-overlay-container .capsule-actions { flex: 0 1 auto; flex-wrap: wrap; }
+.ghost-overlay-container .capsule-btn, .ghost-overlay-container .capsule-mode-tag, .capsule-live-label { white-space: nowrap; flex-shrink: 0; }
+.ghost-overlay-container .capsule-minimize-btn { flex-shrink: 0; }

@@ -8,8 +8,8 @@ import {
   SendToBack, Sparkles, Square, TextCursorInput, Trash2, Type, Underline, ZoomIn,
   ZoomOut, Link, Users, MessageSquare, History, ChartColumn, Table2, LayoutTemplate, Palette, Hash, Triangle, RectangleHorizontal, MoveUpRight, Cable, type LucideIcon,
 } from 'lucide-react';
-import type { Deck, Element, Geometry, Slide, Style } from '@mappt/document';
-import { layoutLabels, layoutSlots, attachedLine, imageOptions } from '@mappt/document';
+import type { Deck, Element, Geometry, Slide, Style } from '@suslide/document';
+import { hasTextBody, layoutLabels, layoutSlots, attachedLine, imageOptions } from '@suslide/document';
 import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import './Ribbon.css';
 
@@ -24,9 +24,9 @@ export type RibbonAction =
   | 'listBullet' | 'listNumber' | 'indentText' | 'outdentText'
   | 'cropImage' | 'replaceImage' | 'clearImage' | 'resetImage' | 'imageContain' | 'imageCover' | 'imageStretch'
   | 'restoreThemeStyle' | 'themeBackground' | 'editLogo' | 'editLayout' | 'resetLayout' | 'detachPlaceholder' | 'editTheme' | 'editFooter'
-  | 'presentStart' | 'presentCurrent' | 'presenter' | 'toggleNotes' | 'openProperties' | 'openAgent' | 'openComments' | 'openCollaboration'
+  | 'presentStart' | 'presentCurrent' | 'presenter' | 'toggleNotes' | 'openProperties' | 'openAgent' | 'openComments' | 'openCollaboration' | 'openDesignResources'
   | 'copyAgentPrompt' | 'reviewProposal' | 'returnFormal';
-export type SlideLayout = import('@mappt/document').LayoutName;
+export type SlideLayout = import('@suslide/document').LayoutName;
 export type ViewOptions = { grid: boolean; guides: boolean; rulers: boolean; snap: boolean; thumbnails: boolean; inspector: boolean; notes: boolean };
 export type PagePalette = { name: string; background: string; heading: string; text: string; accent: string };
 export const pagePalettes: PagePalette[] = [
@@ -78,7 +78,7 @@ export function Ribbon(p: Props) {
   const visibleTabs: readonly (readonly [Tab, string])[] = p.element?.type === 'chart' ? [...tabs.slice(0, 3), ['chart', '图表工具'], ...tabs.slice(3)] : p.element?.type === 'table' ? [...tabs.slice(0, 3), ['table', '表格工具'], ...tabs.slice(3)] : p.element?.type === 'image' ? [...tabs.slice(0, 3), ['picture', '图片格式'], ...tabs.slice(3)] : tabs;
   useEffect(() => { if (p.element?.type === 'chart') setTab('chart'); else if (p.element?.type === 'table') setTab('table'); else if (p.element?.type === 'image') setTab('picture'); else if (tab === 'picture' || tab === 'table' || tab === 'chart') setTab('home'); }, [p.element?.id, p.element?.type]);
   const trigger = useRef<HTMLElement | null>(null);
-  const textDisabled = p.readOnly || p.locked || p.element?.type !== 'text';
+  const textDisabled = p.readOnly || p.locked || !hasTextBody(p.element?.type);
   const objectDisabled = p.readOnly || !p.selectedCount || p.locked;
   const singleDisabled = p.readOnly || p.locked || !p.element || Boolean(p.element && attachedLine(p.element));
   const rotationDisabled = singleDisabled || p.element?.type === 'table' || p.element?.type === 'chart';
@@ -176,6 +176,7 @@ export function Ribbon(p: Props) {
         <Group title="文字与图片"><Button icon={Type} large disabled={p.readOnly} onClick={action('addText')}>文本</Button><Button icon={ImagePlus} large disabled={p.readOnly} onClick={action('addImage')}>图片</Button></Group>
         <Group title="表格"><Button icon={Table2} large disabled={p.readOnly} onClick={action('addTable')}>表格</Button></Group>
         <Group title="数据图表"><Button icon={ChartColumn} large disabled={p.readOnly} onClick={action('addChart')}>图表</Button></Group>
+        <Group title="设计资源"><Button icon={Layers} large disabled={p.readOnly} onClick={action('openDesignResources')}>设计资源</Button></Group>
         <Group title="基础形状"><div className="ribbon-stack"><Button icon={Square} disabled={p.readOnly} onClick={action('addRect')}>矩形</Button><Button icon={RectangleHorizontal} disabled={p.readOnly} onClick={action('addRoundRect')}>圆角矩形</Button></div><div className="ribbon-stack"><Button icon={Circle} disabled={p.readOnly} onClick={action('addEllipse')}>椭圆</Button><Button icon={Triangle} disabled={p.readOnly} onClick={action('addTriangle')}>三角形</Button></div></Group>
         <Group title="线条与连接"><div className="ribbon-stack"><Button icon={Minus} disabled={p.readOnly} onClick={action('addLine')}>直线</Button><Button icon={MoveUpRight} disabled={p.readOnly} onClick={action('addArrow')}>箭头</Button></div><Button icon={Cable} large disabled={p.readOnly || p.selectedCount !== 2} onClick={action('connectObjects')}>连接所选对象</Button></Group>
         <Group title="页眉与页脚"><Button icon={Hash} large disabled={p.readOnly} onClick={action('editFooter')}>页码与页脚</Button></Group>
@@ -230,7 +231,7 @@ export function Ribbon(p: Props) {
     {menu && <div className={`ribbon-popup ${menu.id === 'file' ? 'file-popup' : ''}`} style={{ left: menu.left, top: menu.top }} role="menu" aria-label={menu.id === 'file' ? '文件菜单' : menu.id === 'layouts' ? '新建页面版式' : '形状菜单'}>
       {menu.id === 'file' && <><div className="ribbon-popup-heading">演示文稿</div>{menuItem('新建演示文稿', FilePlus2, 'newDeck', !p.canCreateDocument)}{menuItem('导入 PPT（.pptx）…', FileInput, 'importPptx', !p.canCreateDocument || p.processing)}{menuItem('打开工作区文稿', FolderOpen, 'openDecks')}{menuItem('重命名文稿', TextCursorInput, 'renameDeck', p.readOnly)}<div className="ribbon-menu-divider" />{menuItem('立即保存', Save, 'save', false, 'Ctrl+S')}{menuItem('版本记录', History, 'versionHistory', p.processing)}{menuItem('导出 PPTX', Download, 'export', p.inPreview || p.processing)}{menuItem('导出 PDF', FileText, 'exportPdf', p.inPreview || p.processing)}{menuItem('固定版本分享', Link, 'openShare', !p.canShare || p.inPreview || p.processing)}</>}
       {menu.id === 'layouts' && <><div className="ribbon-popup-heading">新建幻灯片</div>{(Object.keys(layoutSlots) as SlideLayout[]).map(layout => <button role="menuitem" key={layout} onClick={() => { setMenu(null); p.onNewSlide(layout); }}><FilePlus2 size={15} /><span>{layoutLabels[layout]}</span></button>)}</>}
-      {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}</>}
+      {menu.id === 'shapes' && <>{menuItem('矩形', Square, 'addRect', p.readOnly)}{menuItem('椭圆', Circle, 'addEllipse', p.readOnly)}{menuItem('圆角矩形', RectangleHorizontal, 'addRoundRect', p.readOnly)}{menuItem('三角形', Triangle, 'addTriangle', p.readOnly)}{menuItem('直线', Minus, 'addLine', p.readOnly)}{menuItem('箭头', MoveUpRight, 'addArrow', p.readOnly)}{menuItem('连接所选对象', Cable, 'connectObjects', p.readOnly || p.selectedCount !== 2)}<div className="ribbon-menu-divider" />{menuItem('设计资源（图标与科研图示）…', Layers, 'openDesignResources', p.readOnly)}</>}
     </div>}
   </div>;
 }

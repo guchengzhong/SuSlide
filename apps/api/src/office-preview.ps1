@@ -4,7 +4,7 @@ using System;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-public static class MapptObjectMatte {
+public static class SuSlideObjectMatte {
  public static int[] Save(string whiteFile,string blackFile,string output) {
   using(var white=new Bitmap(whiteFile)) using(var black=new Bitmap(blackFile)) {
    int w=white.Width,h=white.Height;

@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $app=$null;$presentation=$null;$alerts=$null;$security=$null;$directory=$null
 try {
   $initial=[Console]::ReadLine() | ConvertFrom-Json
-  $directory=Join-Path ([IO.Path]::GetTempPath()) ('mappt-file-preview-'+[guid]::NewGuid().ToString('N'))
+  $directory=Join-Path ([IO.Path]::GetTempPath()) ('suslide-file-preview-'+[guid]::NewGuid().ToString('N'))
   [void][IO.Directory]::CreateDirectory($directory)
   $app=New-Object -ComObject KWPP.Application
   $alerts=$app.DisplayAlerts;$app.DisplayAlerts=1
@@ -35,7 +35,7 @@ try {
         $white=Join-Path $directory 'white.png';$black=Join-Path $directory 'black.png';$file=Join-Path $directory 'object.png'
         $slide.Background.Fill.ForeColor.RGB=0xFFFFFF;$slide.Export($white,'PNG',2560,1440)
         $slide.Background.Fill.ForeColor.RGB=0;$slide.Export($black,'PNG',2560,1440)
-        $box=[MapptObjectMatte]::Save($white,$black,$file);$root.Visible=0
+        $box=[SuSlideObjectMatte]::Save($white,$black,$file);$root.Visible=0
         if($null -ne $text){$shape.TextFrame.TextRange.Text=$text}
         $bytes=[IO.File]::ReadAllBytes($file);$total+=$bytes.Length
         if($total -gt 16777216){throw 'Preview limit exceeded'}

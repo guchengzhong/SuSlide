@@ -1,5 +1,7 @@
+import { officeImageBlob } from './image.ts';
 import type { MemberRole, User } from '../../api/src/auth.ts';
-export type Session = { user: User; workspaces: { id: string; name: string; role: MemberRole }[] };
+import { RenderCache } from '../../../packages/document/src/renderCache.ts';
+export type Session = { user: User; capabilities?: { binaryPptxImport?: boolean }; workspaces: { id: string; name: string; role: MemberRole }[] };
 let activeUserId: string | null = null;
 export function setApiUser(id: string | null) { activeUserId = id; }
 export class ApiError extends Error {
@@ -11,20 +13,32 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   if (!response.ok) { if (response.status === 401 && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event('mappt.auth.expired')); throw new ApiError(response.status, body.message ?? '请求失败', body); }
   return body;
 }
-const images = new Map<string, Promise<HTMLImageElement>>();
-export function clearAssetCache() { images.clear(); }
-export function assetImage(id: string): Promise<HTMLImageElement> {
-  const existing = images.get(id);
-  if (existing) return existing;
+const images = new RenderCache<HTMLImageElement>(64 * 1024 * 1024, image => 4 * image.naturalWidth * image.naturalHeight);
+const loadingImages = new Map<string, Promise<HTMLImageElement>>();
+export function clearAssetCache() { images.clear(); loadingImages.clear(); }
+export function assetImage(id: string, cameraExif = true): Promise<HTMLImageElement> {
+  const key = (cameraExif ? 'camera:' : 'office:') + id;
+  const existing = images.get(key);
+  if (existing) return Promise.resolve(existing);
+  const loading = loadingImages.get(key);
+  if (loading) return loading;
   const promise = (async () => {
     const response = await fetch(`/api/assets/${id}`, { credentials: 'same-origin' });
     if (!response.ok) throw new Error('图片加载失败');
-    const url = URL.createObjectURL(await response.blob());
+    const blob = await response.blob();
+    const url = URL.createObjectURL(cameraExif ? blob : await officeImageBlob(blob));
     const image = new window.Image();
     try { await new Promise<void>((resolve, reject) => { image.onload = () => resolve(); image.onerror = reject; image.src = url; }); }
     finally { URL.revokeObjectURL(url); }
     return image;
   })();
-  images.set(id, promise); void promise.catch(() => images.delete(id));
+  loadingImages.set(key, promise);
+  void promise.then(image => {
+    if (loadingImages.get(key) !== promise) return;
+    loadingImages.delete(key);
+    images.set(key, image);
+  }, () => {
+    if (loadingImages.get(key) === promise) loadingImages.delete(key);
+  });
   return promise;
 }

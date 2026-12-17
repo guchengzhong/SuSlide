@@ -1,14 +1,15 @@
+import { apiBase as base } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import JSZip from 'jszip';
-import { applyBatch, createTable, dependenciesFor, newDeck, type Deck, type Operation, type TableCellStyle } from '@mappt/document';
-import { exportPptx } from '@mappt/pptx';
+import { applyBatch, createTable, dependenciesFor, newDeck, type Deck, type Operation, type TableCellStyle } from '@suslide/document';
+import { exportPptx } from '@suslide/pptx';
 import { importPptx } from '../packages/pptx/src/import.ts';
 import { ns, readXml } from '../packages/pptx/src/archive.ts';
 import { pool } from '../apps/api/src/store.ts';
 
-const base = 'http://127.0.0.1:3001', origin = 'http://localhost:5173';
+const origin = 'http://localhost:5173';
 const users: { id: string; workspaceId: string; cookie: string }[] = [], sources: string[] = [];
 type User = typeof users[number];
 let owner: User, viewer: User, bytes: Buffer;

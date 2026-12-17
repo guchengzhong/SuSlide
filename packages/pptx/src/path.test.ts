@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 
 test('矢量路径、透明描边框和双端箭头导出为原生 Office 几何，文字不栅格化',async()=>{

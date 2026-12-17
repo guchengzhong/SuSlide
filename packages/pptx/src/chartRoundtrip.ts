@@ -1,7 +1,7 @@
-import path from 'node:path';
 import type JSZip from 'jszip';
-import { chartSeriesKind, chartSeriesMarkers, type Chart } from '@mappt/document';
-import { loadPptx, ns, readXml, relationships, resolvePart, serializeXml } from './archive.ts';
+import type { JSZipObject } from 'jszip';
+import { chartSeriesKind, chartSeriesMarkers, type Chart } from '@suslide/document';
+import { referenceCount, loadPptx, ns, readXml, relationships, resolvePart, serializeXml } from './archive.ts';
 import { readOfficeEntry, xmlChildren as children, xmlChild as child, xmlDescendant as descendant, xmlElements } from './officeXml.ts';
 
 const chartNamespace = 'http://schemas.openxmlformats.org/drawingml/2006/chart';
@@ -15,14 +15,6 @@ function range(formula: string, values: (string | number)[]): CellUpdate[] | nul
   const sheet = (match[1] ?? match[2]).replaceAll("''", "'"), x1 = columnNumber(match[3]), y1 = Number(match[4]), x2 = columnNumber(match[5] ?? match[3]), y2 = Number(match[6] ?? match[4]);
   if (/[\[\]]/.test(sheet) || x2 < x1 || y2 < y1 || x2 > 16384 || y2 > 1048576 || x1 !== x2 && y1 !== y2 || (x2 - x1 + 1) * (y2 - y1 + 1) !== values.length) return null;
   return values.map((value, i) => ({ sheet, address: columnName(x1 === x2 ? x1 : x1 + i) + (y1 === y2 ? y1 : y1 + i), value }));
-}
-async function referenceCount(zip: JSZip, target: string) {
-  let count = 0;
-  for (const name of Object.keys(zip.files).filter(name => name.endsWith('.rels'))) {
-    const owner = name === '_rels/.rels' ? '' : path.posix.join(path.posix.dirname(path.posix.dirname(name)), path.posix.basename(name).slice(0, -5));
-    count += (await relationships(zip, owner)).filter(r => !r.external && resolvePart(owner, r.target) === target).length;
-  }
-  return count;
 }
 function setFill(doc: Document, parent: Element, color: string | undefined) {
   for (const fill of xmlElements(parent).filter(n => ['solidFill', 'noFill', 'gradFill', 'pattFill', 'blipFill'].includes(n.localName))) parent.removeChild(fill);
@@ -39,12 +31,12 @@ function usesColor(owner: Element | undefined, expected: string, palette: string
 }
 
 /** Change chart caches and their workbook cells without replacing the animated drawing object. */
-export async function patchNativeChartData(zip: JSZip, slidePart: string, frame: Element, before: Chart, after: Chart): Promise<boolean> {
+export async function patchNativeChartData(zip: JSZip, slidePart: string, frame: Element, before: Chart, after: Chart, referenceTargets: WeakMap<JSZipObject,string[]>): Promise<boolean> {
   if (before.series.length !== after.series.length || before.series.some((s, i) => s.id !== after.series[i].id || chartSeriesKind(before, i) !== chartSeriesKind(after, i) || chartSeriesMarkers(before, i) !== chartSeriesMarkers(after, i))) return false;
   const reference = descendant(frame, 'chart')?.getAttributeNS(ns.r, 'id'), relation = (await relationships(zip, slidePart)).find(r => r.id === reference && !r.external && r.type.endsWith('/chart'));
   if (!relation || Array.from(frame.ownerDocument.getElementsByTagNameNS(chartNamespace, 'chart')).filter(n => n.getAttributeNS(ns.r, 'id') === reference).length !== 1) return false;
   const part = resolvePart(slidePart, relation.target);
-  if (await referenceCount(zip, part) !== 1) return false;
+  if (await referenceCount(zip, part, referenceTargets) !== 1) return false;
   const doc = await readXml(zip, part), plot = descendant(doc, 'plotArea'), types = xmlElements(plot).filter(n => n.localName.endsWith('Chart')), series = types.flatMap(t => children(t, 'ser'));
   if (series.length !== after.series.length || types.some(t => !['barChart', 'lineChart', 'pieChart'].includes(t.localName)) || (before.options.kind === 'combo' ? types.length !== 2 : types.length !== 1)) return false;
   const updates: CellUpdate[] = [], protectedCells = new Set<string>(), expectedValues = new Map<string, string | number>();
@@ -65,23 +57,35 @@ export async function patchNativeChartData(zip: JSZip, slidePart: string, frame:
       }
     }
   }
-  function updateCache(owner: Element | undefined, values: (string | number)[]) {
-    const cache = descendant(owner, 'numCache') ?? descendant(owner, 'strCache') ?? child(owner, 'numLit') ?? child(owner, 'strLit');
+  function updateCache(owner: Element | undefined, oldValues: (string | number)[], values: (string | number)[]) {
+    const cache = descendant(owner, 'numCache') ?? descendant(owner, 'strCache') ?? descendant(owner, 'multiLvlStrCache') ?? descendant(owner, 'numLit') ?? descendant(owner, 'strLit');
     if (!cache) return false;
-    const points = children(cache, 'pt'), indices = points.map(p => Number(p.getAttribute('idx')));
+    const pointContainer = cache.localName === 'multiLvlStrCache' ? child(cache, 'lvl') : cache;
+    if (!pointContainer) return false;
+    const points = children(pointContainer, 'pt'), indices = points.map(p => Number(p.getAttribute('idx')));
     if (points.length !== values.length || new Set(indices).size !== values.length || indices.some(i => !Number.isInteger(i) || i < 0 || i >= values.length)) return false;
     const formula = descendant(owner, 'f')?.textContent;
-    if (formula) { const cells = range(formula, values); if (!cells || cells.some(c => protectedCells.has(key(c)) || owner?.localName === 'tx' && expectedValues.has(key(c)))) return false; updates.push(...cells); }
-    for (const point of points) { const value = child(point, 'v'); if (!value) return false; value.textContent = String(values[Number(point.getAttribute('idx'))]); }
+    if (formula) {
+      const cells = range(formula, values);
+      if (!cells) return false;
+      const changed = cells.filter((c, index) => c.value !== oldValues[index]);
+      if (changed.some(c => protectedCells.has(key(c)) || owner?.localName === 'tx' && expectedValues.has(key(c)))) return false;
+      updates.push(...changed);
+    }
+    for (const point of points) {
+      const value = child(point,'v'), index = Number(point.getAttribute('idx'));
+      if (!value) return false;
+      if (values[index] !== oldValues[index]) value.textContent = String(values[index]);
+    }
     return true;
   }
   for (const [i, s] of series.entries()) {
     const old = before.series[i], next = after.series[i], kind = chartSeriesKind(after, i);
-    if (old.values.some((value, index) => value !== next.values[index]) && !updateCache(child(s, 'val'), next.values)) return false;
+    if (old.values.some((value, index) => value !== next.values[index]) && !updateCache(child(s, 'val'), old.values, next.values)) return false;
     if (old.name !== next.name) {
       const title = child(s, 'tx'), literal = child(title, 'v');
       if (literal) literal.textContent = next.name;
-      else if (!updateCache(title, [next.name])) return false;
+      else if (!updateCache(title, [old.name], [next.name])) return false;
     }
     if (old.color !== next.color && kind !== 'pie') {
       let props = child(s, 'spPr'); if (!props) { props = doc.createElementNS(chartNamespace, 'c:spPr'); s.insertBefore(props, child(s, 'invertIfNegative') ?? child(s, 'marker') ?? child(s, 'explosion') ?? child(s, 'dPt') ?? child(s, 'dLbls') ?? child(s, 'cat') ?? child(s, 'val') ?? null); }
@@ -110,35 +114,47 @@ export async function patchNativeChartData(zip: JSZip, slidePart: string, frame:
       if (marker && !xmlElements(marker).length) entry.removeChild(marker);
       if (xmlElements(entry).every(n => n.localName === 'idx')) s.removeChild(entry);
     }
+    if (kind !== 'pie' && old.pointColors?.some(Boolean) && !next.pointColors?.some(Boolean)) {
+      const group = s.parentNode as Element | null;
+      if (group && children(group, 'ser').length === 1) {
+        const vary = child(group, 'varyColors');
+        if (vary && ['1', 'true'].includes(vary.getAttribute('val') ?? '')) vary.setAttribute('val', '0');
+      }
+    }
   }
   let workbookPart: string | undefined, workbookBytes: Uint8Array | undefined;
   if (updates.length) {
-    const extId = descendant(doc, 'externalData')?.getAttributeNS(ns.r, 'id'), workbookRelation = (await relationships(zip, part)).find(r => r.id === extId && !r.external && r.type.endsWith('/package'));
-    if (!workbookRelation) return false;
-    workbookPart = resolvePart(part, workbookRelation.target);
-    if (!workbookPart.endsWith('.xlsx') || await referenceCount(zip, workbookPart) !== 1) return false;
-    const book = await loadPptx(await readOfficeEntry(zip.file(workbookPart)!, 25 * 1024 * 1024)), root = (await relationships(book, '')).find(r => !r.external && r.type.endsWith('/officeDocument'));
-    if (!root) return false;
-    const bookPart = resolvePart('', root.target), workbook = await readXml(book, bookPart), rels = await relationships(book, bookPart), sheets = new Map<string, { part: string; doc: Document }>(), written = new Map<string, string | number>();
-    for (const update of updates) {
-      const address = key(update), previous = written.get(address);
-      if (previous !== undefined && previous !== update.value) return false;
-      written.set(address, update.value);
-      let sheet = sheets.get(update.sheet);
-      if (!sheet) {
-        const entry = children(descendant(workbook, 'sheets'), 'sheet').find(n => n.getAttribute('name') === update.sheet), rel = rels.find(r => r.id === entry?.getAttributeNS(ns.r, 'id') && !r.external && r.type.endsWith('/worksheet'));
-        if (!rel) return false;
-        const part = resolvePart(bookPart, rel.target); sheet = { part, doc: await readXml(book, part) }; sheets.set(update.sheet, sheet);
+    const extNode = descendant(doc, 'externalData');
+    const chartRels = await relationships(zip, part);
+    const hasWorkbookLink = Boolean(extNode) || chartRels.some(r => r.type.endsWith('/package') || r.type.endsWith('/oleObject') || (r.external && !r.type.endsWith('/hyperlink')));
+    if (hasWorkbookLink) {
+      const extId = extNode?.getAttributeNS(ns.r, 'id'), workbookRelation = chartRels.find(r => r.id === extId && !r.external && r.type.endsWith('/package'));
+      if (!workbookRelation) return false;
+      workbookPart = resolvePart(part, workbookRelation.target);
+      if (!workbookPart.endsWith('.xlsx') || await referenceCount(zip, workbookPart, referenceTargets) !== 1) return false;
+      const book = await loadPptx(await readOfficeEntry(zip.file(workbookPart)!, 25 * 1024 * 1024)), root = (await relationships(book, '')).find(r => !r.external && r.type.endsWith('/officeDocument'));
+      if (!root) return false;
+      const bookPart = resolvePart('', root.target), workbook = await readXml(book, bookPart), rels = await relationships(book, bookPart), sheets = new Map<string, { part: string; doc: Document }>(), written = new Map<string, string | number>();
+      for (const update of updates) {
+        const address = key(update), previous = written.get(address);
+        if (previous !== undefined && previous !== update.value) return false;
+        written.set(address, update.value);
+        let sheet = sheets.get(update.sheet);
+        if (!sheet) {
+          const entry = children(descendant(workbook, 'sheets'), 'sheet').find(n => n.getAttribute('name') === update.sheet), rel = rels.find(r => r.id === entry?.getAttributeNS(ns.r, 'id') && !r.external && r.type.endsWith('/worksheet'));
+          if (!rel) return false;
+          const part = resolvePart(bookPart, rel.target); sheet = { part, doc: await readXml(book, part) }; sheets.set(update.sheet, sheet);
+        }
+        const cell = Array.from(sheet.doc.getElementsByTagNameNS(sheetNamespace, 'c')).find(n => n.getAttribute('r') === update.address);
+        // Formula-backed or missing cells need a fuller workbook editor; do not replace them silently.
+        if (!cell || child(cell, 'f')) return false;
+        for (const old of xmlElements(cell).filter(n => ['v', 'is'].includes(n.localName))) cell.removeChild(old);
+        if (typeof update.value === 'number') { cell.removeAttribute('t'); const v = sheet.doc.createElementNS(sheetNamespace, 'v'); v.textContent = String(update.value); cell.appendChild(v); }
+        else { cell.setAttribute('t', 'inlineStr'); const str = sheet.doc.createElementNS(sheetNamespace, 'is'), text = sheet.doc.createElementNS(sheetNamespace, 't'); text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); text.textContent = update.value; str.appendChild(text); cell.appendChild(str); }
       }
-      const cell = Array.from(sheet.doc.getElementsByTagNameNS(sheetNamespace, 'c')).find(n => n.getAttribute('r') === update.address);
-      // Formula-backed or missing cells need a fuller workbook editor; do not replace them silently.
-      if (!cell || child(cell, 'f')) return false;
-      for (const old of xmlElements(cell).filter(n => ['v', 'is'].includes(n.localName))) cell.removeChild(old);
-      if (typeof update.value === 'number') { cell.removeAttribute('t'); const v = sheet.doc.createElementNS(sheetNamespace, 'v'); v.textContent = String(update.value); cell.appendChild(v); }
-      else { cell.setAttribute('t', 'inlineStr'); const str = sheet.doc.createElementNS(sheetNamespace, 'is'), text = sheet.doc.createElementNS(sheetNamespace, 't'); text.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); text.textContent = update.value; str.appendChild(text); cell.appendChild(str); }
+      for (const sheet of sheets.values()) book.file(sheet.part, serializeXml(sheet.doc));
+      workbookBytes = await book.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
     }
-    for (const sheet of sheets.values()) book.file(sheet.part, serializeXml(sheet.doc));
-    workbookBytes = await book.generateAsync({ type: 'uint8array', compression: 'DEFLATE' });
   }
   if (workbookPart && workbookBytes) zip.file(workbookPart, workbookBytes);
   zip.file(part, serializeXml(doc));

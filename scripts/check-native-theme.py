@@ -7,7 +7,7 @@ import subprocess
 root = Path(__file__).resolve().parent.parent
 output = root / '.local/native-theme'; output.mkdir(parents=True, exist_ok=True)
 generator = r'''
-import {writeFileSync} from 'node:fs';import {applyBatch,defaultStyle,dependenciesFor,makeElement,newDeck,themes} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {writeFileSync} from 'node:fs';import {applyBatch,defaultStyle,dependenciesFor,makeElement,newDeck,themes} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 const base=newDeck('native_theme','Native theme acceptance','slide');const elements=[makeElement({id:'heading',type:'text',text:'Native theme colors',geometry:{x:80,y:70,width:1100,height:80,rotation:0},style:{...defaultStyle,fontSizePt:36,bold:true}}),makeElement({id:'themed',type:'rect',geometry:{x:100,y:250,width:250,height:200,rotation:0},style:{...defaultStyle,theme:{fill:'accent',stroke:'accent'}}}),makeElement({id:'locked',type:'rect',locked:true,geometry:{x:500,y:250,width:250,height:200,rotation:0}}),makeElement({id:'custom',type:'rect',geometry:{x:900,y:250,width:250,height:200,rotation:0},style:{...defaultStyle,fill:'#A80012'}})];
 const theme={...themes[3],fonts:{heading:'Arial',body:'Noto Sans CJK SC'}};const ops=[...elements.map(element=>({type:'addElement',slideId:'slide',element})),{type:'setTheme',theme}];const deck=applyBatch(base,{idempotencyKey:'native_theme',readSet:dependenciesFor(base,ops),ops}).deck;writeFileSync('.local/native-theme/source.pptx',await exportPptx(deck,new Map()));
 '''
@@ -24,7 +24,7 @@ print('Opening isolated theme fixture in WPS…', flush=True)
 first = powershell(r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-theme-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-theme-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0);$S=$P.Slides.Item(1)

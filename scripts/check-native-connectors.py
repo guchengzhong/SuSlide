@@ -9,7 +9,7 @@ root = Path(__file__).resolve().parent.parent
 output = root / '.local/native-connectors'; output.mkdir(parents=True, exist_ok=True)
 generator = r'''
 import {writeFileSync} from 'node:fs';
-import {applyBatch,dependenciesFor,makeElement,newDeck} from '@mappt/document';
+import {applyBatch,dependenciesFor,makeElement,newDeck} from '@suslide/document';
 import {exportPptx} from './packages/pptx/src/index.ts';
 const empty=newDeck('native_connectors','Native connector acceptance','slide');
 const elements=[makeElement({id:'round',name:'Round rectangle',type:'roundRect',geometry:{x:100,y:100,width:200,height:100,rotation:0}}),makeElement({id:'triangle',type:'triangle',geometry:{x:600,y:300,width:200,height:100,rotation:0}}),makeElement({id:'ellipse',type:'ellipse',geometry:{x:100,y:450,width:200,height:100,rotation:0}}),makeElement({id:'image',type:'image',assetId:'asset',image:{crop:{x:0,y:0,width:1,height:1},fit:'contain'},geometry:{x:900,y:100,width:100,height:200,rotation:0}}),makeElement({id:'line',type:'line',connector:{start:{objectId:'round',anchor:'right'},end:{objectId:'triangle',anchor:'left'},endArrow:true}}),makeElement({id:'image_line',type:'line',connector:{start:{objectId:'ellipse',anchor:'left'},end:{objectId:'image',anchor:'bottom'},endArrow:false}}),makeElement({id:'free',type:'line',connector:{start:{x:900,y:550},end:{x:700,y:500},endArrow:true}})];
@@ -25,7 +25,7 @@ source = subprocess.check_output(['wslpath', '-w', str(output / 'source.pptx')],
 ps = r'''
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding
 $ErrorActionPreference="Stop"
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ("mappt-native-connectors-"+[guid]::NewGuid().ToString("N"));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ("suslide-native-connectors-"+[guid]::NewGuid().ToString("N"));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir "source.pptx";$Saved=Join-Path $Dir "edited.pptx"
 [IO.File]::Copy('__SOURCE__',$Input,$true)
 $App=$null;$P=$null;$Alerts=$null

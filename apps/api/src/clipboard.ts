@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { DocumentError } from '@mappt/document';
+import { DocumentError } from '@suslide/document';
 import { z } from 'zod';
 import type { Access } from './auth.ts';
 

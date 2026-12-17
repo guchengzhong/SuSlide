@@ -1,4 +1,4 @@
-import type { ResolvedRunStyle } from '@mappt/document';
+import type { ResolvedRunStyle } from '@suslide/document';
 
 const context = document.createElement('canvas').getContext('2d')!;
 const widths = new Map<string, number>();

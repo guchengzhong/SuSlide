@@ -3,7 +3,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 
-const config = JSON.parse(fs.readFileSync('/home/gujing/.config/mappt-connect/default.json', 'utf8'));
+const config = JSON.parse(fs.readFileSync('/home/gujing/.config/suslide-connect/default.json', 'utf8'));
 
 const client = new Client({ name: 'cleanup-agent', version: '1.0.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl), {
@@ -58,7 +58,7 @@ const applyRes = await fetch(`http://127.0.0.1:3001/api/proposals/${proposalRes.
   method: 'POST',
   headers: {
     'Content-Type': 'application/json',
-    'Authorization': `Bearer ${process.env.MAPPT_EDITOR_TOKEN}`
+    'Authorization': `Bearer ${process.env.SUSLIDE_EDITOR_TOKEN}`
   },
   body: JSON.stringify({ idempotencyKey: `apply_clean_${crypto.randomBytes(4).toString('hex')}` })
 });

@@ -5,14 +5,14 @@ import crypto from 'node:crypto';
 import pg from 'pg';
 
 // 1. 读取配置文件
-const configPath = '/home/gujing/.config/mappt-connect/default.json';
+const configPath = '/home/gujing/.config/suslide-connect/default.json';
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
 console.log('=== 子Agent：开始制作《大江大湖大武汉 · 英雄之城》5页精致演示文稿 ===');
 console.log('目标文稿 ID:', config.deckId);
 
 // 2. 连接 MCP Client
-const client = new Client({ name: 'mappt-wuhan-agent', version: '1.0.0' });
+const client = new Client({ name: 'suslide-wuhan-agent', version: '1.0.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl), {
   requestInit: { headers: { Authorization: `Bearer ${config.token}` } }
 }));
@@ -316,7 +316,7 @@ await client.close();
 console.log('\n=== Step 6: 触发免审核自动采纳流程 (Auto-Approve) ===');
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const proposalId = proposalRes.proposalId;
-const editorToken = process.env.MAPPT_EDITOR_TOKEN;
+const editorToken = process.env.SUSLIDE_EDITOR_TOKEN;
 
 const applyKey = `auto_apply_${crypto.randomBytes(4).toString('hex')}`;
 const response = await fetch(`http://127.0.0.1:3001/api/proposals/${proposalId}/apply`, {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBatch, defaultFooter, dependenciesFor, dependencyValue, footerElements, footerSchema, makeElement, newDeck, type Deck, type Operation } from './index.ts';
+import { applyBatch, defaultFooter, normalizeParagraphs, parseDeck, dependenciesFor, dependencyValue, footerElements, footerSchema, makeElement, newDeck, type Deck, type Operation } from './index.ts';
 function apply(deck: Deck, ops: Operation[]) { return applyBatch(deck, { idempotencyKey: 'footer_test', readSet: dependenciesFor(deck, ops), ops }); }
 const footer = { ...defaultFooter, text: '项目计划 · 内部讨论', showSlideNumber: true };
 test('整稿页脚不改正文对象，旧文稿默认关闭，首页隐藏，排序后重新计算页码', () => {
@@ -32,4 +32,22 @@ test('页脚拒绝溢出/多行/非法字号；派生对象 ID 避开用户内�
   const deck = newDeck('collision', 'ID', 'slide');
   const result = apply(deck, [{ type: 'setFooter', footer: { ...footer, showOnFirstSlide: true } }, { type: 'addElement', slideId: 'slide', element: makeElement({ id: 'mappt_footer_slide', type: 'text' }) }]).deck;
   assert.equal(footerElements(result, result.slides[0])[0].element.id, 'mappt_footer_slide_1');
+});
+
+test('原生页码随真实顺序更新并可撤销，单页历史投影与普通数字文本使用原值', () => {
+  const base = newDeck('fields','页码','cover');
+  base.firstSlideNumber = 7;
+  const label = makeElement({id:'label',type:'text',paragraphs:[{runs:[{text:'第 '},{text:'8',field:'slideNumber'},{text:' 页 · 2026'}]}]});
+  const { deck } = apply(base,[{type:'addSlide',slideId:'body',name:'正文',elements:[label,makeElement({id:'old_number',type:'text',text:'8'})]}]);
+  assert.equal(deck.slides[1].elements[0].text,'第 8 页 · 2026');
+  assert.equal(parseDeck({...deck,slides:[deck.slides[1]]}).slides[0].elements[0].text,'第 8 页 · 2026');
+  const moved = apply(deck,[{type:'reorderSlides',slideIds:['body','cover']}]);
+  const updated = moved.deck.slides[0].elements[0];
+  assert.equal(updated.text,'第 7 页 · 2026');
+  assert.equal(updated.fieldVersions.text,deck.slides[1].elements[0].fieldVersions.text+1);
+  assert.equal(normalizeParagraphs(updated.paragraphs!,updated)[0].runs[1].field,'slideNumber');
+  assert.equal(moved.deck.slides[0].elements[1].text,'8');
+  const restored = applyBatch(moved.deck,{idempotencyKey:'undo',readSet:moved.undoReadSet,ops:moved.inverse},{restore:true}).deck;
+  assert.equal(restored.slides[1].elements[0].text,'第 8 页 · 2026');
+  assert.equal(restored.slides[1].elements[0].paragraphs![0].runs[1].field,'slideNumber');
 });

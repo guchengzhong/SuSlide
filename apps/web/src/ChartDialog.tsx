@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChartColumn, X } from 'lucide-react';
-import { chartEditOperations, chartKindLabels, chartSchema, chartSeriesKind, chartSeriesMarkers, chartSvg, chartThemeColors, createChart, parseChartTsv, themeOptions, themedStyle, type ChartOptions, type Deck, type ElementInput, type Operation } from '@mappt/document';
+import { chartEditOperations, chartKindLabels, chartSchema, chartSeriesKind, chartSeriesMarkers, chartSvg, chartThemeColors, createChart, parseChartTsv, themeOptions, themedStyle, type ChartOptions, type Deck, type ElementInput, type Operation } from '@suslide/document';
 import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import { uid } from './useWorkspace.ts';
 type Props = { deck: Deck; slideId: string; element?: ElementInput; initialSeriesId?: string; onClose: () => void; onApply: (ops: Operation[], base: Deck) => Promise<boolean> };

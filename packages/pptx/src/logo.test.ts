@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, defaultLogoBox, dependenciesFor, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, defaultLogoBox, dependenciesFor, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 test('整稿 Logo 导出为原生图片，首页隐藏、透明度、适应留白与原图字节保留', async () => {
   const empty = newDeck('logo_export', 'Logo', 'first');

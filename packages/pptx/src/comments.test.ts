@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
-import type { PresentationComment } from './comments.ts';
+import { addPresentationComments, type PresentationComment } from './comments.ts';
 const comment = (values: Partial<PresentationComment> = {}): PresentationComment => ({ slideId: 'first', threadId: 'discussion', text: '中文 & <建议>\n第二行', authorId: 'a', authorName: '甲 & "成员"', createdAt: '2026-10-29T06:03:27.357Z', resolved: false, reply: false, rootText: '原始建议', ...values });
 test('评论使用原生作者和评论部件，中文/换行/特殊字符与跨页作者序号保留，不添加正文形状', async () => {
   const base = newDeck('comment_export', '原生评论', 'first');
@@ -25,4 +25,19 @@ test('评论使用原生作者和评论部件，中文/换行/特殊字符与跨
   assert.match(types, /PartName="\/ppt\/commentAuthors.xml" ContentType="application\/vnd.openxmlformats-officedocument.presentationml.commentAuthors\+xml"/);
   assert.match(types, /PartName="\/ppt\/comments\/comment1.xml" ContentType="application\/vnd.openxmlformats-officedocument.presentationml.comments\+xml"/);
   for (const n of [1, 2]) assert.equal(await zip.file(`ppt/slides/slide${n}.xml`)!.async('string'), await plain.file(`ppt/slides/slide${n}.xml`)!.async('string'));
+});
+
+test('独立评论写入入口保留原包，且与标准导出的评论部件一致', async () => {
+  const deck = newDeck('comment_adapter', '批注', 'first');
+  const original = await exportPptx(deck, new Map());
+  assert.strictEqual(await addPresentationComments(original, deck, []), original);
+  assert.strictEqual(await addPresentationComments(original, deck, [comment({ slideId: 'removed' })]), original);
+
+  const posts = [comment(), comment({ authorId: 'b', authorName: '乙', reply: true, text: '回复' })];
+  const separate = await JSZip.loadAsync(await addPresentationComments(original, deck, posts));
+  const combined = await JSZip.loadAsync(await exportPptx(deck, new Map(), posts));
+  for (const name of ['ppt/commentAuthors.xml', 'ppt/comments/comment1.xml', '[Content_Types].xml',
+    'ppt/_rels/presentation.xml.rels', 'ppt/slides/_rels/slide1.xml.rels']) {
+    assert.deepEqual(await separate.file(name)!.async('nodebuffer'), await combined.file(name)!.async('nodebuffer'), name);
+  }
 });

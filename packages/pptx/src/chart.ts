@@ -1,6 +1,6 @@
 import type PptxGenJS from 'pptxgenjs';
 import type JSZip from 'jszip';
-import { chartSeriesKind, chartSeriesMarkers, chartSeriesOrder, type Deck, type Element } from '@mappt/document';
+import { chartSeriesKind, chartSeriesMarkers, chartSeriesOrder, type Deck, type Element } from '@suslide/document';
 import { ns, readXml, relationships, resolvePart, serializeXml } from './archive.ts';
 import { xmlChildren as children, xmlChild as child, xmlDescendant as descendant } from './officeXml.ts';
 export function addChart(slide: PptxGenJS.Slide, element: Element) {
@@ -78,6 +78,22 @@ export async function addChartFontMetadata(zip: JSZip, deck: Deck) {
         if (!child(line, 'grouping')) line.insertBefore(create('grouping', { val: 'standard' }), line.firstChild);
         let marker = child(line, 'marker'); if (!marker) { marker = create('marker'); line.insertBefore(marker, child(line, 'smooth') ?? child(line, 'axId') ?? null); }
         marker.setAttribute('val', children(line, 'ser').some(series => child(child(series, 'marker'), 'symbol')?.getAttribute('val') !== 'none') ? '1' : '0');
+      }
+      for (const pie of children(plot, 'pieChart')) {
+        const showPercent = chart.options.labels ? '1' : '0';
+        for (const labels of [...children(pie, 'dLbls'), ...children(pie, 'ser').flatMap(series => children(series, 'dLbls'))]) {
+          const point = child(labels, 'dLbl'), txPr = child(point, 'txPr'), pos = child(point, 'dLblPos');
+          if (txPr && child(labels, 'txPr')) labels.replaceChild(txPr.cloneNode(true), child(labels, 'txPr')!);
+          if (pos?.getAttribute('val') && child(labels, 'dLblPos')) child(labels, 'dLblPos')!.setAttribute('val', pos.getAttribute('val')!);
+          for (const target of [labels, ...children(labels, 'dLbl')]) {
+            const before = child(target, 'separator') ?? child(target, 'showLeaderLines') ?? child(target, 'leaderLines') ?? child(target, 'extLst') ?? null;
+            for (const [name, value] of [['showLegendKey', '0'], ['showVal', '0'], ['showCatName', '0'], ['showSerName', '0'], ['showPercent', showPercent], ['showBubbleSize', '0']] as const) {
+              let flag = child(target, name);
+              if (!flag) { flag = create(name); target.insertBefore(flag, before); }
+              flag.setAttribute('val', value);
+            }
+          }
+        }
       }
       const category = descendant(doc, 'catAx'), value = descendant(doc, 'valAx');
       for (const [axis, style] of [[category, chart.options.categoryTitleStyle], [value, chart.options.valueTitleStyle]] as const) {

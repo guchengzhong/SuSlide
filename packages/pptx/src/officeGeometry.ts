@@ -1,4 +1,4 @@
-import type { PathCommand, VectorPath } from '@mappt/document';
+import type { PathCommand, VectorPath } from '@suslide/document';
 
 import { xmlElements, xmlChildren as children, xmlChild as child } from './officeXml.ts';
 const point = (type: 'M' | 'L', x: number, y: number): PathCommand => ({ type, x, y });

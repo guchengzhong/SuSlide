@@ -11,7 +11,7 @@ paths=[subprocess.check_output(['wslpath','-w',str(f)],text=True).strip() for f 
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-tasks-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-tasks-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 function Tables($Shapes){foreach($S in $Shapes){if($S.Type -eq 6){Tables $S.GroupItems}elseif($S.HasTable -eq -1){$S}}}
 function Texts($Shapes){foreach($S in $Shapes){if($S.Type -eq 6){Texts $S.GroupItems}elseif($S.HasTextFrame -eq -1){[string]$S.TextFrame.TextRange.Text}}}
 try{

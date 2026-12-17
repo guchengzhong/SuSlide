@@ -6,4 +6,4 @@ if [[ -f .env ]]; then
     source .env
     set +a
 fi
-exec "${MAPPT_CODEX_BIN:-codex}" -p mappt-local -C "$PWD" "$@"
+exec "${SUSLIDE_CODEX_BIN:-codex}" -p suslide-local -C "$PWD" "$@"

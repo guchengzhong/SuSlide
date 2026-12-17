@@ -1,8 +1,9 @@
+import { maxPptxFileBytes } from './fileFormat.ts';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
-import JSZip from 'jszip';
+import JSZip, { type JSZipObject } from 'jszip';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
-import { DocumentError } from '@mappt/document';
+import { DocumentError } from '@suslide/document';
 import { readOfficeEntry, xmlElements } from './officeXml.ts';
 
 export const ns = {
@@ -44,7 +45,7 @@ export async function relationships(zip: JSZip, part: string): Promise<Relations
   return result;
 }
 export async function loadPptx(data: Uint8Array) {
-  if (data.byteLength > 25 * 1024 * 1024 || data[0] !== 80 || data[1] !== 75) throw new DocumentError(422, 'INVALID_PPTX', '请选择 25 MB 以内的 PPTX 文件');
+  if (data.byteLength > maxPptxFileBytes || data[0] !== 80 || data[1] !== 75) throw new DocumentError(422, 'INVALID_PPTX', '请选择 25 MB 以内的 PPTX 文件');
   let zip: JSZip;
   try { zip = await JSZip.loadAsync(data); } catch { throw new DocumentError(422, 'INVALID_PPTX', '文件不是有效的 PPTX 压缩包'); }
   const entries = Object.values(zip.files);
@@ -61,4 +62,19 @@ export async function loadPptx(data: Uint8Array) {
   }
   await readXml(zip, '[Content_Types].xml');
   return zip;
+}
+
+export async function referenceCount(zip: JSZip, target: string, known: WeakMap<JSZipObject, string[]>) {
+  let count = 0;
+  for (const entry of zip.file(/\.rels$/)) {
+    let targets = known.get(entry);
+    if (!targets) {
+      const name = entry.name;
+      const owner = name === '_rels/.rels' ? '' : path.posix.join(path.posix.dirname(path.posix.dirname(name)), path.posix.basename(name).slice(0, -5));
+      targets = (await relationships(zip, owner)).filter(r => !r.external).map(r => resolvePart(owner, r.target));
+      known.set(entry, targets);
+    }
+    for (const part of targets) if (part === target) count++;
+  }
+  return count;
 }

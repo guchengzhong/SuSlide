@@ -8,7 +8,7 @@ import zipfile
 root=Path(__file__).resolve().parent.parent
 out=root/'.local/native-data-layouts';out.mkdir(parents=True,exist_ok=True)
 js=r'''
-import {writeFileSync} from 'node:fs';import {applyBatch,createTable,dependenciesFor,layoutAdditions,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {writeFileSync} from 'node:fs';import {applyBatch,createTable,dependenciesFor,layoutAdditions,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 let n=0;const base=newDeck('native_data_layouts','Native data layouts','chart'),ops=[];
 for(const name of ['chart','table']){const layout={type:'data',slots:{title:`${name}_title`,body:`${name}_body`,data:`${name}_data`}};if(name==='table')ops.push({type:'addSlide',slideId:name,name},{type:'addElement',slideId:name,element:createTable('table_data',3,2,()=>`table_part_${++n}`,[['项目','数量'],['A','001'],['B','20']])});else ops.push(...layoutAdditions({id:name,elements:[]},layout,()=>`series_${++n}`));ops.push({type:'applyLayout',slideId:name,layout},{type:'setText',slideId:name,objectId:`${name}_title`,text:name==='chart'?'季度业务汇报':'业务数据明细'},{type:'setText',slideId:name,objectId:`${name}_body`,text:'原生数据元素\n可编辑导出'});}
 const deck=applyBatch(base,{idempotencyKey:'native_data_layouts',readSet:dependenciesFor(base,ops),ops}).deck;writeFileSync('.local/native-data-layouts/source.pptx',await exportPptx(deck,new Map()));
@@ -21,10 +21,10 @@ source=subprocess.check_output(['wslpath','-w',str(out/'source.pptx')],text=True
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Workbook=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-data-layouts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null;$Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-data-layouts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null;$Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0);$Counts=@();$Types=@()
-for($i=1;$i -le 2;$i++){$S=$P.Slides.Item($i);$Counts += [int]$S.Shapes.Placeholders.Count;if($S.Shapes.Placeholders.Count -ne 3 -or $S.CustomLayout.Name -ne 'Mappt_data'){throw 'Missing native data layout/placeholders'};$Name=@('chart','table')[$i-1];$Data=$S.Shapes.Item($Name+'_data');$Types += [int]$Data.PlaceholderFormat.Type;if([math]::Abs([double]$Data.Left-300) -gt .1 -or [math]::Abs([double]$Data.Width-588.75) -gt .1){throw 'Native data placeholder geometry changed'};$S.Export((Join-Path $Dir ($Name+'.png')),'PNG',1280,720)}
+for($i=1;$i -le 2;$i++){$S=$P.Slides.Item($i);$Counts += [int]$S.Shapes.Placeholders.Count;if($S.Shapes.Placeholders.Count -ne 3 -or $S.CustomLayout.Name -ne 'SuSlide_data'){throw 'Missing native data layout/placeholders'};$Name=@('chart','table')[$i-1];$Data=$S.Shapes.Item($Name+'_data');$Types += [int]$Data.PlaceholderFormat.Type;if([math]::Abs([double]$Data.Left-300) -gt .1 -or [math]::Abs([double]$Data.Width-588.75) -gt .1){throw 'Native data placeholder geometry changed'};$S.Export((Join-Path $Dir ($Name+'.png')),'PNG',1280,720)}
 $Chart=$P.Slides.Item(1).Shapes.Item('chart_data');if($Chart.HasChart -ne -1){throw 'Data placeholder is not native chart'};$Chart.Chart.ChartData.Activate();$Workbook=$Chart.Chart.ChartData.Workbook;$Workbook.Worksheets.Item(1).Range('B2').Value2=77;$Workbook.Close($true);$Workbook=$null
 $Table=$P.Slides.Item(2).Shapes.Item('table_data');if($Table.HasTable -ne -1){throw 'Data placeholder is not native table'};$Table.Table.Cell(2,2).Shape.TextFrame.TextRange.Text='009';$P.Slides.Item(1).Shapes.Item('chart_title').TextFrame.TextRange.Text='Data layout VERIFIED'
 $P.SaveAs($Saved,24);$P.Close();$P=$null;$P=$App.Presentations.Open($Saved,-1,0,0)

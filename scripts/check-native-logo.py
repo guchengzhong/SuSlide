@@ -13,7 +13,7 @@ def chunk(n, d): return struct.pack('>I',len(d))+n+d+struct.pack('>I',zlib.crc32
 row=b'\0'+b''.join(bytes([(230,50,50,255),(40,190,90,255),(45,90,220,255)][x//100]) for x in range(300))
 (out/'logo.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',300,100,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(row*100))+chunk(b'IEND',b''))
 js=r'''
-import {readFileSync,writeFileSync} from 'node:fs';import {applyBatch,defaultLogoBox,dependenciesFor,makeElement,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {readFileSync,writeFileSync} from 'node:fs';import {applyBatch,defaultLogoBox,dependenciesFor,makeElement,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 const base=newDeck('native_logo','Native Logo acceptance','first'),ops=[{type:'setLogo',logo:{assetId:'brand',box:defaultLogoBox,opacity:.5,showOnFirstSlide:false}},{type:'addElement',slideId:'first',element:makeElement({id:'body_first',type:'text',text:'Cover without logo'})},{type:'addSlide',slideId:'second',name:'Body',elements:[makeElement({id:'body_second',type:'text',text:'Shared Logo'})]}];const deck=applyBatch(base,{idempotencyKey:'logo',readSet:dependenciesFor(base,ops),ops}).deck;writeFileSync('.local/native-logo/source.pptx',await exportPptx(deck,new Map([['brand',{id:'brand',mime:'image/png',data:readFileSync('.local/native-logo/logo.png')}]])));
 '''
 r=subprocess.run(['node','--import','tsx','--input-type=module','--eval',js],cwd=root,capture_output=True,text=True,timeout=30);assert r.returncode==0,r.stderr
@@ -21,7 +21,7 @@ source=subprocess.check_output(['wslpath','-w',str(out/'source.pptx')],text=True
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-logo-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-logo-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0)

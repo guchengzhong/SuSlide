@@ -4,11 +4,11 @@ import json,subprocess,urllib.request,uuid,statistics
 from playwright.sync_api import sync_playwright,expect
 root=Path(__file__).resolve().parent.parent;env=dict(l.split('=',1) for l in (root/'.env').read_text().splitlines() if '=' in l)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
-def api(path,body=None):return json.loads(opener.open(urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'})).read())
+def api(path,body=None):return json.loads(opener.open(urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'})).read())
 workspace=api('/api/workspaces',{'name':'内部性能验收 '+uuid.uuid4().hex[:6]})
 d=api('/api/decks',{'title':'缩略图性能固定材料','workspaceId':workspace['id']})
 js=r'''
-import {applyBatch,dependenciesFor,makeElement} from '@mappt/document';
+import {applyBatch,dependenciesFor,makeElement} from '@suslide/document';
 const d=JSON.parse(process.argv[1]),ops=[];
 for(let i=0;i<30;i++){const elements=Array.from({length:12},(_,j)=>makeElement({id:`bench_${i}_${j}`,type:'text',text:`第 ${i+1} 页 文字 ${j} 可编辑演示内容`,name:`性能对象 ${j}`,geometry:{x:80+j%3*380,y:50+Math.floor(j/3)*150,width:340,height:110,rotation:0}}));if(i===0)ops.push(...elements.map(element=>({type:'addElement',slideId:d.slides[0].id,element})));else ops.push({type:'addSlide',slideId:`bench_slide_${i}`,name:`基准 ${i+1}`,elements});}
 console.log(JSON.stringify({idempotencyKey:'benchmark_seed',readSet:dependenciesFor(d,ops),ops}));

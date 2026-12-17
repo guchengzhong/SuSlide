@@ -19,7 +19,7 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 checks = []
 def request(path, body=None, binary=False):
     req = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     data = opener.open(req, timeout=15).read()
     return data if binary else json.loads(data)
 def png(width, height, pixel):
@@ -137,7 +137,7 @@ with sync_playwright() as pw:
     probe = r'''
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';import {writeFileSync} from 'node:fs';
 const [deckId,slideId,objectId,mode]=process.argv.slice(1),client=new Client({name:'image-editor-probe',version:'0.1.0'});
-await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const current=await tool('object_get',{deckId,slideId,objectId});if(current.asset.width!==200||current.asset.height!==400)throw new Error('Missing source dimensions');
 const image=mode==='fit'?{fit:'contain'}:{fit:'stretch',crop:{x:.2,y:.1,width:.5,height:.8}};

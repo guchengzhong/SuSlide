@@ -3,10 +3,10 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 
 const deckId = process.argv[2];
 const newText = process.argv[3] ?? '与 Agent 一起，让想法成为演示。';
-if (!deckId || !process.env.MAPPT_AGENT_TOKEN) throw new Error('Usage: node --env-file=.env --import tsx scripts/mcp-probe.ts DECK_ID [TEXT]');
-const client = new Client({ name: 'mappt-protocol-probe', version: '0.1.0' });
+if (!deckId || !process.env.SUSLIDE_AGENT_TOKEN) throw new Error('Usage: node --env-file=.env --import tsx scripts/mcp-probe.ts DECK_ID [TEXT]');
+const client = new Client({ name: 'suslide-protocol-probe', version: '0.1.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'), {
-  requestInit: { headers: { Authorization: `Bearer ${process.env.MAPPT_AGENT_TOKEN}` } },
+  requestInit: { headers: { Authorization: `Bearer ${process.env.SUSLIDE_AGENT_TOKEN}` } },
 }));
 async function tool(name: string, args: Record<string, unknown>): Promise<any> {
   const result = await client.callTool({ name, arguments: args });

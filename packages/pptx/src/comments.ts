@@ -1,13 +1,18 @@
 import JSZip from 'jszip';
-import type { Deck } from '@mappt/document';
+import type { Deck } from '@suslide/document';
 export type PresentationComment = { slideId: string; threadId: string; text: string; authorId: string; authorName: string; createdAt: string; resolved: boolean; reply: boolean; rootText: string };
 const escape = (value: string) => value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll('\n','&#10;');
 const nextRelationship = (xml: string) => `rId${Math.max(0,...[...xml.matchAll(/\bId="rId(\d+)"/g)].map(m=>Number(m[1])))+1}`;
-/** Native legacy OOXML comments. Web threads remain identifiable in text;
- * replies and resolved status travel as labels rather than modern thread metadata. */
-export async function addPresentationComments(bytes: Buffer, deck: Deck, input: PresentationComment[]): Promise<Buffer> {
-  const comments = input.filter(c=>deck.slides.some(s=>s.id===c.slideId)); if (!comments.length) return bytes;
-  const zip=await JSZip.loadAsync(bytes), authors=new Map<string,{id:number;name:string;last:number}>();
+export function presentationCommentWriter(deck: Deck, input: PresentationComment[]) {
+  if (!input.length) return;
+  const slides = new Set(deck.slides.map(slide => slide.id));
+  const comments = input.filter(comment => slides.has(comment.slideId));
+  if (comments.length) return (zip: JSZip) => writeCommentParts(zip, deck, comments);
+}
+
+/** Native legacy OOXML comments. Replies and resolutions use labels in the comment text. */
+async function writeCommentParts(zip: JSZip, deck: Deck, comments: PresentationComment[]) {
+  const authors = new Map<string,{id:number;name:string;last:number}>();
   for(const c of comments) if(!authors.has(c.authorId)) authors.set(c.authorId,{id:authors.size+1,name:c.authorName,last:0});
   let types=await zip.file('[Content_Types].xml')!.async('string');const overrides:string[]=[];
   const presentationRels='ppt/_rels/presentation.xml.rels', rels=await zip.file(presentationRels)!.async('string');
@@ -25,5 +30,12 @@ export async function addPresentationComments(bytes: Buffer, deck: Deck, input: 
   zip.file('ppt/commentAuthors.xml',`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">${[...authors.values()].map(a=>`<p:cmAuthor id="${a.id}" name="${escape(a.name)||'成员'}" initials="${escape([...a.name].slice(0,2).join(''))||'M'}" lastIdx="${a.last}" clrIdx="${(a.id-1)%9}"/>`).join('')}</p:cmAuthorLst>`);
   overrides.push('<Override PartName="/ppt/commentAuthors.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml"/>');
   types=types.replace('</Types>',overrides.join('')+'</Types>');zip.file('[Content_Types].xml',types);
+}
+
+export async function addPresentationComments(bytes: Buffer, deck: Deck, input: PresentationComment[]): Promise<Buffer> {
+  const write = presentationCommentWriter(deck, input);
+  if (!write) return bytes;
+  const zip = await JSZip.loadAsync(bytes);
+  await write(zip);
   return zip.generateAsync({type:'nodebuffer',compression:'DEFLATE'});
 }

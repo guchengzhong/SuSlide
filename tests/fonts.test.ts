@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Resvg } from '@resvg/resvg-js';
-import { createTable, defaultStyle, layoutText, makeElement, resolveRunStyle, tableLayout } from '@mappt/document';
+import { createTable, defaultStyle, layoutText, makeElement, resolveRunStyle, tableLayout } from '@suslide/document';
 import { measurePreviewText, previewFontFamily, previewFontFiles } from '../apps/api/src/fonts.ts';
 
 test('服务端使用实际的比例字宽，窄字标题不被固定字宽估算错误折行',()=>{

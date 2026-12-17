@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 
 test('PPTX 原生圆角/三角、自由箭头和连接线使用正确的对象 ID/连接点及旋转坐标', async () => {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, ExternalLink, Link, X } from 'lucide-react';
-import type { Deck } from '@mappt/document';
+import type { Deck } from '@suslide/document';
 import type { VersionSummary } from '../../api/src/store.ts';
 import type { ShareSummary } from '../../api/src/sharing.ts';
 import { api } from './api.ts';

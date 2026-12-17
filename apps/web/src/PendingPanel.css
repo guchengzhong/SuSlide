@@ -1,0 +1,25 @@
+.pending-popover { width: min(440px, calc(100vw - 32px)); max-height: min(80vh, calc(100dvh - 56px)); }
+.pending-readonly-note, .pending-safety-note, .pending-stale-note { margin: 6px 0; padding: 6px 8px; border-radius: 2px; font-size: 11px; line-height: 1.55; background: #fff6ea; color: #8f5f34; border: 1px solid #ecd3b4; }
+.pending-stale-note { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pending-item.conflict strong { color: #b54b28; }
+.pending-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.pending-target { color: #666; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-item p.pending-error { margin: 4px 0 6px; color: #9e533c; font-size: 11px; line-height: 1.5; }
+.pending-diff { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 6px 0 8px; }
+.pending-diff-block { min-width: 0; border: 1px solid #e1e5ec; border-radius: 3px; background: #f8f9fc; padding: 6px 8px; overflow-wrap: anywhere; word-break: break-word; }
+.pending-diff-block.local { border-color: #ead3c7; background: #fff9f5; }
+.pending-diff-label { display: block; font-size: 10px; color: #777; margin-bottom: 3px; }
+.pending-diff-block pre { margin: 0; padding: 0; background: transparent; max-height: 110px; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+@media (max-width: 520px) { .pending-diff { grid-template-columns: minmax(0, 1fr); } }
+.pending-item .pending-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.pending-item .pending-actions button, .pending-item .pending-merge-tools button, .pending-item .pending-stale-note button, .pending-item .pending-merge-actions button:not(.primary-button) { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border: 1px solid #cfcfcf; border-radius: 2px; background: #fff; color: #444; font-size: 11px; }
+.pending-item .pending-actions button:hover:not(:disabled), .pending-item .pending-merge-tools button:hover:not(:disabled), .pending-item .pending-merge-actions button:not(.primary-button):hover:not(:disabled) { border-color: #d6a38f; background: #fff5ef; color: #a74427; }
+.pending-item .pending-actions button.pending-apply { border-color: #d99b84; background: #fff4ed; color: #a84427; font-weight: 600; }
+.pending-item .pending-actions button.pending-discard { margin-left: auto; color: #7a8394; }
+.pending-merge { margin-top: 8px; padding: 8px; border: 1px solid #dcdcdc; border-radius: 3px; background: #fafafa; }
+.pending-merge-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 6px; }
+.pending-merge-tools > span { margin-right: auto; font-size: 11px; font-weight: 600; color: #555; }
+.pending-item .pending-merge-tools button { padding: 2px 6px; font-size: 10px; }
+.pending-merge-input { min-height: 74px; font-size: 12px; line-height: 1.55; }
+.pending-merge-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 7px; }
+.pending-item .pending-merge-actions .primary-button { color: #fff; background: var(--accent); padding: 0 10px; height: 27px; font-size: 11px; }

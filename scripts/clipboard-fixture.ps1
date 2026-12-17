@@ -35,7 +35,7 @@ $p=$null;$app=$null;$sequence=0
 try {
  $app=New-Object -ComObject KWPP.Application
  $p=$app.Presentations.Add(0);$slide=$p.Slides.Add(1,12)
- $text=$slide.Shapes.AddTextbox(1,60,40,400,70);$text.TextFrame.TextRange.Text='MAPPT native clipboard';$text.TextFrame.TextRange.Font.Size=28;$text.TextFrame.TextRange.Font.Bold=-1
+ $text=$slide.Shapes.AddTextbox(1,60,40,400,70);$text.TextFrame.TextRange.Text='SUSLIDE native clipboard';$text.TextFrame.TextRange.Font.Size=28;$text.TextFrame.TextRange.Font.Bold=-1
  $shape=$slide.Shapes.AddShape(1,60,150,180,90);$shape.Fill.ForeColor.RGB=255
  $ellipse=$slide.Shapes.AddShape(9,300,160,90,70)
  [void]$slide.Shapes.Range(@(2,3)).Group()

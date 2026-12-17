@@ -8,7 +8,7 @@ root=Path(__file__).resolve().parent.parent
 env=dict(l.split('=',1) for l in (root/'.env').read_text().splitlines() if '=' in l)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def api(path,body=None,binary=False):
-    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'})
+    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'})
     data=opener.open(r,timeout=20).read();return data if binary else json.loads(data)
 workspace=api('/api/workspaces',{'name':'内部彩色文字验收 '+uuid.uuid4().hex[:6]})
 deck=api('/api/decks',{'title':'彩色标签粘贴验收','workspaceId':workspace['id']});deck_id=deck['id']

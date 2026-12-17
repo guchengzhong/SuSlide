@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, enable_draft_follow, pending_edits
 """Actual layout preview/binding, placeholder editing, protection, MCP review and native export."""
 from pathlib import Path
 import base64
@@ -13,7 +13,7 @@ root = Path(__file__).resolve().parent.parent
 env = dict(line.split('=', 1) for line in (root / '.env').read_text().splitlines() if '=' in line)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); checks = []
 def request(path, body=None, binary=False):
-    r = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+    r = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     data = opener.open(r, timeout=15).read(); return data if binary else json.loads(data)
 deck = request('/api/decks', {'title': '页面版式与占位符验收'}); deck_id, slide_id = deck['id'], deck['slides'][0]['id']
 style = {'fill': '#E7EEFF', 'stroke': '#4F6FE8', 'strokeWidth': 0, 'color': '#17213B', 'fontFamily': 'Noto Sans CJK SC', 'fontSizePt': 24, 'bold': False, 'align': 'left', 'opacity': 1}
@@ -30,7 +30,7 @@ def until(predicate, label):
     while time.time() < end:
         if predicate(): expect(p.locator('.save-state')).to_contain_text('已保存'); passed(label); return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root / '.local/layouts-failure.png'), full_page=True); print('Pending layout edits:', p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'), flush=True); raise AssertionError(label)
+    p.screenshot(path=str(root / '.local/layouts-failure.png'), full_page=True); print('Pending layout edits:', pending_edits(p), flush=True); raise AssertionError(label)
 with sync_playwright() as pw:
     paths = sorted((Path.home() / '.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'))
     browser = pw.chromium.launch(executable_path=str(paths[-1]), args=['--no-sandbox']) if paths else pw.chromium.launch()
@@ -97,18 +97,19 @@ with sync_playwright() as pw:
     p.reload(wait_until='networkidle'); choose('旧标题'); expect(p.locator('.property-panel .tiny-label').first).to_contain_text('标题占位符'); passed('刷新后角色与版式保持')
     probe = r'''
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const deckId=process.argv[1],client=new Client({name:'layout-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+const deckId=process.argv[1],client=new Client({name:'layout-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('presentation_inspect',{deckId}),s=r.slides[0];if(!s.layoutDependencies||!r.layoutSlots.columns)throw new Error('Missing layout metadata');const p=await tool('proposal_create',{deckId,title:'Agent 调整标题正文版式',idempotencyKey:`layout_${crypto.randomUUID()}`,readSet:s.layoutDependencies,ops:[{type:'applyLayout',slideId:s.id,layout:{type:'content',slots:{title:s.layout.slots.title,body:s.layout.slots.body}}}]});const v=await client.callTool({name:'slide_preview',arguments:{deckId,slideId:s.id,proposalId:p.proposalId}});if(v.isError||!v.content.some(c=>c.type==='image'))throw new Error('Missing layout preview');}finally{await client.close();}
 '''
     def mcp():
         r = subprocess.run(['node', '--env-file=.env', '--input-type=module', '--eval', probe, deck_id], cwd=root, capture_output=True, text=True, timeout=30); assert r.returncode == 0, r.stderr
-    p.get_by_role('button', name='Agent 工作区', exact=True).click(); p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert page()['layout']['type'] == 'columns'
+    p.get_by_role('button', name='Agent 工作区', exact=True).click(); enable_draft_follow(p); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert page()['layout']['type'] == 'columns'
     expect(p.get_by_role('button', name='更改版式', exact=True).first).to_be_disabled(); p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: page()['layout']['type'] == 'content', 'MCP 版式提案实时预览并经人工批准')
-    p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
+    enable_draft_follow(p); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
     second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='自定义色块').first.click(); p2.get_by_label('对象x', exact=True).fill('1000'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('custom_shape')['geometry']['x'] == 1000, '另一会话修改页面中的自定义内容')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('custom_shape')['geometry']['x'] == 1000; passed('页面变化后旧版式提案被拒绝')
+    p.get_by_role('button', name='返回正式稿', exact=True).click()
     p.get_by_role('button', name='属性', exact=True).click()
     with p.expect_download() as download: p.get_by_role('button', name='导出 PPTX', exact=True).click()
     destination = root / '.local/layouts-browser.pptx'; download.value.save_as(str(destination))

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Palette, X } from 'lucide-react';
-import { applyBatch, dependenciesFor, themeOptions, themeSchema, themes, type Deck, type Operation, type Theme } from '@mappt/document';
+import { applyBatch, dependenciesFor, themeOptions, themeSchema, themes, type Deck, type Operation, type Theme } from '@suslide/document';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 

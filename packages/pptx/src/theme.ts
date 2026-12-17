@@ -1,5 +1,5 @@
 import type JSZip from 'jszip';
-import { tableCellStyle, type Theme, type Deck, type Element, type ThemeBindings } from '@mappt/document';
+import { tableCellStyle, type Theme, type Deck, type Element, type ThemeBindings } from '@suslide/document';
 const escape = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const font = (value: string) => value === 'Noto Sans CJK SC' ? 'Noto Sans SC' : value;
 const scheme = { heading: 'dk1', text: 'dk2', background: 'lt1', accent: 'accent1', softAccent: 'accent2' };

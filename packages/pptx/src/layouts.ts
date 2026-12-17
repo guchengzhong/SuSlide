@@ -1,5 +1,5 @@
 import type JSZip from 'jszip';
-import { layoutSlots, placeholderRole, type Deck, type LayoutName, type PlaceholderRole } from '@mappt/document';
+import { layoutSlots, placeholderRole, type Deck, type LayoutName, type PlaceholderRole } from '@suslide/document';
 const emu = (value: number) => Math.round(value * 9525);
 const kinds: Record<PlaceholderRole, string> = { title: 'title', subtitle: 'subTitle', body: 'body', body2: 'body', picture: 'pic', data: 'obj' };
 const indexes: Record<PlaceholderRole, number> = { title: 0, subtitle: 1, body: 2, body2: 3, picture: 4, data: 5 };
@@ -16,7 +16,7 @@ function layoutXml(name: LayoutName, themed: boolean): string {
     return `<p:sp><p:nvSpPr><p:cNvPr id="${index + 2}" name="${spec.role}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr>${ph(spec.role)}</p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(g.x)}" y="${emu(g.y)}"/><a:ext cx="${emu(g.width)}" cy="${emu(g.height)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr lIns="0" tIns="0" rIns="0" bIns="0" anchor="t"/><a:lstStyle/><a:p><a:pPr algn="${spec.align === 'center' ? 'ctr' : 'l'}"><a:defRPr sz="${spec.fontSizePt * 100}" b="${spec.bold ? 1 : 0}">${textStyle}</a:defRPr></a:pPr><a:endParaRPr lang="zh-CN"/></a:p></p:txBody></p:sp>`;
   }).join('');
   const type = { blank: 'blank', title: 'title', content: 'tx', columns: 'twoColTx', agenda: 'tx', section: 'secHead', picture: 'picTx', closing: 'title', data: 'objTx' }[name];
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="${type}" preserve="1"><p:cSld name="Mappt_${name}"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="${type}" preserve="1"><p:cSld name="SuSlide_${name}"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>${shapes}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>`;
 }
 export async function addLayoutMetadata(zip: JSZip, deck: Deck) {
   if (!deck.slides.some(s => s.layout)) return;

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Bold, Italic, Underline, Table2, X } from 'lucide-react';
-import { createTable, defaultTableOptions, geometrySchema, parseTableTsv, paintColor, tableCellStyle, tableCellPadding, tableEditOperations, tableGrid, tableMinimumGrid, tableLayout, tableSchema, themeOptions, themedStyle, themedTableOptions, type Deck, type ElementInput, type Operation, type TableCellStyle, type TableOptions } from '@mappt/document';
+import { createTable, defaultTableOptions, geometrySchema, parseTableTsv, paintColor, tableCellStyle, tableCellPadding, tableEditOperations, tableGrid, tableMinimumGrid, tableLayout, tableSchema, themeOptions, themedStyle, themedTableOptions, type Deck, type ElementInput, type Operation, type TableCellStyle, type TableOptions } from '@suslide/document';
 import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import { uid } from './useWorkspace.ts';
 type Props = { deck: Deck; slideId: string; element?: ElementInput; initialCellId?: string; onClose: () => void; onApply: (ops: Operation[], base: Deck) => Promise<boolean> };
@@ -10,7 +10,12 @@ export function TableDialog({ deck, slideId, element, initialCellId, onClose, on
   const [error, setError] = useState(''), [busy, setBusy] = useState(false), [pasting, setPasting] = useState(false), [paste, setPaste] = useState('');
   const busyRef = useRef(false), dialog = useRef<HTMLFormElement>(null);
   const table = draft.table!, rowIndex = Math.max(0, table.rows.findIndex(r => r.cells.some(c => c.id === selected))), row = table.rows[rowIndex], columnIndex = Math.max(0, row.cells.findIndex(c => c.id === selected)), cell = row.cells[columnIndex];
-  const style = tableCellStyle(draft, rowIndex, cell), grid = tableGrid(draft), minimum = tableMinimumGrid(draft), overflow = tableLayout(draft).filter(c => c.text.overflow).length;
+  const style = tableCellStyle(draft, rowIndex, cell);
+  const { grid, minimum, overflow } = useMemo(() => ({
+    grid: tableGrid(draft),
+    minimum: tableMinimumGrid(draft),
+    overflow: tableLayout(draft).filter(cell => cell.text.overflow).length,
+  }), [draft]);
   useEffect(() => { dialog.current?.querySelector<HTMLTextAreaElement>(`textarea[data-cell="${selected}"]`)?.focus(); }, []);
   function change(mutate: (next: ElementInput) => void) {
     const next = structuredClone(draftRef.current); mutate(next); draftRef.current = next; setDraft(next); setError('');

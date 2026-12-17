@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 root=Path(__file__).resolve().parent.parent
 out=root/'.local/native-charts';out.mkdir(parents=True,exist_ok=True)
 js=r'''
-import {writeFileSync} from 'node:fs';import {applyBatch,createChart,dependenciesFor,makeElement,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {writeFileSync} from 'node:fs';import {applyBatch,createChart,dependenciesFor,makeElement,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 let n=0;const base=newDeck('native_charts','Native chart acceptance','bar'),ops=[];
 for(const kind of ['bar','line','pie']){const e=createChart(`${kind}_chart`,kind,()=>`series_${++n}`);e.chart.categories=['一月','二月','三月'];e.chart.series[0].name='收入';e.chart.series[0].values=kind==='pie'?[20,30,50]:[120,-30,90];e.chart.options.labels=true;if(kind!=='bar')ops.push({type:'addSlide',slideId:kind,name:kind});ops.push({type:'addElement',slideId:kind,element:e});if(kind==='bar'){ops.push({type:'addElement',slideId:kind,element:makeElement({id:'glued_line',type:'line',connector:{start:{objectId:e.id,anchor:'right'},end:{x:1200,y:400},endArrow:true}})});}}
 const group=createChart('group_chart','bar',()=>`series_${++n}`),box=makeElement({id:'group_box',type:'rect',geometry:{x:1120,y:200,width:80,height:100,rotation:0}});ops.push({type:'addSlide',slideId:'grouped',name:'Grouped chart',elements:[group,box]},{type:'groupElements',slideId:'grouped',groupId:'chart_group',name:'Chart group',objectIds:[group.id,box.id]});
@@ -22,7 +22,7 @@ source=subprocess.check_output(['wslpath','-w',str(out/'source.pptx')],text=True
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null;$Workbook=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-charts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-charts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0);$Types=@();$Values=@()

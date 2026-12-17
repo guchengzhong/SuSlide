@@ -8,7 +8,7 @@ windows_source=subprocess.check_output(['wslpath','-w',str(source)],text=True).s
 ps=r'''
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $ErrorActionPreference='Stop';$app=$null;$p=$null;$alerts=$null
-$dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-clipboard-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($dir)
+$dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-clipboard-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($dir)
 $source=Join-Path $dir 'source.pptx';$saved=Join-Path $dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$source,$true)
 try {
  $app=New-Object -ComObject KWPP.Application;$alerts=$app.DisplayAlerts;$app.DisplayAlerts=1

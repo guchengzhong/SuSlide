@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 
 test('PPTX 保留隐藏对象的内容和原生标记，组合/形状/图片保留几何锁定', async () => {

@@ -14,7 +14,7 @@ root=Path(__file__).resolve().parent.parent
 env=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));checks=[]
 def request(path,body=None):
-    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'});return json.loads(opener.open(r,timeout=15).read())
+    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'});return json.loads(opener.open(r,timeout=15).read())
 def png(colors):
     def chunk(n,d):return struct.pack('>I',len(d))+n+d+struct.pack('>I',zlib.crc32(n+d)&0xffffffff)
     row=b'\0'+b''.join(bytes((*colors[x//100],255)) for x in range(100*len(colors)))
@@ -54,7 +54,7 @@ with sync_playwright() as pw:
     p.reload(wait_until='networkidle');d=open_logo();expect(d.get_by_label('Logo x',exact=True)).to_have_value('900');expect(d.get_by_label('不透明度（%）',exact=True)).to_have_value('50');expect(d.get_by_label('在首页显示 Logo',exact=True)).not_to_be_checked();d.press('Escape');passed('刷新后保留共享 Logo 与显示设置')
     probe=r'''
 import {readFileSync} from 'node:fs';import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const deckId=process.argv[1],client=new Client({name:'logo-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+const deckId=process.argv[1],client=new Client({name:'logo-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('presentation_inspect',{deckId});if(!r.logoDependency||!r.logo)throw new Error('Missing Logo version');const asset=await tool('image_upload',{deckId,name:'agent-logo.png',mime:'image/png',data:readFileSync('.local/logo-blue.png').toString('base64')});const p=await tool('proposal_create',{deckId,title:'Agent 更新整稿 Logo',idempotencyKey:`logo_${crypto.randomUUID()}`,readSet:[r.logoDependency],ops:[{type:'setLogo',logo:{...r.logo,assetId:asset.id}}]});const v=await client.callTool({name:'slide_preview',arguments:{deckId,slideId:r.slides[1].id,proposalId:p.proposalId}});if(v.isError||!v.content.some(c=>c.type==='image'))throw new Error('Missing preview');console.log(JSON.stringify({assetId:asset.id}));}finally{await client.close();}
 '''

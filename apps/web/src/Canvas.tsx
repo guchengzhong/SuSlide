@@ -1,10 +1,37 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
-import { pathData, paintColor, transformGeometry } from '@mappt/document';
-import { Stage, Layer, Rect, Ellipse, Text, Shape, Line, Circle, Transformer } from 'react-konva';
-import { chartDrawing, tableLayout, tableBorderLines, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageLayout, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@mappt/document';
+import { hasTextBody, pathData, paintColor, transformGeometry } from '@suslide/document';
+import { Stage, Layer, Rect, Text, Shape, Line, Circle, Transformer } from 'react-konva';
+import { chartDrawing, tableLayout, tableBorderLines, logoElements, placeholderRole, placeholderLabels, footerElements, type Deck, attachedLine, anchorPoint, connectorForGeometry, resolveEndpoint, resolvedSlide, resolveGeometry, lineGeometry, type Connector, type Endpoint, expandSelection, geometryBounds, imageUsesCameraExif, imageOptions, layoutText, selectionBounds, snapTranslation, type Element, type Geometry, type Slide, type SnapGuide } from '@suslide/document';
 import { assetImage } from './api.ts';
+import { drawImageFrame } from './image.ts';
 import { measureText, textFont, drawText } from './text.ts';
+
+function shapeOutline(context: Konva.Context, type: Element['type'], w: number, h: number) {
+  context.beginPath();
+  if (type === 'ellipse') context.ellipse(w / 2, h / 2, w / 2, h / 2, 0, 0, Math.PI * 2);
+  else if (type === 'triangle') {
+    context.moveTo(w / 2, 0); context.lineTo(w, h); context.lineTo(0, h); context.closePath();
+  } else if (type === 'roundRect') context.roundRect(0, 0, w, h, Math.min(w, h) / 6);
+  else context.rect(0, 0, w, h);
+}
+function drawElementText(context: Konva.Context, element: Element, overrideColor?: string) {
+  const canvas = context._context;
+  canvas.save();
+  if (element.style.textOverflow !== 'visible') {
+    canvas.beginPath(); canvas.rect(0, 0, element.geometry.width, element.geometry.height); canvas.clip();
+  }
+  canvas.textBaseline = 'alphabetic';
+  for (const f of layoutText(element, measureText).fragments) {
+    canvas.fillStyle = overrideColor ?? f.style.color;
+    drawText(canvas, f.text, f.x, f.y, f.style);
+    if (f.style.underline) {
+      canvas.strokeStyle = canvas.fillStyle; canvas.lineWidth = Math.max(1, f.style.fontSizePt / 14);
+      canvas.beginPath(); canvas.moveTo(f.x, f.y + 2); canvas.lineTo(f.x + f.width, f.y + 2); canvas.stroke();
+    }
+  }
+  canvas.restore();
+}
 
 function styleSelectionAnchor(anchor: Konva.Rect) {
   anchor.hitStrokeWidth(8);
@@ -23,18 +50,17 @@ function styleSelectionAnchor(anchor: Konva.Rect) {
   });
 }
 
-function UploadedImage({ assetId, options, ...props }: any) {
+function UploadedImage({ assetId, options, cameraExif = true, ...props }: any) {
   const [image, setImage] = useState<HTMLImageElement>();
   useEffect(() => {
     let active = true;
     setImage(undefined);
-    void assetImage(assetId).then(value => { if (active) setImage(value); }).catch(() => {});
+    void assetImage(assetId, cameraExif).then(value => { if (active) setImage(value); }).catch(() => {});
     return () => { active = false; };
-  }, [assetId]);
+  }, [assetId, cameraExif]);
   return <Shape {...props} fill="#000000" sceneFunc={context => {
     if (!image) return;
-    const { source: s, destination: d } = imageLayout(options, props, { width: image.naturalWidth, height: image.naturalHeight });
-    context.drawImage(image, s.x, s.y, s.width, s.height, d.x, d.y, d.width, d.height);
+    drawImageFrame(context._context, image, options, props);
   }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, props.width, props.height); context.fillStrokeShape(shape); }} />;
 }
 type CanvasProps = {
@@ -97,7 +123,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       resetOutline(element.id, g);
       const node = nodes.current.get(element.id);
       node?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: g.height,
-        offsetX: element.type === 'ellipse' ? 0 : g.width / 2, offsetY: element.type === 'ellipse' ? 0 : g.height / 2,
+        offsetX: g.width / 2, offsetY: g.height / 2,
         rotation: g.rotation, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 });
     }
     transformer.current?.nodes(readOnly || selectionLocked ? [] : (separate&&focused?[focused]:transformable).map(id => nodes.current.get(id)).filter((node): node is Konva.Node => Boolean(node)));
@@ -209,8 +235,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       const h = current.kind === 'transform' ? Math.max(4, precise(g.height * node.scaleY())) : g.height;
       const geometry = current.desired?.get(item.id) ?? { x: precise(node.x() - w / 2), y: precise(node.y() - h / 2), width: w, height: h, rotation: precise(node.rotation()) };
       node.scale({ x: 1, y: 1 }); node.size({ width: w, height: h });
-      const ellipse = slide.elements.find(element => element.id === item.id)?.type === 'ellipse';
-      node.offset({ x: ellipse ? 0 : w / 2, y: ellipse ? 0 : h / 2 });
+      node.offset({ x: w / 2, y: h / 2 });
       return Object.keys(geometry).some(key => geometry[key as keyof Geometry] !== g[key as keyof Geometry]) ? [{ id: item.id, geometry }] : [];
     });
     if (changes.length) onGeometry?.(changes);
@@ -227,7 +252,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
       const node = nodes.current.get(item.id);
       node?.stopDrag();
       node?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: g.height,
-        offsetX: element?.type === 'ellipse' ? 0 : g.width / 2, offsetY: element?.type === 'ellipse' ? 0 : g.height / 2,
+        offsetX: g.width / 2, offsetY: g.height / 2,
         rotation: g.rotation, scaleX: 1, scaleY: 1, skewX: 0, skewY: 0 });
     }
     for (const e of slide.elements) if (e.type === 'line') { const g = resolveGeometry(slide, e); nodes.current.get(e.id)?.setAttrs({ x: g.x + g.width / 2, y: g.y + g.height / 2, width: g.width, height: 4, offsetX: g.width / 2, offsetY: 2, rotation: g.rotation, scaleX: 1, scaleY: 1 }); }
@@ -263,31 +288,20 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
         const props = {
           id: element.id, x: g.x + g.width / 2, y: g.y + g.height / 2,
           width: g.width, height: g.height, offsetX: g.width / 2, offsetY: g.height / 2,
-          rotation: g.rotation, opacity: element.hidden || element.id === editingTextId ? 0 : s.opacity, listening: !element.hidden,
+          rotation: g.rotation, opacity: element.hidden || (element.type === 'text' && element.id === editingTextId) ? 0 : s.opacity, listening: !element.hidden,
           shadowColor:s.shadow?.color,shadowOpacity:s.shadow?.opacity,shadowBlur:s.shadow?.blur,shadowEnabled:Boolean(s.shadow),
           shadowOffsetX:s.shadow?s.shadow.x*Math.cos(shadowAngle)-s.shadow.y*Math.sin(shadowAngle):0,shadowOffsetY:s.shadow?s.shadow.x*Math.sin(shadowAngle)+s.shadow.y*Math.cos(shadowAngle):0,
           draggable: !attachedLine(element) && !readOnly && !element.hidden && !element.locked && !lockedGroup(element.id) && !(selectedIds.includes(element.id) && selectionLocked),
           onMouseDown: (event: Konva.KonvaEventObject<MouseEvent>) => { event.cancelBubble = true; choose(element.id, event.evt); },
           onTap: () => onSelect?.(expandSelection(slide, [element.id])),
-          onDblClick: () => { if (!readOnly && !element.locked) { if (element.type === 'table') { const pos = nodes.current.get(element.id)?.getRelativePointerPosition(); const cell = pos && tableLayout(element).find(c => pos.x >= c.x && pos.y >= c.y && pos.x <= c.x + c.width && pos.y <= c.y + c.height); onEditTable?.(element, cell ? cell.cell.id : undefined); } if (element.type === 'chart') onEditChart?.(element); if (element.type === 'text') onEditText?.(element); if (element.type === 'image') onEditImage?.(element); } },
+          onDblClick: () => { if (!readOnly && !element.locked) { if (element.type === 'table') { const pos = nodes.current.get(element.id)?.getRelativePointerPosition(); const cell = pos && tableLayout(element).find(c => pos.x >= c.x && pos.y >= c.y && pos.x <= c.x + c.width && pos.y <= c.y + c.height); onEditTable?.(element, cell ? cell.cell.id : undefined); } if (element.type === 'chart') onEditChart?.(element); if (hasTextBody(element.type)) onEditText?.(element); if (element.type === 'image') onEditImage?.(element); } },
           onDragStart: () => startGesture('drag', element.id),
           onDragMove: (event: Konva.KonvaEventObject<DragEvent>) => dragMove(element.id, event),
           onDragEnd: finishGesture,
         };
         const ref = (node: Konva.Node | null) => { if (node) nodes.current.set(element.id, node); else nodes.current.delete(element.id); };
         if (element.type === 'text' && (element.paragraphs || s.textOverflow==='visible') && !prompt) return <Shape key={element.id} ref={ref} {...props} fill={s.color}
-          sceneFunc={context => {
-            context.save(); if(s.textOverflow!=='visible'){context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();}
-            for (const fragment of layoutText(element, measureText).fragments) {
-              context.setAttr('font', textFont(fragment.style)); context.setAttr('fillStyle', fragment.style.color); context.setAttr('textBaseline', 'alphabetic');
-              drawText(context._context,fragment.text,fragment.x,fragment.y,fragment.style);
-              if (fragment.style.underline) {
-                context.setAttr('strokeStyle', fragment.style.color); context.setAttr('lineWidth', Math.max(1, fragment.style.fontSizePt / 14));
-                context.beginPath(); context.moveTo(fragment.x, fragment.y + 2); context.lineTo(fragment.x + fragment.width, fragment.y + 2); context.stroke();
-              }
-            }
-            context.restore();
-          }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
+          sceneFunc={context => drawElementText(context, element)} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, g.width, g.height); context.fillStrokeShape(shape); }} />;
         if (element.type === 'text') return <Text key={element.id} ref={ref} {...props} text={prompt || element.text}
           fontFamily={s.fontFamily} fontSize={s.fontSizePt * 96 / 72} fontStyle={[s.bold ? 'bold' : '', s.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'} textDecoration={s.underline ? 'underline' : ''} fill={prompt ? '#8893A6' : s.color} align={s.align} verticalAlign={s.valign ?? 'top'} lineHeight={s.lineHeight ?? 1.2} wrap="word" />;
         if (element.type === 'chart') return <Shape key={element.id} ref={ref} {...props} fill={s.fill} sceneFunc={(context, shape) => {
@@ -319,7 +333,7 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           context.save(); context.setAttr('strokeStyle', '#A9B2C2'); context.setAttr('lineWidth', 1 / scale); context.setLineDash([6 / scale, 5 / scale]); context.strokeRect(1, 1, w - 2, h - 2); context.setLineDash([]);
           context.setAttr('font', `${Math.min(24, Math.max(12, w / 18))}px Noto Sans SC`); context.setAttr('fillStyle', '#8893A6'); context.setAttr('textAlign', 'center'); context.fillText('双击添加图片', w / 2, h / 2 + 8); context.restore();
         }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0, 0, shape.width(), shape.height()); context.fillStrokeShape(shape); }} />;
-        if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} options={imageOptions(element)} {...props} ref={ref} />;
+        if (element.type === 'image') return <UploadedImage key={element.id} assetId={element.assetId} cameraExif={imageUsesCameraExif(element, Boolean(deck?.pptxSource))} options={imageOptions(element)} {...props} ref={ref} />;
         if (element.type === 'line') return <Shape key={element.id} ref={ref} {...props} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} fill={paintColor(s.stroke,s.strokeOpacity)}
           sceneFunc={(context, shape) => {
             const w = shape.width(), h = shape.height(), size = Math.min(w / 3, Math.max(8, s.strokeWidth * 4));
@@ -332,10 +346,16 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           canvas.fillStyle=paintColor(s.fill,s.fillOpacity);canvas.strokeStyle=paintColor(s.stroke,s.strokeOpacity);canvas.lineWidth=s.strokeWidth;
           for(const path of element.path!){const outline=new Path2D(pathData(path.commands,g.width,g.height));if(path.fill)canvas.fill(outline);if(path.stroke&&s.strokeWidth>0)canvas.stroke(outline);}
         }} hitFunc={(context, shape) => { context.beginPath(); context.rect(0,0,g.width,g.height); context.fillStrokeShape(shape); }} />;
-        if (element.type === 'triangle') return <Shape key={element.id} ref={ref} {...props} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} sceneFunc={(context, shape) => { context.beginPath(); context.moveTo(shape.width() / 2, 0); context.lineTo(shape.width(), shape.height()); context.lineTo(0, shape.height()); context.closePath(); context.fillStrokeShape(shape); }} />;
-        if (element.type === 'ellipse') return <Ellipse key={element.id} ref={ref} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
-          offsetX={0} offsetY={0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
-        return <Rect key={element.id} ref={ref} {...props} cornerRadius={element.type === 'roundRect' ? Math.min(g.width, g.height) / 6 : 0} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth} />;
+        return <Shape key={element.id} ref={ref} {...props} fill={paintColor(s.fill,s.fillOpacity)} stroke={paintColor(s.stroke,s.strokeOpacity)} strokeWidth={s.strokeWidth}
+          sceneFunc={(context, shape) => {
+            shapeOutline(context, element.type, shape.width(), shape.height());
+            context.fillStrokeShape(shape);
+            if (element.text && element.id !== editingTextId) drawElementText(context, element);
+          }}
+          hitFunc={(context, shape) => {
+            shapeOutline(context, element.type === 'roundRect' ? 'rect' : element.type, shape.width(), shape.height());
+            context.fillStrokeShape(shape);
+          }} />;
       })}
       {ghostElements.map(element => {
         const g = element.geometry;
@@ -351,8 +371,12 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
           fontStyle={[element.style.bold ? 'bold' : '', element.style.italic ? 'italic' : ''].filter(Boolean).join(' ') || 'normal'}
           fill="#8B5CF6" align={element.style.align} verticalAlign={element.style.valign ?? 'top'}
           lineHeight={element.style.lineHeight ?? 1.2} wrap="word" />;
-        if (element.type === 'ellipse') return <Ellipse key={element.id} {...props} radiusX={g.width / 2} radiusY={g.height / 2}
-          offsetX={0} offsetY={0} fill="#8B5CF622" stroke="#8B5CF6" strokeWidth={1.5 / scale} dash={[6 / scale, 4 / scale]} />;
+        if (hasTextBody(element.type)) return <Shape key={element.id} {...props}
+          fill="#8B5CF622" stroke="#8B5CF6" strokeWidth={1.5 / scale} dash={[6 / scale, 4 / scale]}
+          sceneFunc={(context, shape) => {
+            shapeOutline(context, element.type, shape.width(), shape.height()); context.fillStrokeShape(shape);
+            if (element.text) drawElementText(context, element, '#8B5CF6');
+          }} />;
         if (element.type === 'line') return <Shape key={element.id} {...props} stroke="#8B5CF6" strokeWidth={Math.max(2, element.style.strokeWidth)}
           dash={[6 / scale, 4 / scale]} sceneFunc={(context, shape) => {
             const w = shape.width(), h = shape.height();
@@ -404,8 +428,8 @@ export function SlideCanvas({ slide: inputSlide, deck, width, selectedIds = [], 
     </Layer>
   </Stage>;
 }
-export const SlideThumbnailPreview = memo(function SlideThumbnailPreview({ deck, slide, width }: { deck: Deck; slide: Slide; width: number; variant: string }) {
+export const SlideThumbnailPreview = memo(function SlideThumbnailPreview({ deck, slide, width }: { deck: Deck; slide: Slide; width: number; index: number; variant: string }) {
   return <SlideCanvas deck={deck} slide={slide} width={width}/>;
 }, (a, b) => a.width === b.width && a.variant === b.variant && a.deck.id === b.deck.id && a.slide.id === b.slide.id && a.slide.version === b.slide.version
   && (['footer', 'logo', 'theme', 'slides'] as const).every(k => (a.deck.fieldVersions[k] ?? 1) === (b.deck.fieldVersions[k] ?? 1))
-  && a.deck.slides.findIndex(s => s.id === a.slide.id) === b.deck.slides.findIndex(s => s.id === b.slide.id));
+  && a.index === b.index);

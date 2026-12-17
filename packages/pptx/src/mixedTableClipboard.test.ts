@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { parseOfficeDrawing } from './officeClipboard.ts';
 import { ns, parseXml, readXml, serializeXml } from './archive.ts';

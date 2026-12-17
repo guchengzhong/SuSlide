@@ -8,10 +8,10 @@ const pid = Number(fs.readFileSync(file, 'utf8'));
 try {
   const command = fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8');
   const cwd = fs.readlinkSync(`/proc/${pid}/cwd`);
-  if (!command.includes('scripts/dev.mjs') || cwd !== root) throw new Error('PID 不属于当前 Mappt 工程，未发送停止信号');
+  if (!command.includes('scripts/dev.mjs') || cwd !== root) throw new Error('PID 不属于当前 SuSlide 工程，未发送停止信号');
   process.kill(-pid, 'SIGTERM');
   fs.rmSync(file);
-  console.log('Mappt 网页和 API 已收到停止请求，数据库与文档保留。');
+  console.log('SuSlide 网页和 API 已收到停止请求，数据库与文档保留。');
 } catch (error) {
   if (error.code === 'ENOENT' || error.code === 'ESRCH') { fs.rmSync(file); console.log('后台服务已经停止。'); }
   else throw error;

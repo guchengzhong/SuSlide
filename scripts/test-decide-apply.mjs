@@ -7,7 +7,7 @@ async function run() {
   const proposalId = 'proposal_69464ca258eb4a87b3f1';
   console.log('=== 测试原地采纳接口 /api/proposals/:id/apply ===');
 
-  const editorToken = process.env.MAPPT_EDITOR_TOKEN;
+  const editorToken = process.env.SUSLIDE_EDITOR_TOKEN;
   const idempotencyKey = `apply_${crypto.randomBytes(4).toString('hex')}`;
   const response = await fetch(`http://127.0.0.1:3001/api/proposals/${proposalId}/apply`, {
     method: 'POST',

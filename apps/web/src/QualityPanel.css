@@ -1,0 +1,9 @@
+.quality-panel{margin:10px 12px;border:1px solid #d6dce8;border-radius:6px;background:#f9fbff;font-size:12px}
+.quality-panel>summary{padding:10px;cursor:pointer;font-weight:600;color:#365475}
+.quality-body{padding:0 10px 10px;overflow-wrap:anywhere}.quality-body p{margin:7px 0;line-height:1.5}
+.quality-body button,.quality-body select{font:inherit;background:white;border:1px solid #c5d0df;border-radius:4px;padding:5px 7px;color:#365475;max-width:100%;cursor:pointer}.quality-body button:disabled{opacity:.5;cursor:default}
+.quality-controls{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.quality-meta,.quality-issue small{font-size:11px;color:#747f8e}.quality-error{color:#a24d31}
+.quality-counts{padding:8px;background:#eaf0f8;border-radius:4px}.quality-issues{max-height:430px;overflow:auto;margin:8px 0}
+.quality-issue{padding:10px 0;border-bottom:1px solid #e1e6ef}.quality-issue label{display:flex;align-items:flex-start;gap:5px}.quality-issue label span{white-space:nowrap;font-size:10px;color:#687c95}.quality-issue label strong{flex:1}.quality-advice{color:#68788f}.quality-issue small{display:block;margin:5px 0}
+.quality-outline{display:block;text-align:left;width:100%;margin-top:5px}.quality-outline small{display:block;color:#747f8e}.quality-primary{width:100%;margin-bottom:6px}
+.quality-comparison{margin-top:10px;padding-top:10px;border-top:1px solid #d6dce8}.quality-previews{display:grid;grid-template-columns:1fr 1fr;gap:6px}.quality-previews figure{margin:8px 0}.quality-previews img{width:100%;border:1px solid #d6dce8}.quality-previews figcaption{font-size:11px;margin-bottom:4px}

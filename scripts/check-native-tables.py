@@ -9,7 +9,7 @@ from playwright.sync_api import sync_playwright
 root = Path(__file__).resolve().parent.parent
 out = root / '.local/native-tables'; out.mkdir(parents=True, exist_ok=True)
 generator = r'''
-import {writeFileSync} from 'node:fs';import {applyBatch,createTable,dependenciesFor,makeElement,newDeck,resolvedSlide} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {writeFileSync} from 'node:fs';import {applyBatch,createTable,dependenciesFor,makeElement,newDeck,resolvedSlide} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 let id=0;const table=()=>{const t=createTable(`table_${++id}`,3,3,()=>`part_${++id}`,[['项目','数量','备注'],['A','001','含有\n换行'],['B','20','原生表格']]);t.geometry={x:160,y:190,width:900,height:180,rotation:0};t.table.rows[1].cells[1].style={fill:'#FFF0CC',color:'#C5532F',bold:true,align:'center',valign:'bottom'};return t;};
 const first=table(),grouped=table(),box=makeElement({id:'group_box',type:'rect',geometry:{x:1100,y:190,width:80,height:180,rotation:0}}),line=makeElement({id:'table_line',type:'line',connector:{start:{objectId:first.id,anchor:'right'},end:{x:1200,y:280},endArrow:true}});
 const base=newDeck('native_tables','Native table acceptance','direct'),ops=[{type:'addElement',slideId:'direct',element:first},{type:'addElement',slideId:'direct',element:line},{type:'addSlide',slideId:'grouped',name:'Grouped table',elements:[grouped,box]},{type:'groupElements',slideId:'grouped',groupId:'table_group',name:'Editable table group',objectIds:[grouped.id,box.id]}];
@@ -22,7 +22,7 @@ source = subprocess.check_output(['wslpath','-w',str(out/'source.pptx')],text=Tr
 ps = r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-tables-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-tables-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0)

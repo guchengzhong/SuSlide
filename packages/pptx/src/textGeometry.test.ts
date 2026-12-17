@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, dependenciesFor, makeElement, newDeck, transformGeometry, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, transformGeometry, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { importPptx } from './import.ts';
 import { exportPreservedPptx } from './roundtrip.ts';

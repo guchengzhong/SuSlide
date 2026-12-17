@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, LogOut, Plus, Users, X } from 'lucide-react';
-import type { Deck } from '@mappt/document';
+import type { Deck } from '@suslide/document';
 import type { DeckAccess, MemberRole } from '../../api/src/auth.ts';
 import { api, type Session } from './api.ts';
 import { roleLabels } from './AuthShell.tsx';

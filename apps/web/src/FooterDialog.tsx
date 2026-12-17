@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Hash, X } from 'lucide-react';
-import { footerOptions, footerSchema, type Deck, type Footer } from '@mappt/document';
+import { footerOptions, footerSchema, type Deck, type Footer } from '@suslide/document';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
 

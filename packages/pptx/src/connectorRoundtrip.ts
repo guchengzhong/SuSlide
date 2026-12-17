@@ -1,4 +1,4 @@
-import { resolveEndpoint, type Anchor, type Element as DeckElement, type Slide } from '@mappt/document';
+import { resolveEndpoint, type Anchor, type Element as DeckElement, type Slide } from '@suslide/document';
 import { ns } from './archive.ts';
 import { OfficeMatrix, xmlChild as child, xmlElements } from './officeXml.ts';
 

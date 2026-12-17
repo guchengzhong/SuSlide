@@ -23,24 +23,27 @@ for (let i = 0; i < args.length; i++) {
   else if (arg === '--resume') resume = true;
   else if (arg === '--wait' && args[i + 1]) waitSeconds = parseInt(args[++i], 10);
   else if (arg === '--help' || arg === '-h') {
-    console.log(`Mappt Agent Connect CLI
+    console.log(`SuSlide Agent Connect CLI
 用法:
-  mappt-connect --deck <deckId> [--name <name>] [--profile <profile>] [--url <apiUrl>]
-  mappt-connect --resume [--profile <profile>]
-  mappt-connect status [--profile <profile>]
+  suslide-connect --deck <deckId> [--name <name>] [--profile <profile>] [--url <apiUrl>]
+  suslide-connect --resume [--profile <profile>]
+  suslide-connect status [--profile <profile>]
 
 参数:
   --deck      文稿 ID (必填)
   --name      Agent 显示名称 (默认: 我的 Agent)
   --profile   本地 profile 名称 (默认: default)
-  --url       Mappt API 地址 (默认: http://127.0.0.1:3001)
+  --url       SuSlide API 地址 (默认: http://127.0.0.1:3001)
   --wait      等待授权秒数 (默认: 60)
 `);
     process.exit(0);
   }
 }
 
-const configDir = path.join(os.homedir(), '.config', 'mappt-connect');
+const configRoot = path.join(os.homedir(), '.config');
+const oldConfigDir = path.join(configRoot, 'mappt-connect');
+const newConfigDir = path.join(configRoot, 'suslide-connect');
+const configDir = !fs.existsSync(newConfigDir) && fs.existsSync(oldConfigDir) ? oldConfigDir : newConfigDir;
 fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
 const profileFile = path.join(configDir, `${profile}.json`);
 const pendingFile = path.join(configDir, `${profile}.pending.json`);
@@ -62,7 +65,7 @@ async function main() {
       process.exit(1);
     }
     const cfg = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
-    console.log('--- Mappt Agent 连接状态 ---');
+    console.log('--- SuSlide Agent 连接状态 ---');
     console.log(`Profile:    ${profile}`);
     console.log(`文稿 ID:    ${cfg.deckId}`);
     console.log(`Agent 名称: ${cfg.agentName}`);
@@ -84,7 +87,7 @@ async function main() {
       process.exit(1);
     }
     const deviceSecret = randomBytes(24).toString('base64url');
-    console.log(`正在向 Mappt 发起连接请求 (文稿: ${deckId})...`);
+    console.log(`正在向 SuSlide 发起连接请求 (文稿: ${deckId})...`);
     const initRes = await api(`/api/decks/${deckId}/connect/sessions`, {
       method: 'POST',
       body: JSON.stringify({ agentName, deviceSecret })
@@ -106,7 +109,7 @@ async function main() {
     console.log(`  文稿名称:              ${pending.deckTitle}`);
     console.log(`  有效时间:              10 分钟`);
     console.log('======================================================');
-    console.log('👉 请在 Mappt 网页右侧 Agent 面板输入上述绑定码，点击【确认授权】。');
+    console.log('👉 请在 SuSlide 网页右侧 Agent 面板输入上述绑定码，点击【确认授权】。');
     console.log('正在等待授权确认 (按 Ctrl+C 可退出并在后续加 --resume 继续)...\n');
   }
 
@@ -130,7 +133,7 @@ async function main() {
         fs.writeFileSync(profileFile, JSON.stringify(finalConfig, null, 2), { mode: 0o600 });
         fs.unlinkSync(pendingFile);
 
-        console.log('\x1b[32m✔ 授权成功！Agent 已经连接到 Mappt。\x1b[0m');
+        console.log('\x1b[32m✔ 授权成功！Agent 已经连接到 SuSlide。\x1b[0m');
         console.log(`MCP 端点: ${finalConfig.mcpUrl}`);
         console.log(`认证方式: Authorization: Bearer ${finalConfig.token}`);
         console.log(`凭据已保存到: ${profileFile}\n`);

@@ -1,3 +1,4 @@
+import { apiBase as base, eventsSocketUrl } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
@@ -5,12 +6,11 @@ import { spawnSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import WebSocket from 'ws';
-import { createChart, createTable, dependenciesFor, makeElement, planSelection, type Batch, type Deck, type Operation } from '@mappt/document';
+import { createChart, createTable, dependenciesFor, makeElement, planSelection, type Batch, type Deck, type Operation } from '@suslide/document';
 import { initializeStore, pool } from '../apps/api/src/store.ts';
 
-const base = 'http://127.0.0.1:3001';
-const editor = process.env.MAPPT_EDITOR_TOKEN!;
-const agent = process.env.MAPPT_AGENT_TOKEN!;
+const editor = process.env.SUSLIDE_EDITOR_TOKEN!;
+const agent = process.env.SUSLIDE_AGENT_TOKEN!;
 const created: string[] = [];
 const createdAssets: string[] = [];
 const mcp = new Client({ name: 'mappt-integration-test', version: '0.1.0' });
@@ -48,6 +48,35 @@ after(async () => {
   await pool.query('DELETE FROM decks WHERE id=ANY($1::text[])', [created]);
   await pool.query('DELETE FROM assets WHERE id=ANY($1::text[])', [createdAssets]);
   await pool.end();
+});
+test('目录与正式稿同步，旧目录行可读取并在升级后补齐', async () => {
+  const deck = await fixture(), route = `/api/decks/${deck.id}`;
+  async function check(expected: Deck) {
+    const item = (await request('/api/decks')).decks.find((d: Deck) => d.id === deck.id);
+    assert.deepEqual([item.title, item.revision, item.slide_count], [expected.title, expected.revision, expected.slides.length]);
+  }
+  const saved = await request(route + '/operations', batch(deck, [
+    { type: 'renameDeck', title: '目录中的新标题' },
+    { type: 'addSlide', slideId: 'extra_' + deck.id, name: '多一页' },
+  ]));
+  await check(saved.deck);
+  const undone = await request(route + '/undo/' + saved.operation.id, { idempotencyKey: 'undo_catalog' });
+  await check(undone.deck);
+  await pool.query('UPDATE decks SET catalog=NULL WHERE id=$1', [deck.id]);
+  await check(undone.deck);
+  await initializeStore();
+  assert.equal((await pool.query('SELECT catalog FROM decks WHERE id=$1', [deck.id])).rows[0].catalog.revision, undone.deck.revision);
+});
+test('活动历史保留操作详情并省略文稿快照，原事件接口仍可读取快照', async () => {
+  const deck = await fixture();
+  const path = `/api/decks/${deck.id}/events`;
+  const { events } = await request(path);
+  const activity = await request(path + '?view=activity');
+  assert.equal(events.find((event: any) => event.kind === 'operation.committed').data.deck.revision, deck.revision);
+  assert.deepEqual(activity.events, events.map((event: any) => {
+    const { deck: snapshot, ...details } = event.data;
+    return { ...event, data: details };
+  }));
 });
 test('真实 MCP 客户端能发现读取、预览和提案工具，Agent 没有批准工具', async () => {
   const names = (await mcp.listTools()).tools.map(t => t.name);
@@ -123,6 +152,18 @@ test('MCP 矢量提案经人工批准后保留原生路径、透明度、预览�
   const undone=await request(`/api/decks/${deck.id}/undo/${applied.proposal.operationId}`,{idempotencyKey:'undo_vector'});
   assert.equal(undone.deck.slides[0].elements.length,1);assert.equal(undone.deck.slides[0].elements[0].text,'保留的原始标题');
 });
+test('旧版本缺少摘要时按该版本快照统计并保持分页', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`;
+  const previous = (await request(path + '/versions?limit=1')).versions[0];
+  await pool.query("UPDATE deck_versions SET record=record-'title'-'slideCount'-'objectCount' WHERE id=$1 AND deck_id=$2", [previous.id, deck.id]);
+  await request(path + '/operations', batch(deck, [{ type: 'renameDeck', title: '新版标题' }, { type: 'addSlide', slideId: 'more', name: '新增页' }]));
+  const legacy = (await request(path + '/versions?limit=1&beforeRevision=' + (deck.revision + 1))).versions[0];
+  assert.deepEqual(legacy, previous);
+  const detail = await request(path + '/versions/' + legacy.id);
+  assert.equal(detail.title, deck.title); assert.equal(detail.slideCount, deck.slides.length);
+  assert.deepEqual(detail.deck, deck);
+});
+
 test('正式保存和撤销各记录不可变版本，重试/草稿/拒绝/失败不多建版本，版本列表稳定分页', async () => {
   const deck = await fixture(), path = `/api/decks/${deck.id}`, slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
   const initial = await request(path + '/versions?limit=1'); assert.equal(initial.versions[0].revision, 2); assert.equal(initial.nextBeforeRevision, 2);
@@ -180,8 +221,16 @@ test('恢复副本固定来源、幂等并保持原稿，副本重建版本链�
 test('旧记录只回填真实事件快照，重复初始化保持版本 ID 与现有用户文稿', async () => {
   const deck = await fixture(), path = `/api/decks/${deck.id}`, welcome = await request('/api/decks/deck_welcome');
   const edited = (await request(path + '/operations', batch(deck, [{ type: 'renameDeck', title: '旧版历史回填验证' }]))).deck;
+  // Legacy events carry the trustworthy revision inside the deck snapshot.
+  await pool.query("UPDATE events SET snapshot_revision=NULL,data=jsonb_set(data,'{revision}','999') WHERE deck_id=$1 AND kind='operation.committed'", [deck.id]);
+  await pool.query(`INSERT INTO events(deck_id,kind,actor,data)
+    SELECT deck_id,kind,actor,jsonb_set(data,'{deck,title}','"后续重复事件"') FROM events
+    WHERE deck_id=$1 AND kind='operation.committed' ORDER BY id DESC LIMIT 1`, [deck.id]);
+  await pool.query(`INSERT INTO events(deck_id,kind,actor,data) VALUES
+    ($1,'operation.committed','{}','{"deck":{"id":"another_deck","revision":1}}'),
+    ($1,'operation.committed','{}','{"revision":1}')`, [deck.id]);
   await pool.query('DELETE FROM deck_versions WHERE deck_id=$1', [deck.id]);
-  await initializeStore(); const versions = await request(path + '/versions'); assert.deepEqual(versions.versions.map((v: any) => v.revision), [3, 2]);
+  await Promise.all([initializeStore(), initializeStore()]); const versions = await request(path + '/versions'); assert.deepEqual(versions.versions.map((v: any) => v.revision), [3, 2]);
   assert.equal((await request(path + '/versions/' + versions.versions[0].id)).deck.title, edited.title);
   await initializeStore(); assert.deepEqual((await request(path + '/versions')).versions.map((v: any) => v.id), versions.versions.map((v: any) => v.id)); assert.deepEqual(await request('/api/decks/deck_welcome'), welcome);
 });
@@ -274,6 +323,41 @@ test('图表系列可连续撤销/重做并保留后来其他系列，结构撤�
   const updated = await request(`/api/decks/${deck.id}/undo/${first.operation.id}`, { idempotencyKey: 'series_safe_undo' });
   assert.deepEqual(find(updated.deck).series[0].values, find(latest).series[0].values); assert.deepEqual(find(updated.deck).series[1].values, [40, 30, 20, 10]);
 });
+test('精简写入响应与默认响应指向同一操作和正式文稿，冲突仍保留候选', async () => {
+  const d = await fixture(), path = `/api/decks/${d.id}`, slideId = d.slides[0].id;
+  async function summary(route: string, body: unknown, status = 200) {
+    const response = await fetch(base + route, { method: 'POST', headers: {
+      Authorization: `Bearer ${editor}`, 'Content-Type': 'application/json', 'X-Mappt-Response': 'summary',
+    }, body: JSON.stringify(body) });
+    const result = await response.json(); assert.equal(response.status, status, result.message); return result;
+  }
+  const edit = batch(d, [{ type: 'setNotes', slideId, notes: '用户自己的笔记' }]);
+  const saved = await summary(path + '/operations', edit);
+  const replay = await request(path + '/operations', edit);
+  assert.deepEqual(saved.operation, { id: replay.operation.id, revision: replay.operation.revision }); assert.equal(saved.duplicate, false);
+  assert.equal(replay.duplicate, true); assert.ok(replay.operation.inverse.length); assert.deepEqual(replay.deck, saved.deck);
+  const undoRoute = path + '/undo/' + saved.operation.id, undoKey = { idempotencyKey: 'summary_undo' };
+  const undo = await summary(undoRoute, undoKey), fullUndo = await request(undoRoute, undoKey);
+  assert.deepEqual(undo.operation, { id: fullUndo.operation.id, revision: fullUndo.operation.revision }); assert.deepEqual(undo.deck, fullUndo.deck);
+  const late = await summary(path + '/operations', edit);
+  assert.deepEqual(late.operation, saved.operation); assert.ok(late.deck.revision > late.operation.revision);
+  const key = 'summary_proposal', proposal = await tool('proposal_create', { deckId: d.id, title: '更新备注',
+    ...batch(undo.deck, [{ type: 'setNotes', slideId, notes: '批准后的备注' }], key) });
+  const route = `/api/proposals/${proposal.proposalId}/apply`, args = { idempotencyKey: 'summary_approve' };
+  const approved = await summary(route, args), full = await request(route, args);
+  assert.deepEqual(approved.operation, { id: full.proposal.operationId, revision: full.deck.revision });
+  assert.equal(approved.proposal.operationId, full.proposal.operationId); assert.equal(approved.proposal.version, full.proposal.version);
+  assert.equal(approved.proposal.status, 'applied'); assert.equal(approved.proposal.operationCount, full.proposal.ops.length);
+  assert.deepEqual(approved.proposal.details, full.proposal.details); assert.deepEqual(approved.deck, full.deck);
+  assert.ok(!Object.hasOwn(approved.proposal, 'draft')); assert.ok(full.proposal.draft);
+  const candidate = await tool('proposal_create', { deckId: d.id, title: '并行备注',
+    ...batch(full.deck, [{ type: 'setNotes', slideId, notes: '待审备注' }]) });
+  await request(path + '/operations', batch(full.deck, [{ type: 'setNotes', slideId, notes: '新的人工作品' }]));
+  const conflict = await summary(`/api/proposals/${candidate.proposalId}/apply`, { idempotencyKey: 'summary_conflict' }, 409);
+  assert.equal(conflict.code, 'VERSION_CONFLICT'); assert.equal(conflict.proposal.status, 'conflict');
+  assert.equal(conflict.proposal.draft.slides[0].notes, '待审备注'); assert.equal(conflict.deck.slides[0].notes, '新的人工作品');
+});
+
 test('幂等重试只生效一次，相同键不同内容被拒绝', async () => {
   const deck = await fixture();
   const input = batch(deck, [{ type: 'setText', slideId: deck.slides[0].id, objectId: deck.slides[0].elements[0].id, text: '幂等后的标题' }]);
@@ -286,7 +370,7 @@ test('幂等重试只生效一次，相同键不同内容被拒绝', async () =>
 });
 test('MCP 提案通过真实 WebSocket 推送草稿事件，批准前不改正式稿，批准后写入', async () => {
   const deck = await fixture(), slideId = deck.slides[0].id, objectId = deck.slides[0].elements[0].id;
-  const socket = new WebSocket('ws://127.0.0.1:3001/api/events/ws');
+  const socket = new WebSocket(eventsSocketUrl);
   const eventPromise = new Promise<any>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('未收到实时草稿事件')), 10000);
     socket.on('open', () => socket.send(JSON.stringify({ token: editor })));
@@ -412,6 +496,25 @@ test('连续撤销保留未撤销的其他字段修改，但拒绝同字段的�
   assert.equal(conflict.code, 'UNDO_CONFLICT');
 });
 
+test('同页切换版式后连续撤销独立对象位置，保护已布局的占位符', async () => {
+  const deck = await fixture(), path = `/api/decks/${deck.id}`, slide = deck.slides[0], object = slide.elements[0];
+  const edit = (state: Deck, ops: Operation[]) => request(path + '/operations', batch(state, ops));
+  const undo = (id: string, key: string, status = 200) => request(path + '/undo/' + id, { idempotencyKey: key }, status);
+  const move = (x: number): Operation[] => [{ type: 'setGeometry', slideId: slide.id, objectId: object.id, geometry: { x } }];
+  const first = await edit(deck, move(78)), second = await edit(first.deck, move(92));
+  const back = await undo(second.operation.id, 'layout_undo_two');
+  const layout = { type: 'content' as const, slots: { title: 'layout_title', body: 'layout_body' } };
+  const laidOut = await edit(back.deck, [{ type: 'applyLayout', slideId: slide.id, layout }]);
+  const restored = await undo(first.operation.id, 'layout_undo_one');
+  assert.deepEqual(restored.deck.slides[0].elements[0].geometry, object.geometry);
+  assert.deepEqual(restored.deck.slides[0].layout, layout);
+  assert.deepEqual(restored.deck.slides[0].elements.slice(1), laidOut.deck.slides[0].elements.slice(1));
+  const slot = restored.deck.slides[0].elements.find((e: { id: string }) => e.id === 'layout_title');
+  const written = await edit(restored.deck, [{ type: 'setGeometry', slideId: slide.id, objectId: slot.id, geometry: slot.geometry }]);
+  await edit(written.deck, [{ type: 'applyLayout', slideId: slide.id, layout }]);
+  assert.equal((await undo(written.operation.id, 'layout_protect_slot', 409)).code, 'UNDO_CONFLICT');
+});
+
 test('对象创建、组合、整组移动可连续撤销与重做，结构与 ID 保持一致', async () => {
   const deck = await fixture(), slideId = deck.slides[0].id, titleId = deck.slides[0].elements[0].id;
   const objectId = `group_rect_${deck.id}`, groupId = `history_group_${deck.id}`;
@@ -447,6 +550,22 @@ test('MCP 图片元数据与独立版本可用；旧裁剪不覆盖替换，缺�
   assert.equal(conflict.deck.slides[0].elements.find((e: any) => e.id === objectId).assetId, replacement.id);
   await request(`/api/decks/${deck.id}/operations`, batch(latest, [{ type: 'setImage', slideId, objectId, image: { assetId: 'missing_image_asset' } }]), 422);
   assert.equal((await request(`/api/decks/${deck.id}`)).revision, latest.revision);
+});
+
+test('MCP 读取 JPEG 尺寸时支持帧头位于大段元数据之后的原图', async () => {
+  const image = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAAJAAcBAREA/8QAFQABAQAAAAAAAAAAAAAAAAAAAAH/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAA/AIP/2Q==', 'base64');
+  const metadata = Buffer.alloc(16 * 1024);
+  const segment = Buffer.from([0xff, 0xe2, 0, 0]);
+  segment.writeUInt16BE(metadata.length + 2, 2);
+  const bytes = Buffer.concat([image.subarray(0, 2), segment, metadata, image.subarray(2)]);
+  const deck = await fixture(), slideId = deck.slides[0].id, objectId = 'photograph';
+  const asset = await request('/api/assets', { name: 'metadata.jpg', mime: 'image/jpeg', data: bytes.toString('base64'), deckId: deck.id });
+  createdAssets.push(asset.id);
+  await request(`/api/decks/${deck.id}/operations`, batch(deck, [
+    { type: 'addElement', slideId, element: makeElement({ id: objectId, type: 'image', assetId: asset.id }) },
+  ]));
+  const result = await tool('object_get', { deckId: deck.id, slideId, objectId });
+  assert.deepEqual(result.asset, { id: asset.id, name: 'metadata.jpg', mime: 'image/jpeg', width: 7, height: 9 });
 });
 
 test('MCP 整稿页脚独立于正文，批准/撤销保留并发文字；后续页脚写入阻止旧撤销', async () => {

@@ -1,19 +1,38 @@
 import JSZip from 'jszip';
-import { elementInputSchema, makeElement, anchorPoint, selectionBounds, lineGeometry, maxElementsPerSlide, type Anchor, type ElementInput, type Geometry, type RunStyle, type TextParagraph, type VectorPath, type PathCommand } from '@mappt/document';
-import type { GroupInput } from '@mappt/document';
+import { elementInputSchema, makeElement, anchorPoint, selectionBounds, lineGeometry, maxElementsPerSlide, type Anchor, type ElementInput, type Geometry, type RunStyle, type TextParagraph, type VectorPath, type PathCommand } from '@suslide/document';
+import type { GroupInput } from '@suslide/document';
 import { readOfficeEntry, xmlElements, xmlChildren as children, xmlChild as child, xmlDescendant as descendant, OfficeMatrix } from './officeXml.ts';
 type ObjectClipboard = { elements: ElementInput[]; groups: GroupInput[] };
 import { officePaths, officeCurveArrows } from './officeGeometry.ts';
-import { officeChart } from './officeChart.ts';
+import { OfficeChartError, parseOfficeChart } from './officeChart.ts';
 import { officeTable, OfficeTableError } from './officeTable.ts';
+import { markMissingOfficePreview } from './officePreview.ts';
+import { alternateContentBranchIds, containsOfficeMath, hasNodeTransform, hasSingleShapeAlternateBranches, isAlternateContent, isOfficeMathNode, parseOfficeMathRuns, resolveAlternateContent } from './officeMath.ts';
 
 export type OfficeFallback = { path: number[]; name: string; reason: string; hideText: boolean };
-export type OfficePreview = { image: string; bounds?: Omit<Geometry,'rotation'>; anchor?: Omit<Geometry,'rotation'> };
+export type OfficeFormulaNotice = { path: number[]; name: string; hasPlaceholder: boolean };
+export type OfficeSkipped = { path: number[]; name: string; reason: string };
+export type OfficeTraceMeta = { alternateContent?: boolean; unreliableAlternateTransform?: boolean; hasFormula?: boolean; hasLinks?: boolean };
+export type OfficePreview = { image: string; placeholder?: boolean; bounds?: Omit<Geometry,'rotation'>; anchor?: Omit<Geometry,'rotation'> };
 export type OfficeRender = (objects: OfficeFallback[], count: number) => Promise<OfficePreview[]>;
-export type OfficeImport = ObjectClipboard & { fallbacks: OfficeFallback[] };
+export type OfficeImport = ObjectClipboard & { fallbacks: OfficeFallback[]; formulas?: OfficeFormulaNotice[]; skipped?: OfficeSkipped[] };
 
 const number = (node: globalThis.Element | undefined, key: string, fallback = 0) => Number(node?.getAttribute(key) ?? fallback);
 const flipped = (node: globalThis.Element) => ['flipH','flipV'].some(key => ['1','true'].includes(node.getAttribute(key) ?? ''));
+// A WPS picture placeholder may retain its outer selection frame while its
+// rectangular path confines the picture to a centered, letterboxed area.
+function centeredPicturePath(props: globalThis.Element | undefined) {
+  const list = child(child(props,'custGeom'),'pathLst'), paths = children(list,'path');
+  if (paths.length !== 1) return false;
+  const path = paths[0], w = number(path,'w'), h = number(path,'h'), commands = xmlElements(path);
+  if (w <= 0 || h <= 0 || commands.map(c => c.localName).join(',') !== 'moveTo,lnTo,lnTo,lnTo,close') return false;
+  const [tl,tr,br,bl] = commands.slice(0,4).map(c => child(c,'pt'));
+  if (!tl || !tr || !br || !bl) return false;
+  const l=number(tl,'x'), t=number(tl,'y'), r=number(br,'x'), b=number(br,'y');
+  return l>=0 && t>=0 && r>l && b>t && Math.abs(w-l-r)<=1 && Math.abs(h-t-b)<=1
+    && number(tr,'x')===r && number(tr,'y')===t && number(bl,'x')===l && number(bl,'y')===b
+    && (l<=1 || t<=1) && (l>1 || t>1);
+}
 class OfficeClipboardError extends Error { name = 'OfficeClipboardError'; }
 const unsupported = (reason = '包含暂不支持的 Office 效果') => new OfficeClipboardError(reason);
 
@@ -21,7 +40,11 @@ export type OfficeDrawingSource = {
   zip: JSZip; drawingPath: string; themePath?: string; drawing?: Document; tableStyles?: Document; tableStylesXml?: string; tableTextStyle?: globalThis.Element;
   parseXml?: (text: string) => Document; rootName?: 'lockedCanvas' | 'spTree';
   fitSelection?: boolean; matrix?: OfficeMatrix; pageScale?: number; idPrefix?: string; allowEmpty?: boolean;
-  trace?: (path: number[], objectIds: string[], node: globalThis.Element, parent: OfficeMatrix, fallback: boolean) => void;
+  // Shared only between slides of a single imported package.
+  sharedParts?: { imageAssets: Map<string,string>; theme?: {path:string; doc:Document} };
+  pageNumber?: number;
+  sharedTextStyles?: WeakMap<globalThis.Element, ReadonlyMap<string,globalThis.Element>>;
+  trace?: (path: number[], objectIds: string[], node: globalThis.Element, parent: OfficeMatrix, fallback: boolean, meta?: OfficeTraceMeta) => void;
 };
 
 /** Preserve native objects independently; render only unsupported members of the selection. */
@@ -67,7 +90,12 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
     const wrapped=documentXml(`<a:lockedCanvas xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicFrame><a:nvGraphicFramePr><a:cNvPr id="1" name="Office 表格"/><a:cNvGraphicFramePr/><a:nvPr/></a:nvGraphicFramePr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${width}" cy="${Math.max(4*9525,height)}"/></a:xfrm></a:graphicFrame></a:lockedCanvas>`);
     descendant(wrapped,'graphicFrame')!.appendChild(wrapped.importNode(drawing.documentElement,true));drawing=wrapped;
   }
-  const theme = themePath ? await xml(themePath) : undefined;
+  let theme: Document | undefined;
+  if (themePath) {
+    const previous = source.sharedParts?.theme;
+    theme = previous?.path === themePath ? previous.doc : await xml(themePath);
+    if (source.sharedParts) source.sharedParts.theme = {path:themePath, doc:theme};
+  }
   const tableStylePath = Object.keys(zip.files).find(path => /(?:^|\/)tableStyles\d*\.xml$/.test(path));
   const tableStyles = source.tableStyles ?? (source.tableStylesXml ? documentXml(source.tableStylesXml) : tableStylePath ? await xml(tableStylePath) : undefined);
   const colors = new Map<string,string>();
@@ -101,10 +129,17 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
       const fonts = theme && descendant(theme,family.includes('mj')?'majorFont':'minorFont');
       family = child(fonts,script)?.getAttribute('typeface') || (script === 'ea' ? children(fonts,'font').find(f=>f.getAttribute('script')==='Hans')?.getAttribute('typeface') : undefined) || child(fonts,'latin')?.getAttribute('typeface') || 'Arial';
     }
-    return { ...(family?{fontFamily:family}:{}), ...(node.hasAttribute('sz')?{fontSizePt:Math.max(6,Math.min(144,number(node,'sz')/100*pageScale))}:{}), ...(node.hasAttribute('b')?{bold:['1','true'].includes(node.getAttribute('b')??'')}:{}), ...(node.hasAttribute('i')?{italic:['1','true'].includes(node.getAttribute('i')??'')}:{}), ...(node.hasAttribute('u')?{underline:node.getAttribute('u')!=='none'}:{}), ...(child(node,'solidFill')?{color:color(child(node,'solidFill'),'#17213B')}:{}) };
+    const rawBaseline = node.hasAttribute('baseline') ? Math.round(number(node, 'baseline')) : 0;
+    const baseline = Number.isFinite(rawBaseline) ? Math.max(-100000, Math.min(100000, rawBaseline)) : rawBaseline;
+    return { ...(family?{fontFamily:family}:{}), ...(node.hasAttribute('sz')?{fontSizePt:Math.max(6,Math.min(144,number(node,'sz')/100*pageScale))}:{}), ...(node.hasAttribute('b')?{bold:['1','true'].includes(node.getAttribute('b')??'')}:{}), ...(node.hasAttribute('i')?{italic:['1','true'].includes(node.getAttribute('i')??'')}:{}), ...(node.hasAttribute('u')?{underline:node.getAttribute('u')!=='none'}:{}), ...(child(node,'solidFill')?{color:color(child(node,'solidFill'),'#17213B')}:{}), ...(baseline?{baseline}:{}) };
+  }
+  function applyFont(target: RunStyle, node: globalThis.Element | undefined, text = ''): RunStyle {
+    const next = { ...target, ...font(node, text) };
+    if (node?.hasAttribute('baseline') && Math.round(number(node, 'baseline')) === 0) delete next.baseline;
+    return next;
   }
   const result: OfficeImport = {elements:[],groups:[],fallbacks:[]};
-  const images: {element:ElementInput;file:File}[]=[];
+  const images: {elements:ElementInput[];file:File;resource?:string}[]=[];
   const previews: {element:ElementInput;request:OfficeFallback;reference:Omit<Geometry,'rotation'>}[]=[];
   const links: {element:ElementInput;node:globalThis.Element}[]=[];
   const sourceIds=new Map<string,string>();
@@ -124,10 +159,26 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
     if(url.origin!=='https://clipboard.invalid')throw unsupported('对象使用外部资源，无法复制');
     try{return decodeURIComponent(url.pathname).slice(1)}catch{throw unsupported('对象资源路径编码无效')}
   };
-  const chartDocuments=new Map<string,Document>();
+  const chartDocuments=new Map<string,Document>(),externalCharts=new Set<string>();
   for(const chart of Array.from(drawing.getElementsByTagNameNS('*','chart'))){
     const rel=chart.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id');
-    if(rel)try{chartDocuments.set(rel,await xml(relationship(rel)));}catch{ /* This chart alone will use its Office preview. */ }
+    if(!rel||chartDocuments.has(rel)||externalCharts.has(rel))continue;
+    let chartPart:string;
+    try{chartPart=relationship(rel);}catch{
+      const relNode=relations&&Array.from(relations.getElementsByTagNameNS('*','Relationship')).find(r=>r.getAttribute('Id')===rel);
+      if(relNode?.getAttribute('TargetMode')==='External')externalCharts.add(rel);
+      continue;
+    }
+    try{
+      const chartDoc=await xml(chartPart);
+      const chartRelPath=chartPart.replace(/([^/]+)$/,'_rels/$1.rels');
+      const chartRels=zip.file(chartRelPath)?await xml(chartRelPath):undefined;
+      const extRef=descendant(chartDoc,'externalData')?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id');
+      const hasExternalData=Array.from(chartRels?.getElementsByTagNameNS('*','Relationship')??[]).some(r=>
+        r.getAttribute('TargetMode')==='External'&&(r.getAttribute('Id')===extRef||!r.getAttribute('Type')?.endsWith('/hyperlink')));
+      if(hasExternalData)externalCharts.add(rel);
+      else chartDocuments.set(rel,chartDoc);
+    }catch{ /* This chart alone will use its Office preview. */ }
   }
   const objectName=(node:globalThis.Element)=>descendant(node,'cNvPr')?.getAttribute('name')?.slice(0,80)||'Office 对象';
   const bodyOf=(node:globalThis.Element)=>child(child(node,'txSp'),'txBody')??child(node,'txBody');
@@ -142,23 +193,37 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
     return {props,transform,w,h,m,sx,sy,fx,fy,local:m.scale(fx,fy).translate(-w/2,-h/2),geometry:{x:m.e-width/2,y:m.f-height/2,width,height,rotation:Math.atan2(m.b,m.a)*180/Math.PI}};
   }
   type Frame=ReturnType<typeof frame>;
-  function textElement(node:globalThis.Element,f:Frame):ElementInput|undefined {
+  function textElement(node:globalThis.Element,f:Frame,itemPath:number[]):ElementInput|undefined {
     const body=bodyOf(node);if(!body)return;
-    const style=child(node,'style'),listStyle=child(body,'lstStyle');
+    const style=child(node,'style'),listStyle=child(body,'lstStyle'),levels=source.sharedTextStyles?.get(body);
+    const defaultRun=child(levels?.get('defPPr')??child(listStyle,'defPPr'),'defRPr');
+    let sawFormula=false,sawFormulaPlaceholder=false;
     const paragraphs:TextParagraph[]=children(body,'p').flatMap(p=>{
-      const pp=child(p,'pPr'),defaults=child(listStyle,`lvl${number(pp,'lvl')+1}pPr`);
-      const base=(text='')=>({fontFamily:'Arial',fontSizePt:18*pageScale,bold:false,italic:false,underline:false,color:color(child(style,'fontRef'),'#000000'),...font(child(child(listStyle,'defPPr'),'defRPr'),text),...font(child(defaults,'defRPr'),text),...font(child(pp,'defRPr'),text)});
+      const pp=child(p,'pPr'),levelName=`lvl${number(pp,'lvl')+1}pPr`,defaults=levels?.get(levelName)??child(listStyle,levelName);
+      const levelRun=child(defaults,'defRPr'),paragraphRun=child(pp,'defRPr');
+      const base=(text=''):RunStyle=>[defaultRun,levelRun,paragraphRun].reduce<RunStyle>((acc,run)=>applyFont(acc,run,text),
+        {fontFamily:'Arial',fontSizePt:18*pageScale,bold:false,italic:false,underline:false,color:color(child(style,'fontRef'),'#000000')});
       const lines:TextParagraph['runs'][]=[[]];
+      let mathAlign:'left'|'center'|'right'|undefined;
       for(const r of xmlElements(p)){
         if(r.localName==='br')lines.push([]);
         else if(['r','fld'].includes(r.localName)){
-          const text=child(r,'t')?.textContent??'',format={...base(text),...font(child(r,'rPr'),text)};
+          const cached=child(r,'t')?.textContent??'';
+          const numberField = source.pageNumber !== undefined && r.localName === 'fld' && r.getAttribute('type')?.toLowerCase() === 'slidenum' && (!cached || /^-?(0|[1-9]\d*)$/.test(cached));
+          const text = numberField ? String(source.pageNumber) : cached, format=applyFont(base(text),child(r,'rPr'),text);
           // Some Office producers place literal soft breaks inside text runs.
-          text.split(/\r\n?|\n|\v/).forEach((part,i)=>{if(i)lines.push([]);lines.at(-1)!.push({text:part,style:format});});
+          text.split(/\r\n?|\n|\v/).forEach((part,i)=>{if(i)lines.push([]);lines.at(-1)!.push({text:part,style:format,...(numberField ? {field:'slideNumber' as const} : {})});});
+        }else if(isOfficeMathNode(r)){
+          const parsedMath=parseOfficeMathRuns(r,base,applyFont);
+          if(parsedMath.align)mathAlign??=parsedMath.align;
+          sawFormula=true;
+          if(parsedMath.hasUnsupportedPlaceholder)sawFormulaPlaceholder=true;
+          parsedMath.lines.forEach((mathLine,i)=>{if(i)lines.push([]);lines.at(-1)!.push(...mathLine);});
         }
       }
-      const align=({l:'left',ctr:'center',r:'right'} as const)[(pp?.getAttribute('algn')??defaults?.getAttribute('algn')??'l') as 'l']??'left';
-      const spacing=child(pp,'lnSpc')??child(defaults,'lnSpc'),runs=lines.flat(),emptyStyle={...base(),...font(child(p,'endParaRPr'))},size=runs.length?Math.max(...runs.map(r=>r.style?.fontSizePt??18*pageScale)):emptyStyle.fontSizePt;
+      const explicitAlgn=pp?.getAttribute('algn')??defaults?.getAttribute('algn');
+      const align=explicitAlgn?({l:'left',ctr:'center',r:'right'} as const)[explicitAlgn as 'l']??'left':(mathAlign??'left');
+      const spacing=child(pp,'lnSpc')??child(defaults,'lnSpc'),runs=lines.flat(),emptyStyle=applyFont(base(),child(p,'endParaRPr')),size=runs.length?Math.max(...runs.map(r=>r.style?.fontSizePt??18*pageScale)):emptyStyle.fontSizePt??18*pageScale;
       const lineHeight=child(spacing,'spcPts')?number(child(spacing,'spcPts'),'val')/100*pageScale/size:1.2*number(child(spacing,'spcPct'),'val',100000)/100000;
       const after=child(pp,'spcAft'),spaceAfterPt=child(after,'spcPts')?number(child(after,'spcPts'),'val')/100*pageScale:0;
       return lines.map(runs=>({runs:runs.length?runs:[{text:'',style:emptyStyle}],align,
@@ -166,15 +231,31 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
         ...(child(pp,'buChar')?{list:'bullet' as const}:{}),...(child(pp,'buAutoNum')?{list:'number' as const}:{}),level:Math.min(4,number(pp,'lvl'))}));
     });
     if(!paragraphs.some(p=>p.runs.some(r=>r.text)))return;
+    if(sawFormula){
+      if(paragraphs.length>200)paragraphs.length=200;
+      let totalChars=0,totalRuns=0;
+      for(const p of paragraphs){
+        if(totalRuns+p.runs.length>1900)p.runs=[{text:p.runs.map(r=>r.text).join(''),style:{...p.runs[0]?.style,baseline:undefined}}];
+        totalRuns+=p.runs.length;
+        for(const r of p.runs){
+          if(totalChars+r.text.length>9900)r.text=r.text.slice(0,Math.max(0,9900-totalChars))+'…';
+          totalChars+=r.text.length;
+        }
+      }
+      (result.formulas??=[]).push({path:itemPath,name:objectName(node),hasPlaceholder:sawFormulaPlaceholder});
+    }
     // Group child coordinates can use arbitrary units; text sizes and insets remain pt/EMU.
     const bodyPr=child(body,'bodyPr'),left=number(bodyPr,'lIns',91440)/9525*pageScale,right=number(bodyPr,'rIns',91440)/9525*pageScale,top=number(bodyPr,'tIns',45720)/9525*pageScale,bottom=number(bodyPr,'bIns',45720)/9525*pageScale;
     const radians=f.geometry.rotation*Math.PI/180,dx=(left-right)/2,dy=(top-bottom)/2,tw=Math.max(4,f.geometry.width-left-right),th=Math.max(4,f.geometry.height-top-bottom);
     const textbox=['1','true'].includes(descendant(node,'cNvSpPr')?.getAttribute('txBox')??'');
-    const text=makeElement({id:id(),name:textbox?objectName(node):`${objectName(node)} 文字`,type:'text',paragraphs,
+    const baseName=objectName(node);
+    const displayName=sawFormula?(baseName.includes('公式预览')?baseName:`${baseName} · 公式预览`):(textbox?baseName:`${baseName} 文字`);
+    const text=makeElement({id:id(),name:displayName,type:'text',paragraphs,
       geometry:{...f.geometry,x:f.m.e+dx*Math.cos(radians)-dy*Math.sin(radians)-tw/2,y:f.m.f+dx*Math.sin(radians)+dy*Math.cos(radians)-th/2,width:tw,height:th}});
     text.style.valign=({t:'top',ctr:'middle',b:'bottom'} as const)[(bodyPr?.getAttribute('anchor')??'t') as 't']??'top';
     text.style.textOverflow=['clip','ellipsis'].includes(bodyPr?.getAttribute('vertOverflow')??'')?'clip':'visible';
-    Object.assign(text.style,{fontSizePt:18*pageScale,color:color(child(style,'fontRef'),'#000000'),align:paragraphs[0].align},paragraphs.flatMap(p=>p.runs).find(r=>r.text)?.style);
+    const {baseline:_baseline,...firstRun}=paragraphs.flatMap(p=>p.runs).find(r=>r.text)?.style??{};
+    Object.assign(text.style,{fontSizePt:18*pageScale,color:color(child(style,'fontRef'),'#000000'),align:paragraphs[0].align},firstRun);
     return text;
   }
   function shapeStyle(item:ElementInput,node:globalThis.Element,f:Frame,inheritedFill?:globalThis.Element){
@@ -204,7 +285,7 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
     })}));
     return makeElement({id:id(),name:objectName(node),type:'path',path,geometry:{x,y,width,height,rotation:0}});
   }
-  function visitNative(node:globalThis.Element,matrix:OfficeMatrix,path:number[],inheritedFill?:globalThis.Element):string[]{
+  function visitNative(node:globalThis.Element,matrix:OfficeMatrix,path:number[],inheritedFill?:globalThis.Element,traceMeta?:OfficeTraceMeta):string[]{
     if(result.elements.length>=maxElementsPerSlide)throw unsupported(`每次粘贴最多 ${maxElementsPerSlide} 个对象`);
     const f=frame(node,matrix),{props,transform}=f;
     if(node.localName==='grpSp'){
@@ -213,7 +294,7 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
       if(!Number.isFinite(sx)||!Number.isFinite(sy)||sx<=0||sy<=0)throw unsupported('组合缩放信息无效');
       const m=f.local.scale(sx,sy).translate(-number(chOff,'x')/9525,-number(chOff,'y')/9525);
       const fill=child(props,'solidFill')||child(props,'noFill')?props:inheritedFill;
-      return shapeNodes(node).flatMap((child,i)=>visit(child,m,[...path,i],fill));
+      return shapeNodes(node).flatMap((child,i)=>visit(child,m,[...path,i],fill,traceMeta));
     }
     if(Math.abs(f.m.a*f.m.c+f.m.b*f.m.d)>.001&&!child(props,'custGeom'))throw unsupported('此对象包含倾斜变形');
     if(node.localName==='graphicFrame'){
@@ -222,31 +303,71 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
         try{const table=officeTable(node,id(),objectName(node),f.geometry,id,{color,font,pageScale,scaleX:f.sx,scaleY:f.sy,tableStyles,textStyle:source.tableTextStyle});elementInputSchema.parse(table);result.elements.push(table);return [table.id]}
         catch(error){if(error instanceof OfficeTableError)throw unsupported(error.message);throw error}
       }
-      const rel=descendant(node,'chart')?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id'),doc=rel?chartDocuments.get(rel):undefined;
-      const chart=doc&&officeChart(doc,id(),objectName(node),f.geometry,id,color,pageScale,font);
-      if(!chart)throw unsupported('此图表或表格的结构暂不支持编辑');
-      elementInputSchema.parse(chart);result.elements.push(chart);return [chart.id];
+      const rel=descendant(node,'chart')?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id');
+      if(rel&&externalCharts.has(rel))throw unsupported('图表引用外部数据源，暂不支持直接编辑');
+      const doc=rel?chartDocuments.get(rel):undefined;
+      if(!doc)throw unsupported('此图表或表格的结构暂不支持编辑');
+      try{const chart=parseOfficeChart(doc,id(),objectName(node),f.geometry,id,color,pageScale,font);elementInputSchema.parse(chart);result.elements.push(chart);return [chart.id]}
+      catch(error){if(error instanceof OfficeChartError)throw unsupported(error.message);throw error}
     }
     if(node.localName==='pic'){
-      if(flipped(transform)||f.m.a*f.m.d-f.m.b*f.m.c<0)throw unsupported('图片包含翻转效果');
-      const embed=descendant(node,'blip')?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','embed');
+      if(f.m.a*f.m.d-f.m.b*f.m.c<0)throw unsupported('图片所在组合包含翻转效果');
+      const blip=descendant(node,'blip'),embed=blip?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','embed');
       if(!embed)throw unsupported('图片没有内嵌资源');
       const resource=relationship(embed),entry=zip.file(resource);
       if(!entry||!/\.(png|jpe?g)$/i.test(resource))throw unsupported('此图片格式需要转换为 PNG');
       const item=makeElement({id:id(),name:objectName(node),type:'image',assetId:'pending',geometry:f.geometry});
+      for (const effect of children(blip,'alphaModFix')) {
+        const alpha = number(effect,'amt',100000) / 100000;
+        if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) throw unsupported('图片透明度超出支持范围');
+        item.style.opacity *= alpha;
+      }
       const crop=descendant(node,'srcRect');
       if(crop){const l=number(crop,'l')/100000,t=number(crop,'t')/100000;item.image={fit:'stretch',crop:{x:l,y:t,width:1-l-number(crop,'r')/100000,height:1-t-number(crop,'b')/100000}};}
+      if (descendant(node,'ph')?.getAttribute('type') === 'pic' && centeredPicturePath(props)) {
+        item.image = {crop:item.image?.crop ?? {x:0,y:0,width:1,height:1},fit:'contain'};
+      } else if (child(props, 'custGeom')) {
+        const rawClip = officePaths(props, f.w, f.h);
+        if (!rawClip) throw unsupported('此图片自定义遮罩路径暂不支持编辑');
+        const unmirrorX = (x: number) => (f.fx < 0 ? Math.round((1 - x) * 1e6) / 1e6 : x);
+        const unmirrorY = (y: number) => (f.fy < 0 ? Math.round((1 - y) * 1e6) / 1e6 : y);
+        const clip: VectorPath = (f.fx < 0 || f.fy < 0)
+          ? rawClip.map(p => ({
+              ...p,
+              commands: p.commands.map((cmd): PathCommand =>
+                cmd.type === 'Z'
+                  ? cmd
+                  : cmd.type === 'M' || cmd.type === 'L'
+                    ? { type: cmd.type, x: unmirrorX(cmd.x), y: unmirrorY(cmd.y) }
+                    : cmd.type === 'Q'
+                      ? { type: 'Q', x1: unmirrorX(cmd.x1), y1: unmirrorY(cmd.y1), x: unmirrorX(cmd.x), y: unmirrorY(cmd.y) }
+                      : { type: 'C', x1: unmirrorX(cmd.x1), y1: unmirrorY(cmd.y1), x2: unmirrorX(cmd.x2), y2: unmirrorY(cmd.y2), x: unmirrorX(cmd.x), y: unmirrorY(cmd.y) },
+              ),
+            }))
+          : rawClip;
+        item.image = { crop: item.image?.crop ?? { x: 0, y: 0, width: 1, height: 1 }, fit: item.image?.fit ?? 'stretch', ...item.image, clipPath: clip };
+      }
+      if (/\.jpe?g$/i.test(resource) || f.fx < 0 || f.fy < 0) {
+        item.image = {crop:{x:0,y:0,width:1,height:1},fit:'stretch',...item.image,...(/\.jpe?g$/i.test(resource)?{exif:'office' as const}:{}),
+          ...(f.fx < 0 ? {flipH:true}:{}), ...(f.fy < 0 ? {flipV:true}:{})};
+      }
       elementInputSchema.parse(item);
       pendingImages.push({item,resource,path,node,matrix,inheritedFill});result.elements.push(item);return [item.id];
     }
     if(!['sp','cxnSp'].includes(node.localName))throw unsupported('这种 Office 对象暂不支持编辑');
     const style=child(node,'style'),fillOwner=child(props,'grpFill')?inheritedFill:props;
     if(['gradFill','blipFill','pattFill'].some(key=>child(fillOwner,key)))throw unsupported('渐变、纹理或图片填充暂不支持编辑');
+    const effectNumber=(e:globalThis.Element,key:string,fallback:number)=>{const raw=e.getAttribute(key);return raw===null?fallback:raw.trim()?Number(raw):NaN};
     const effects=xmlElements(child(props,'effectLst'));
-    if(effects.some(e=>e.localName!=='outerShdw'||['sx','sy','kx','ky'].some(key=>e.hasAttribute(key))))throw unsupported('此对象包含特殊视觉效果');
+    if(effects.some(e=>e.localName!=='outerShdw'||['sx','sy'].some(key=>effectNumber(e,key,100000)!==100000)||['kx','ky'].some(key=>effectNumber(e,key,0)!==0)))throw unsupported('此对象包含特殊视觉效果');
     const preset=child(props,'prstGeom')?.getAttribute('prst'),textbox=['1','true'].includes(descendant(node,'cNvSpPr')?.getAttribute('txBox')??'');
-    const text=textElement(node,f),paint=makeElement({id:'paint',type:'rect'});shapeStyle(paint,node,f,inheritedFill);
+    const text=textElement(node,f,path),paint=makeElement({id:'paint',type:'rect'});shapeStyle(paint,node,f,inheritedFill);
     const hasPaint=paint.style.fillOpacity!==0||paint.style.strokeWidth>0,ids:string[]=[];
+    if (!text && paint.style.fillOpacity === 0 && (!paint.style.strokeWidth || paint.style.strokeOpacity === 0) && descendant(node,'ph')?.getAttribute('type') === 'pic') {
+      const empty = makeElement({id:id(),type:'image',name:objectName(node),emptyImage:true,geometry:f.geometry});
+      result.elements.push(empty);
+      return [empty.id];
+    }
     if((!textbox&&(!text||hasPaint))||textbox&&hasPaint&&Boolean(child(props,'solidFill')||child(props,'ln')||number(child(style,'fillRef'),'idx')>0)){
       let item:ElementInput,strokeFill=false;
       if(['line','straightConnector1'].includes(preset??'')){
@@ -272,39 +393,86 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
   }
   const pendingImages:{item:ElementInput;resource:string;path:number[];node:globalThis.Element;matrix:OfficeMatrix;inheritedFill?:globalThis.Element}[]=[];
   function fallback(node:globalThis.Element,matrix:OfficeMatrix,path:number[],error:unknown):string[]{
-    const f=frame(node,matrix),text=node.localName==='grpSp'?undefined:textElement(node,f);
+    const f=frame(node,matrix),text=node.localName==='grpSp'?undefined:textElement(node,f,path);
     const reason=error instanceof OfficeClipboardError?error.message:'此对象超出可编辑模型的支持范围';
     const item=makeElement({id:id(),name:`${objectName(node)} · 图片预览`,type:'image',assetId:'pending',geometry:f.geometry,officeFallback:reason,image:{fit:'stretch',crop:{x:0,y:0,width:1,height:1}}});
     const request={path,name:objectName(node),reason,hideText:Boolean(text)};
     result.fallbacks.push(request);previews.push({element:item,request,reference:{x:f.m.e-f.w*f.sx/2,y:f.m.f-f.h*f.sy/2,width:f.w*f.sx,height:f.h*f.sy}});result.elements.push(item);
     if(text){result.elements.push(text);return [item.id,text.id];}return [item.id];
   }
-  function visit(node:globalThis.Element,matrix:OfficeMatrix,path:number[],inheritedFill?:globalThis.Element):string[]{
-    const mark={elements:result.elements.length,previews:previews.length,fallbacks:result.fallbacks.length,images:pendingImages.length,links:links.length};
+  function visit(node:globalThis.Element,matrix:OfficeMatrix,path:number[],inheritedFill?:globalThis.Element,traceMeta?:OfficeTraceMeta):string[]{
+    if(isAlternateContent(node)){
+      const resolved=resolveAlternateContent(node);
+      if(resolved.emptyFallback)return [];
+      if(resolved.missingTransform||!resolved.nodes.length){
+        (result.skipped??=[]).push({path,name:resolved.name,reason:resolved.tooDeep?'嵌套的兼容分支层级过深':'兼容对象缺少位置信息'});
+        return [];
+      }
+      const branchIds=alternateContentBranchIds(node);
+      const hasAnyLink=Boolean(descendant(node,'hlinkClick')||descendant(node,'hlinkMouseOver'));
+      const unreliable=Boolean(traceMeta?.unreliableAlternateTransform||resolved.nodes.length>1||resolved.nodes[0]?.localName==='grpSp'||!hasSingleShapeAlternateBranches(node));
+      if(resolved.nodes.length===1){
+        const single=resolved.nodes[0];
+        const singleHasFormula=single.localName!=='grpSp'&&containsOfficeMath(node);
+        const ids=visit(single,matrix,path,inheritedFill,{alternateContent:true,...(unreliable?{unreliableAlternateTransform:true}:{}),hasFormula:Boolean(traceMeta?.hasFormula||singleHasFormula),hasLinks:Boolean(traceMeta?.hasLinks||hasAnyLink)});
+        if(ids.length)for(const altId of branchIds)if(!sourceIds.has(altId))sourceIds.set(altId,ids[0]);
+        return ids;
+      }
+      const allIds:string[]=[];
+      resolved.nodes.forEach((member,idx)=>{
+        const memberHasFormula=member.localName!=='grpSp'&&containsOfficeMath(member);
+        allIds.push(...visit(member,matrix,[...path,idx],inheritedFill,{alternateContent:true,unreliableAlternateTransform:true,hasFormula:Boolean(traceMeta?.hasFormula||memberHasFormula),hasLinks:Boolean(traceMeta?.hasLinks||hasAnyLink)}));
+      });
+      if(allIds.length)for(const altId of branchIds)if(!sourceIds.has(altId))sourceIds.set(altId,allIds[0]);
+      return allIds;
+    }
+    if(!['sp','txSp','grpSp','pic','cxnSp','graphicFrame'].includes(node.localName)&&!hasNodeTransform(node)){
+      (result.skipped??=[]).push({path,name:objectName(node),reason:'扩展对象缺少位置信息'});
+      return [];
+    }
+    const mark={elements:result.elements.length,previews:previews.length,fallbacks:result.fallbacks.length,formulas:result.formulas?.length??0,images:pendingImages.length,links:links.length};
     let ids:string[];
-    try{ids=visitNative(node,matrix,path,inheritedFill);}
+    try{ids=visitNative(node,matrix,path,inheritedFill,traceMeta);}
     catch(error){
-      result.elements.length=mark.elements;previews.length=mark.previews;result.fallbacks.length=mark.fallbacks;pendingImages.length=mark.images;links.length=mark.links;
+      result.elements.length=mark.elements;previews.length=mark.previews;result.fallbacks.length=mark.fallbacks;if(result.formulas)result.formulas.length=mark.formulas;pendingImages.length=mark.images;links.length=mark.links;
       ids=fallback(node,matrix,path,error);
     }
     const sourceId=descendant(node,'cNvPr')?.getAttribute('id');if(sourceId&&ids.length)sourceIds.set(sourceId,ids[0]);
     const hidden=['1','true'].includes(descendant(node,'cNvPr')?.getAttribute('hidden')??'');
     const nonvisual=xmlElements(node).find(e=>e.localName.startsWith('nv'));
     const lock=['spLocks','picLocks','graphicFrameLocks','grpSpLocks','cxnSpLocks'].map(name=>descendant(nonvisual,name)).find(Boolean);
-    const locked=Boolean(lock&&['noMove','noResize','noRot'].some(name=>['1','true'].includes(lock.getAttribute(name)??'')));
+    const hasFormula=node.localName!=='grpSp'&&Boolean(traceMeta?.hasFormula||containsOfficeMath(node));
+    const locked=hasFormula||Boolean(lock&&['noMove','noResize','noRot'].some(name=>['1','true'].includes(lock.getAttribute(name)??'')));
     for(const item of result.elements)if(ids.includes(item.id)){if(hidden)item.hidden=true;if(locked)item.locked=true}
-    source.trace?.(path,ids,node,matrix,result.fallbacks.some(f=>f.path.join('.')===path.join('.')));
+    const effectiveMeta:OfficeTraceMeta|undefined=(traceMeta?.alternateContent||traceMeta?.unreliableAlternateTransform||hasFormula||traceMeta?.hasLinks)
+      ?{...(traceMeta?.alternateContent?{alternateContent:true}:{}),...(traceMeta?.unreliableAlternateTransform?{unreliableAlternateTransform:true}:{}),...(hasFormula?{hasFormula:true}:{}),...(traceMeta?.hasLinks?{hasLinks:true}:{})}
+      :undefined;
+    source.trace?.(path,ids,node,matrix,result.fallbacks.some(f=>f.path.join('.')===path.join('.')),effectiveMeta);
     return ids;
   }
   for(const [index,node] of nodes.entries()){
     const ids=visit(node,source.matrix??new OfficeMatrix(),[index]);
-    if(ids.length>1)result.groups.push({id:id(),name:objectName(node),objectIds:ids});
+    const groupTarget=isAlternateContent(node)?(resolveAlternateContent(node).nodes[0]??node):node;
+    if(ids.length>1)result.groups.push({id:id(),name:objectName(groupTarget),objectIds:ids});
   }
   // Load original pixels only after all members have been parsed; keep their bytes intact.
+  const pageImages = new Map<string, ElementInput[]>();
   for(const image of pendingImages){
+    const assetId = source.sharedParts?.imageAssets.get(image.resource);
+    if (assetId) {
+      image.item.assetId = assetId;
+      continue;
+    }
+    const samePart = pageImages.get(image.resource);
+    if (samePart) {
+      samePart.push(image.item);
+      continue;
+    }
     const data=await readOfficeEntry(zip.file(image.resource)!,5*1024*1024);
     if(data.byteLength>5*1024*1024)throw unsupported('图片超过 5 MB，请减少所选对象');
-    images.push({element:image.item,file:new File([data],image.item.name,{type:/\.png$/i.test(image.resource)?'image/png':'image/jpeg'})});
+    const elements = [image.item];
+    if (source.sharedParts) pageImages.set(image.resource, elements);
+    images.push({elements,resource:image.resource,file:new File([data],image.item.name,{type:/\.png$/i.test(image.resource)?'image/png':'image/jpeg'})});
   }
   for(const {element,node} of links){
     const c=element.connector!,props=descendant(node,'cNvCxnSpPr');
@@ -323,12 +491,13 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
     if(rendered.length!==previews.length||rendered.some(p=>!p.image))throw unsupported('复杂对象预览不完整，请重新粘贴');
     for(const [index,preview] of previews.entries()){
       const value=rendered[index],b=value.bounds,a=value.anchor,r=preview.reference;
+      if(value.placeholder)preview.element.officeFallback=markMissingOfficePreview(preview.request.reason);
       if(b&&!a&&source.fitSelection===false) preview.element.geometry={...b,rotation:0};
       if(b&&a){
         const sx=r.width/a.width,sy=r.height/a.height,w=b.width*sx,h=b.height*sy,width=Math.max(4,w),height=Math.max(4,h);
         preview.element.geometry={x:r.x+(b.x-a.x)*sx+(w-width)/2,y:r.y+(b.y-a.y)*sy+(h-height)/2,width,height,rotation:0};
       }
-      images.push({element:preview.element,file:new File([Uint8Array.from(atob(value.image),c=>c.charCodeAt(0))],preview.element.name+'.png',{type:'image/png'})});
+      images.push({elements:[preview.element],file:new File([Uint8Array.from(atob(value.image),c=>c.charCodeAt(0))],preview.element.name+'.png',{type:'image/png'})});
     }
   }
   if(source.fitSelection!==false){
@@ -355,6 +524,10 @@ export async function parseOfficeDrawing(source: OfficeDrawingSource, upload: (f
   }
   }
   for(const e of result.elements)elementInputSchema.parse(e);
-  for(const {element,file} of images)element.assetId=(await upload(file)).id;
+  for (const {elements,file,resource} of images) {
+    const { id } = await upload(file);
+    for (const element of elements) element.assetId = id;
+    if (resource) source.sharedParts?.imageAssets.set(resource, id);
+  }
   return result;
 }

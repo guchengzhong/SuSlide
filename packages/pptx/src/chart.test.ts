@@ -1,12 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { importPptx } from './import.ts';
 import { exportPreservedPptx } from './roundtrip.ts';
-import { readXml } from './archive.ts';
+import { readXml, relationships, resolvePart } from './archive.ts';
 import { xmlChild as child, xmlDescendant as descendant } from './officeXml.ts';
+
+test('带数据标签的饼图按六个原生扇区导入，空效果列表不生成预览', async () => {
+  const base = newDeck('pie_labels','Labelled pie','first');
+  const element = createChart('pie','pie',() => 'series');
+  element.chart!.categories = ['一','二','三','四','五','六'];
+  element.chart!.series[0].values = [12,11,10,9,8,7];
+  element.chart!.options.labels = true;
+  const ops: Operation[] = [{type:'addElement',slideId:'first',element}];
+  const deck = applyBatch(base,{idempotencyKey:'pie',ops,readSet:dependenciesFor(base,ops)}).deck;
+  const bytes = await exportPptx(deck,new Map());
+  const imported = await importPptx(bytes,{deckId:'reopened',sourceId:'source',title:'Pie'});
+  const chart = imported.deck.slides[0].elements[0].chart!;
+  assert.equal(chart.options.kind,'pie');
+  assert.equal(chart.options.labels,true);
+  assert.deepEqual(chart.categories,element.chart!.categories);
+  assert.deepEqual(chart.series[0].values,element.chart!.series[0].values);
+});
 test('柱/线/饼图为原生 chart 及真实 XLSX，完整中文分类、负数、零、小数与系列配色保留', async () => {
   let n = 0; const base = newDeck('native_charts', 'Native charts', 'bar'), ops: Operation[] = [];
   for (const kind of ['bar', 'line', 'pie'] as const) {
@@ -18,10 +35,14 @@ test('柱/线/饼图为原生 chart 及真实 XLSX，完整中文分类、负数
   for (const [i, kind] of ['bar', 'line', 'pie'].entries()) {
     const slide = await zip.file(`ppt/slides/slide${i + 1}.xml`)!.async('string'), rel = await zip.file(`ppt/slides/_rels/slide${i + 1}.xml.rels`)!.async('string');
     assert.match(slide, /<p:graphicFrame>/); assert.match(slide, /<c:chart\b/); assert.match(rel, /relationships\/chart/);
-    const chart = await zip.file(`ppt/charts/chart${i + 1}.xml`)!.async('string'); assert.match(chart, new RegExp(`<c:${kind}Chart>`)); assert.match(chart, /二月 &amp; &lt;测试&gt;/); assert.match(chart, /<c:v>001<\/c:v>/); assert.match(chart, /<c:v>12\.5<\/c:v>/); assert.match(chart, /<c:externalData\b/);
+    const slidePath = `ppt/slides/slide${i + 1}.xml`;
+    const chartRel = (await relationships(zip,slidePath)).find(r => r.type.endsWith('/chart'))!;
+    const chartPath = resolvePart(slidePath,chartRel.target);
+    const chart = await zip.file(chartPath)!.async('string'); assert.match(chart, new RegExp(`<c:${kind}Chart>`)); assert.match(chart, /二月 &amp; &lt;测试&gt;/); assert.match(chart, /<c:v>001<\/c:v>/); assert.match(chart, /<c:v>12\.5<\/c:v>/); assert.match(chart, /<c:externalData\b/);
     if (kind !== 'pie') { assert.match(chart, /<c:v>-5<\/c:v>/); assert.match(chart, /<a:srgbClr val="C5532F"/); }
     assert.match(chart, /<a:ea typeface="Noto Sans SC"\/>/); assert.match(chart, /<a:cs typeface="Noto Sans SC"\/>/);
-    const workbook = await JSZip.loadAsync(await books[i].async('nodebuffer')), strings = await workbook.file('xl/sharedStrings.xml')!.async('string'), sheet = await workbook.file('xl/worksheets/sheet1.xml')!.async('string');
+    const bookRel = (await relationships(zip,chartPath)).find(r => r.type.endsWith('/package'))!;
+    const workbook = await JSZip.loadAsync(await zip.file(resolvePart(chartPath,bookRel.target))!.async('nodebuffer')), strings = await workbook.file('xl/sharedStrings.xml')!.async('string'), sheet = await workbook.file('xl/worksheets/sheet1.xml')!.async('string');
     assert.match(strings, />001</); assert.match(strings, /销售/); assert.match(sheet, /<v>12\.5<\/v>/);
     assert.equal(workbook.file(/^xl\/worksheets\/sheet\d+\.xml$/).length, 1);
   }

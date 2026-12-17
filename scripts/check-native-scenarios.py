@@ -10,7 +10,7 @@ paths={k:subprocess.check_output(['wslpath','-w',str(root/f'.local/scenarios/{k}
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Workbook=$null;$Alerts=$null;$Stage='create app'
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-scenarios-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-scenarios-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 function Render($Presentation,$Prefix){for($i=1;$i -le $Presentation.Slides.Count;$i++){$Presentation.Slides.Item($i).Export((Join-Path $Dir ($Prefix+'-'+$i+'.png')),'PNG',1280,720)}}
 try{
 $App=New-Object -ComObject KWPP.Application;$Version=[string]$App.Version;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1

@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, enable_draft_follow, pending_edits
 """Real theme dialog, cross-slide updates, overrides, inheritance, MCP review and native package."""
 from pathlib import Path
 import json
@@ -12,7 +12,7 @@ root = Path(__file__).resolve().parent.parent
 env = dict(line.split('=', 1) for line in (root / '.env').read_text().splitlines() if '=' in line)
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({})); checks = []
 def request(path, body=None):
-    r = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+    r = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(r, timeout=15).read())
 deck = request('/api/decks', {'title': '整稿主题验收'}); deck_id, slide_id = deck['id'], deck['slides'][0]['id']
 style = {'fill': '#E7EEFF', 'stroke': '#4F6FE8', 'strokeWidth': 0, 'color': '#17213B', 'fontFamily': 'Noto Sans CJK SC', 'fontSizePt': 24, 'bold': False, 'align': 'left', 'opacity': 1}
@@ -32,7 +32,7 @@ def until(predicate, label):
             try: expect(p.locator('.save-state')).to_contain_text('已保存')
             except Exception:
                 p.screenshot(path=str(root / '.local/theme-failure.png'), full_page=True)
-                print('Pending theme test edits:', p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'), flush=True)
+                print('Pending theme test edits:', pending_edits(p), flush=True)
                 raise
             passed(label); return
         time.sleep(.1)
@@ -72,19 +72,20 @@ with sync_playwright() as pw:
     p.get_by_role('button', name='选择第 1 页', exact=True).click(); p.locator('.layer-row').filter(has_text='主题色块').first.click(); p.get_by_role('button', name='恢复主题样式', exact=True).click(); until(lambda: obj('主题色块')['style']['fill'] == '#D9EAE1', '对象可重新采用主题样式')
     p.reload(wait_until='networkidle'); d = open_theme(); expect(d.get_by_label('主题名称', exact=True)).to_have_value('森林绿'); d.press('Escape'); passed('刷新恢复主题和绑定关系')
     probe = r'''
-import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';import {themes} from '@mappt/document';
-const deckId=process.argv[1],client=new Client({name:'theme-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';import {themes} from '@suslide/document';
+const deckId=process.argv[1],client=new Client({name:'theme-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('presentation_inspect',{deckId});if(r.themeDependency.field!=='all')throw new Error('Missing deck theme baseline');const p=await tool('proposal_create',{deckId,title:'Agent 统一应用暖纸主题',idempotencyKey:`theme_${crypto.randomUUID()}`,readSet:[r.themeDependency],ops:[{type:'setTheme',theme:themes[1]}]});const v=await client.callTool({name:'slide_preview',arguments:{deckId,slideId:r.slides[0].id,proposalId:p.proposalId}});if(v.isError||!v.content.some(c=>c.type==='image'))throw new Error('Missing preview');}finally{await client.close();}
 '''
     def mcp():
         r = subprocess.run(['node', '--env-file=.env', '--import', 'tsx', '--input-type=module', '--eval', probe, deck_id], cwd=root, capture_output=True, text=True, timeout=30); assert r.returncode == 0, r.stderr
-    p.get_by_role('button', name='Agent 工作区', exact=True).click(); p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert current()['theme']['name'] == '森林绿'
+    p.get_by_role('button', name='Agent 工作区', exact=True).click(); enable_draft_follow(p); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert current()['theme']['name'] == '森林绿'
     p.get_by_role('tab', name='设计', exact=True).click(); expect(p.get_by_role('button', name='整稿主题', exact=True)).to_be_disabled(); p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: current()['theme']['name'] == '暖纸色', 'MCP 整稿主题实时预览并经人工批准')
-    p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
+    enable_draft_follow(p); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
     second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')'); p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='主题色块').first.click(); p2.get_by_label('对象x', exact=True).fill('130'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('主题色块')['geometry']['x'] == 130, '另一会话在主题提案等待期间移动对象')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('主题色块')['geometry']['x'] == 130; passed('旧整稿主题提案不会覆盖更新后的文稿')
+    p.get_by_role('button', name='返回正式稿', exact=True).click()
     p.get_by_role('button', name='属性', exact=True).click()
     with p.expect_download() as download: p.get_by_role('button', name='导出 PPTX', exact=True).click()
     destination = root / '.local/theme-browser.pptx'; download.value.save_as(str(destination))

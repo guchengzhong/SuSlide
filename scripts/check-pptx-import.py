@@ -7,7 +7,7 @@ root=Path(__file__).resolve().parent.parent
 out=root/'.local/pptx-import-ui';out.mkdir(parents=True,exist_ok=True)
 generator=r'''
 import {writeFileSync} from 'node:fs';import JSZip from 'jszip';
-import {applyBatch,createChart,dependenciesFor,makeElement,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {applyBatch,createChart,dependenciesFor,makeElement,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 const empty=newDeck('fixture','PPTX UI fixture','slide'),ops=[{type:'addElement',slideId:'slide',element:makeElement({id:'title',type:'text',text:'Editable import'})},{type:'addElement',slideId:'slide',element:createChart('chart','bar',()=> 'series')}];
 const d=applyBatch(empty,{idempotencyKey:'seed',readSet:dependenciesFor(empty,ops),ops}).deck,z=await JSZip.loadAsync(await exportPptx(d,new Map()));
 for(const name of Object.keys(z.files).filter(n=>/^ppt\/charts\/chart\d+\.xml$/.test(n)))z.file(name,(await z.file(name).async('string')).replace(/(<c:grouping\b[^>]*val=")clustered"/,'$1stacked"'));
@@ -33,7 +33,7 @@ with sync_playwright() as pw:
  expect(p.locator('.document-title input')).to_have_value('Fixture')
  assert result['placeholderObjects']==1
  passed('拖放直接创建文稿；普通账号显示明确的原生对象占位符')
- p.get_by_role('button',name='Mappt 工作区',exact=True).click();p.get_by_role('button',name='查看 PPTX 导入说明',exact=True).click()
+ p.get_by_role('button',name='SuSlide 工作区',exact=True).click();p.get_by_role('button',name='查看 PPTX 导入说明',exact=True).click()
  report=p.get_by_role('dialog',name='PPTX 导入说明',exact=True);expect(report).to_contain_text('预览暂不可用');expect(report).to_contain_text('Arimo');p.keyboard.press('Escape');expect(report).to_have_count(0)
  passed('导入说明持续可读，说明字体替代和预览限制，Escape 可关闭')
  with p.expect_download() as downloaded:p.get_by_role('button',name='导出 PPTX',exact=True).click()
@@ -48,8 +48,10 @@ with sync_playwright() as pw:
  with p.expect_download() as downloaded:p.get_by_role('button',name='导出 PPTX',exact=True).click()
  downloaded.value.save_as(out/'undo.pptx');assert (out/'undo.pptx').read_bytes()==(out/'fixture.pptx').read_bytes()
  passed('不支持的编辑不会静默导出图片；取消并撤销后恢复原样导出')
- resize();p.get_by_role('button',name='导出 PPTX',exact=True).click();expect(choice).to_be_visible()
- with p.expect_download() as downloaded:p.get_by_role('button',name='按当前效果标准导出',exact=True).click()
+ resize();count=len(downloads);p.get_by_role('button',name='导出 PPTX',exact=True).click();expect(choice).to_be_visible()
+ p.get_by_role('button',name='按当前效果标准导出',exact=True).click()
+ expect(choice).to_contain_text('部分对象缺少原生预览');expect(choice).to_contain_text('占位图');expect(p.get_by_role('button',name='确认导出标准 PPTX',exact=True)).to_be_visible();assert len(downloads)==count
+ with p.expect_download() as downloaded:p.get_by_role('button',name='确认导出标准 PPTX',exact=True).click()
  downloaded.value.save_as(out/'standard.pptx')
  with zipfile.ZipFile(out/'standard.pptx') as z:assert not any(n.startswith('ppt/charts/chart') and n.endswith('.xml') for n in z.namelist())
  assert context.request.get('http://localhost:5173/api/decks/'+deck_id).json()['pptxSource']['id']==deck['pptxSource']['id']

@@ -1,0 +1,316 @@
+.semantic-panel {
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #ffffff;
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.semantic-panel-header {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  background: #f8fafc;
+  border: none;
+  cursor: pointer;
+  color: #0f172a;
+  font-size: 12px;
+  text-align: left;
+}
+
+.semantic-panel-header:hover {
+  background: #f1f5f9;
+}
+
+.semantic-panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.semantic-panel-sub {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.semantic-panel-body {
+  padding: 10px 11px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  color: #1e293b;
+}
+
+.semantic-deck-box {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.semantic-deck-box-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.semantic-deck-meta {
+  font-size: 11px;
+  color: #475569;
+}
+
+.semantic-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.semantic-scope-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.semantic-scope-pills {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.semantic-scope-pills button {
+  border: none;
+  background: #ffffff;
+  color: #475569;
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.semantic-scope-pills button.active {
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.semantic-search-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.semantic-search-input {
+  flex: 1;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #0f172a;
+}
+
+.semantic-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.semantic-btn:hover:not(:disabled) {
+  background: #f8fafc;
+}
+
+.semantic-btn.primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.semantic-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.semantic-slide-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.semantic-slide-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.semantic-block-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 9px;
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.semantic-block-card.stale {
+  border-color: #fcd34d;
+  background: #fffdf7;
+}
+
+.semantic-block-card.invalid {
+  border-color: #fca5a5;
+  background: #fffafa;
+}
+
+.semantic-block-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.semantic-block-title-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.semantic-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  background: #f1f5f9;
+  color: #334155;
+}
+
+.semantic-badge.source-human {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.semantic-badge.source-inferred,
+.semantic-badge.status-stale {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.semantic-badge.status-invalid {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.semantic-intent {
+  margin: 0;
+  font-size: 11px;
+  color: #475569;
+}
+
+.semantic-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.semantic-role-chip {
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.semantic-role-chip:hover {
+  border-color: #94a3b8;
+  background: #f1f5f9;
+}
+
+.semantic-relations {
+  margin: 0;
+  padding-left: 14px;
+  font-size: 11px;
+  color: #475569;
+}
+
+.semantic-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.semantic-form {
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.semantic-form input,
+.semantic-form textarea,
+.semantic-form select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 7px;
+  border: 1px solid #cbd5e1;
+  border-radius: 5px;
+  font-size: 12px;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.semantic-alert {
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+
+.semantic-error {
+  font-size: 11px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.semantic-empty {
+  font-size: 11px;
+  color: #64748b;
+  padding: 8px 4px;
+  text-align: center;
+}

@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, enable_draft_follow
 """Real browser drawing, endpoint gestures, relationship copying, MCP review and native PPTX."""
 from pathlib import Path
 import json
@@ -14,7 +14,7 @@ env = dict(line.split('=', 1) for line in (root / '.env').read_text().splitlines
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 checks = []
 def request(path, body=None):
-    req = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+    req = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None, headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 deck = request('/api/decks', {'title': '图形与连接线验收'}); deck_id, slide_id = deck['id'], deck['slides'][0]['id']
 def current(): return request('/api/decks/' + deck_id)
@@ -128,24 +128,25 @@ with sync_playwright() as pw:
     probe = r'''
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const [deckId,slideId,objectId]=process.argv.slice(1);const client=new Client({name:'connector-probe',version:'0.1.0'});
-await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('object_get',{deckId,slideId,objectId});if(!r.connectorDependencies?.length||r.object.geometry.width<100)throw new Error('Missing connector geometry/dependencies');const c={...r.object.connector,endArrow:false};const p=await tool('proposal_create',{deckId,title:'Agent 修改连接线箭头',idempotencyKey:`connector_${crypto.randomUUID()}`,readSet:r.connectorDependencies,ops:[{type:'setConnector',slideId,objectId,connector:c}]});const preview=await client.callTool({name:'slide_preview',arguments:{deckId,slideId,proposalId:p.proposalId}});if(preview.isError||!preview.content.some(c=>c.type==='image'))throw new Error('Missing preview');console.log(JSON.stringify(p));}finally{await client.close();}
 '''
     def mcp():
         r = subprocess.run(['node', '--env-file=.env', '--input-type=module', '--eval', probe, deck_id, slide_id, line_id], cwd=root, capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
-    p.get_by_role('button', name='Agent 工作区', exact=True).click(); p.get_by_label('跟随 Agent', exact=True).click(); mcp()
+    p.get_by_role('button', name='Agent 工作区', exact=True).click(); enable_draft_follow(p); mcp()
     expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible(); assert obj('连接箭头')['connector']['endArrow']
     p.screenshot(path=str(root / '.local/connectors-agent.png'), full_page=True)
     p.get_by_role('button', name='应用修改', exact=True).click(); until(lambda: not obj('连接箭头')['connector']['endArrow'], 'MCP 连线提案实时预览，经前端批准保存')
     # A target moved after reading invalidates the proposal, even when connector's own version is unchanged.
-    p.get_by_label('跟随 Agent', exact=True).click(); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
+    enable_draft_follow(p); mcp(); expect(p.get_by_text('Agent 草稿预览', exact=True)).to_be_visible()
     second = editor_context(browser,viewport={'width': 1440, 'height': 1000}); second.add_init_script('localStorage.setItem("mappt.deck.local-editor", ' + json.dumps(deck_id) + ')')
     p2 = second.new_page(); p2.goto('http://localhost:5173', wait_until='networkidle'); p2.locator('.layer-row').filter(has_text='三角形').first.click(); p2.get_by_label('对象x', exact=True).fill('650'); p2.get_by_label('对象x', exact=True).press('Tab')
     until(lambda: obj('三角形')['geometry']['x'] == 650, '另一会话移动连接目标')
     p.get_by_role('button', name='应用修改', exact=True).click(); expect(p.get_by_text('内容冲突', exact=True)).to_be_visible(); assert obj('三角形')['geometry']['x'] == 650
     passed('目标几何变化后旧 Agent 端点提案被拒绝')
+    p.get_by_role('button', name='返回正式稿', exact=True).click()
     p.get_by_role('button', name='属性', exact=True).click(); choose('连接箭头'); p.get_by_role('button', name='锁定连接箭头', exact=True).click(); until(lambda: obj('连接箭头').get('locked'), '锁定连接线')
     expect(p.get_by_label('起点目标', exact=True)).to_be_disabled()
     p.get_by_role('button', name='解锁连接箭头', exact=True).click(); until(lambda: not obj('连接箭头').get('locked'), '解锁恢复端点编辑')

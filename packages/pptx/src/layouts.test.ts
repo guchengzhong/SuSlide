@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, dependenciesFor, layoutAdditions, layoutSlots, makeElement, newDeck, type LayoutName, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, layoutAdditions, layoutSlots, makeElement, newDeck, type LayoutName, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 test('PPTX 版式有完整母版/版式/页面关系，真正占位符角色与索引对应，提示不进入页面文字', async () => {
   const deck = newDeck('native_layouts', '占位符', 'blank');
@@ -26,7 +26,7 @@ test('PPTX 版式有完整母版/版式/页面关系，真正占位符角色与�
     assert.match(types, new RegExp(`PartName="/ppt/slideLayouts/slideLayout${i + 1}.xml"`));
     assert.equal([...xml.matchAll(/<p:ph\b/g)].length, layoutSlots[names[i]].length);
     assert.equal([...layout.matchAll(/<p:ph\b/g)].length, layoutSlots[names[i]].length);
-    assert.match(layout, new RegExp(`name="Mappt_${names[i]}"`));
+    assert.match(layout, new RegExp(`name="SuSlide_${names[i]}"`));
     assert.doesNotMatch(xml, /双击添加|单击添加/);
   }
   const columns = await zip.file('ppt/slides/slide4.xml')!.async('string');

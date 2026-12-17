@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, copyConnector, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@mappt/document';
+import { applyBatch, copyConnector, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { importPptx } from './import.ts';
 import { exportPreservedPptx } from './roundtrip.ts';
@@ -61,5 +61,30 @@ test('尚不支持的箭头大小或端点类型明确回退单个对象', async
     const result = await imported(await zip.generateAsync({ type: 'nodebuffer' }));
     assert.equal(result.deck.slides[0].elements.filter(e => e.officeFallback).length, 1); assert.ok(result.deck.slides[0].elements.some(e => e.type === 'rect'));
     assert.match(result.source.warnings.join('\n'), /箭头端点/);
+  }
+});
+
+test('新增或重建留白图片后，保真连接线仍锚定图框且原生 ID 唯一', async () => {
+  const data = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64');
+  const image = (id:string, assetId:string, fit:'stretch'|'contain') => makeElement({id,type:'image',assetId,
+    image:{fit,crop:{x:0,y:0,width:1,height:1}},geometry:{x:100,y:100,width:300,height:100,rotation:0}});
+  const line = (id:string, imageId:string) => makeElement({id,type:'line',connector:{start:{objectId:imageId,anchor:'right'},end:{x:550,y:150},endArrow:true}});
+  const source = apply(newDeck('image_deck','Image','first'),[
+    {type:'addElement',slideId:'first',element:image('photo','pixels','stretch')},
+    {type:'addElement',slideId:'first',element:line('from_photo','photo')},
+  ]).deck;
+  const bytes = await exportPptx(source,new Map([['pixels',{id:'pixels',mime:'image/png',data}]]));
+  const result = await imported(bytes), first = result.deck.slides[0], picture = first.elements.find(e => e.type === 'image')!;
+  const changed = apply(result.deck,[
+    {type:'setImage',slideId:first.id,objectId:picture.id,image:{fit:'contain'}},
+    {type:'addSlide',slideId:'copy',name:'New page',elements:[image('new_picture',picture.assetId!,'contain'),line('new_link','new_picture')]},
+  ]).deck;
+  const saved = await exportPreservedPptx(changed,new Map(result.assets.map(a => [a.id,a])),bytes,result.source);
+  const zip = await JSZip.loadAsync(saved);
+  for (const part of [result.source.slides[0].part,'ppt/slides/mappt-copy.xml']) {
+    const doc = await readXml(zip,part), props = Array.from(doc.getElementsByTagNameNS(ns.p,'cNvPr'));
+    const target = props.find(n => n.getAttribute('id') === descendant(doc,'stCxn')!.getAttribute('id'))!;
+    assert.equal(target.getAttribute('name'),'Image frame bounds');
+    assert.equal(new Set(props.map(n => n.getAttribute('id'))).size,props.length);
   }
 });

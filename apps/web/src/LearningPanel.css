@@ -1,0 +1,25 @@
+.learning-panel { margin: 10px 12px; border: 1px solid #ded6eb; border-radius: 7px; background: #fcfaff; font-size: 12px; }
+.learning-panel > summary { padding: 10px; cursor: pointer; color: #67409a; font-weight: 600; }
+.learning-panel > summary span { float: right; font-size: 11px; font-weight: 400; }
+.learning-body { padding: 0 10px 10px; overflow-wrap: anywhere; }
+.learning-body > details, .learning-body > form { border-top: 1px solid #e8e2ef; margin-top: 10px; padding-top: 10px; }
+.learning-body summary { cursor: pointer; font-weight: 600; }
+.learning-body p { margin: 7px 0; line-height: 1.5; }
+.learning-body textarea, .learning-body select { width: 100%; min-width: 0; border: 1px solid #d4ccdf; border-radius: 4px; padding: 6px; margin: 5px 0; background: white; color: #30303a; font: inherit; }
+.learning-body textarea { min-height: 64px; resize: vertical; }
+.learning-body button { border: 1px solid #cec2df; background: white; color: #68428e; border-radius: 4px; padding: 5px 8px; cursor: pointer; font: inherit; }
+.learning-body button:disabled { cursor: default; opacity: .5; }
+.learning-controls { display: flex; gap: 6px; flex-wrap: wrap; }
+.learning-controls select { flex: 1; }
+.learning-help, .learning-meta { color: #73717c; font-size: 11px; }
+.learning-error { color: #ab3030; }
+.learning-message { color: #237653; }
+.experience-card, .learning-context { padding: 9px 0; border-bottom: 1px solid #e8e2ef; }
+.experience-card.disabled { opacity: .7; }
+.learning-source { font-size: 11px; margin: 5px 0; }
+.learning-used { border-left: 2px solid #b99acf; padding-left: 7px; }
+.learning-reason { color: #655378; font-size: 11px; }
+.learning-probe { margin-top: 8px; padding: 6px; background: #f0eafa; border-radius: 4px; }
+.learning-conditions { margin: 7px 0; }
+.learning-conditions select[multiple] { min-height: 65px; }
+.learning-conditions input { display: block; width: 100%; padding: 5px; margin: 5px 0; border: 1px solid #d4ccdf; }

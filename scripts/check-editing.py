@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, enable_draft_follow
 """Verify selection and layout with real mouse/keyboard events on an isolated deck."""
 from pathlib import Path
 import json
@@ -18,7 +18,7 @@ checks = []
 def request(path, body=None):
     req = urllib.request.Request('http://127.0.0.1:3001' + path,
         data=json.dumps(body).encode() if body is not None else None,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 
 deck = request('/api/decks', {'title': '多选与排版验收'})
@@ -238,14 +238,14 @@ with sync_playwright() as pw:
 
     # Use the real MCP transport to propose a multi-object layout edit.
     p.get_by_role('button', name='Agent 工作区', exact=True).click()
-    p.get_by_label('跟随 Agent', exact=True).click()
+    enable_draft_follow(p)
     before = positions()
     probe = r'''
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 const deckId = process.argv[1];
-const client = new Client({ name: 'mappt-layout-probe', version: '0.1.0' });
-await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'), { requestInit: { headers: { Authorization: `Bearer ${process.env.MAPPT_AGENT_TOKEN}` } } }));
+const client = new Client({ name: 'suslide-layout-probe', version: '0.1.0' });
+await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'), { requestInit: { headers: { Authorization: `Bearer ${process.env.SUSLIDE_AGENT_TOKEN}` } } }));
 async function tool(name, args) { const result = await client.callTool({ name, arguments: args }); if (result.isError) throw new Error(JSON.stringify(result)); return JSON.parse(result.content.find(item => item.type === 'text').text); }
 try {
   const snapshot = await tool('presentation_inspect', { deckId });

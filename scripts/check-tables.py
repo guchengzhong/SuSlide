@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, pending_edits
 """Real table cells, paste, structure, formatting, dimensions, safe undo, MCP and native export."""
 from pathlib import Path
 import json
@@ -12,7 +12,7 @@ root=Path(__file__).resolve().parent.parent
 env=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));checks=[]
 def request(path,body=None,binary=False):
-    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'});data=opener.open(r,timeout=15).read();return data if binary else json.loads(data)
+    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'});data=opener.open(r,timeout=15).read();return data if binary else json.loads(data)
 for _ in range(30):
     try: request('/health');break
     except Exception:time.sleep(.2)
@@ -27,7 +27,7 @@ def until(predicate,label):
     while time.time()<end:
         if predicate():expect(p.locator('.save-state')).to_contain_text('已保存');passed(label);return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root/'.local/tables-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'),flush=True);raise AssertionError(label)
+    p.screenshot(path=str(root/'.local/tables-failure.png'),full_page=True);print('Pending:',pending_edits(p),flush=True);raise AssertionError(label)
 with sync_playwright() as pw:
     paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch()
     context=editor_context(browser,viewport={'width':1600,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
@@ -72,7 +72,7 @@ with sync_playwright() as pw:
     p.reload(wait_until='networkidle');p.locator('.layer-row').filter(has_text='表格').first.click();d=open_table();expect(d.get_by_label('第 2 行第 2 列',exact=True)).to_have_value('008');d.get_by_role('button',name='取消',exact=True).click();passed('刷新保留表格内容和单元格样式')
     probe=r'''
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const [deckId,slideId,objectId]=process.argv.slice(1),client=new Client({name:'table-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
+const [deckId,slideId,objectId]=process.argv.slice(1),client=new Client({name:'table-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const r=await tool('table_cells_get',{deckId,slideId,objectId,rowOffset:1,rowLimit:1,columnOffset:1,columnLimit:1});if(r.cells.length!==1)throw new Error('Missing selected cell');const c=r.cells[0];const p=await tool('proposal_create',{deckId,title:'Agent 修改 B2 单元格',idempotencyKey:`cell_${crypto.randomUUID()}`,readSet:[c.textDependency],ops:[{type:'setTableCell',slideId,objectId,cellId:c.id,text:'Agent 42'}]});const v=await client.callTool({name:'slide_preview',arguments:{deckId,slideId,proposalId:p.proposalId}});if(v.isError||!v.content.some(c=>c.type==='image'))throw new Error('Preview missing');}finally{await client.close();}
 '''
     def mcp():

@@ -7,11 +7,11 @@ root=Path(__file__).resolve().parent.parent
 env=dict(l.split('=',1) for l in (root/'.env').read_text().splitlines() if '=' in l)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
 def api(path,body=None):
-    return json.loads(opener.open(urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'}),timeout=20).read())
+    return json.loads(opener.open(urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'}),timeout=20).read())
 workspace=api('/api/workspaces',{'name':'内部剪贴板验收 '+uuid.uuid4().hex[:6]})
 d=api('/api/decks',{'title':'剪贴板与选择行为验收','workspaceId':workspace['id']});deck_id=d['id'];slide_id=d['slides'][0]['id']
 js=r'''
-import {dependenciesFor,makeElement} from '@mappt/document';
+import {dependenciesFor,makeElement} from '@suslide/document';
 const d=JSON.parse(process.argv[1]),s=d.slides[0].id;
 const ops=[...['顶部对象','中间对象','底部对象'].map((name,i)=>({type:'addElement',slideId:s,element:makeElement({id:`clip_${i}`,type:'rect',name,geometry:{x:200,y:70+i*220,width:200,height:100,rotation:0}})})),{type:'addSlide',slideId:'clip_page_2',name:'第二页'},{type:'addSlide',slideId:'clip_page_3',name:'第三页'}];
 console.log(JSON.stringify({idempotencyKey:'clipboard_seed',readSet:dependenciesFor(d,ops),ops}));
@@ -102,10 +102,10 @@ with sync_playwright() as pw:
         p.evaluate("document.querySelector('.canvas-workspace').dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}))")
         until(lambda:len(objects(1))==4,'WPS 12 实际复制的文字、矩形、椭圆和图片粘贴成可编辑对象')
         imported=current()['slides'][1];assert len(imported.get('groups',[]))==1 and {e['type'] for e in imported['elements']}=={'text','rect','ellipse','image'}
-        assert next(e for e in imported['elements'] if e['type']=='text')['text']=='MAPPT native clipboard'
+        assert next(e for e in imported['elements'] if e['type']=='text')['text']=='SUSLIDE native clipboard'
         passed('WPS 分组、原始图片与独立文本结构保留')
         image_id=next(e['assetId'] for e in imported['elements'] if e['type']=='image')
-        image_bytes=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/assets/'+image_id,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN']})).read()
+        image_bytes=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/assets/'+image_id,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN']})).read()
         assert image_bytes==png();passed('WPS 图片保留原始 PNG 字节')
         # Host preview matching: a different browser screenshot must not paste host-native shapes.
         mismatch=api('/api/decks/'+deck_id+'/clipboard',{'preview':{'width':80,'height':40,'pixels':[0]*100}});assert not mismatch
@@ -117,17 +117,17 @@ with sync_playwright() as pw:
         text_name=next(e['name'] for e in imported['elements'] if e['type']=='text')
         p.get_by_role('button',name=text_name,exact=True).dblclick();editor=p.get_by_label('画布文字编辑');editor.fill('WPS 对象在网页继续编辑');editor.press('Control+Enter')
         until(lambda:any(e['text']=='WPS 对象在网页继续编辑' for e in objects(1)),'粘贴的 WPS 文字可双击修改并保存')
-        data=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/decks/'+deck_id+'/export.pptx',headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN']})).read();(root/'.local/clipboard-export.pptx').write_bytes(data)
+        data=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/decks/'+deck_id+'/export.pptx',headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN']})).read();(root/'.local/clipboard-export.pptx').write_bytes(data)
             # Unsupported native shape uses the preview, with an explicit image notice.
         control.write_text('mixed');assert 'unsupported' in fixture.stdout.readline()
         before=len(objects(1));p.get_by_label('幻灯片编辑区',exact=True).focus()
         p.evaluate("document.querySelector('.canvas-workspace').dispatchEvent(new ClipboardEvent('paste',{clipboardData:new DataTransfer(),bubbles:true,cancelable:true}))")
         until(lambda:len(objects(1))==before+6,'混合选区保留文字、图形与原图，仅复杂成员生成图片预览')
         imported=objects(1)[before:];assert len([e for e in imported if e.get('officeFallback')])==1
-        assert any(e['type']=='text' and e['text']=='MAPPT native clipboard' for e in imported)
+        assert any(e['type']=='text' and e['text']=='SUSLIDE native clipboard' for e in imported)
         assert any(e['type']=='text' and e['text']=='Editable label' for e in imported)
         expect(p.locator('.toast')).to_contain_text('1 个复杂对象使用独立图片预览')
-        preview=next(e for e in imported if e.get('officeFallback'));preview_bytes=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/assets/'+preview['assetId'],headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN']})).read()
+        preview=next(e for e in imported if e.get('officeFallback'));preview_bytes=opener.open(urllib.request.Request('http://127.0.0.1:3001/api/assets/'+preview['assetId'],headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN']})).read()
         pixels=p.evaluate('''async image=>{const b=await createImageBitmap(new Blob([Uint8Array.from(atob(image),c=>c.charCodeAt(0))],{type:'image/png'}));const c=document.createElement('canvas');c.width=b.width;c.height=b.height;const x=c.getContext('2d');x.drawImage(b,0,0);const rgba=x.getImageData(0,0,b.width,b.height).data;let white=0;for(let i=0;i<rgba.length;i+=4)if(rgba[i+3]>250&&rgba[i]>245&&rgba[i+1]>245&&rgba[i+2]>245)white++;return [x.getImageData(0,0,1,1).data[3],x.getImageData(Math.floor(b.width/2),Math.floor(b.height/2),1,1).data[3],white]}''',base64.b64encode(preview_bytes).decode())
         assert pixels==[0,255,0],pixels;passed('复杂成员预览有透明背景，原白字保持独立文字且不重复烘焙到图片')
         try:api('/api/decks/'+deck_id+'/clipboard',{'image':False,'render':{'snapshot':'0'*64,'count':4,'objects':[{'path':[3],'hideText':False}]}})

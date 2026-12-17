@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 
 // 1. 读取配置文件
-const configPath = '/home/gujing/.config/mappt-connect/default.json';
+const configPath = '/home/gujing/.config/suslide-connect/default.json';
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
 console.log('=== Step 1: 读取配置文件 ===');
@@ -12,7 +12,7 @@ console.log('Deck ID:', config.deckId);
 console.log('MCP URL:', config.mcpUrl);
 
 // 2. 初始化并连接 MCP Client
-const client = new Client({ name: 'mappt-ghost-subagent', version: '1.0.0' });
+const client = new Client({ name: 'suslide-ghost-subagent', version: '1.0.0' });
 
 await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl), {
   requestInit: {

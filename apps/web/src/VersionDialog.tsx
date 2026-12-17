@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, History, LoaderCircle, X } from 'lucide-react';
-import { compareDecks, versionFieldLabels, type Deck, type Slide } from '@mappt/document';
-import type { DocumentVersion, VersionSummary } from '../../api/src/store.ts';
+import { compareDecks, versionFieldLabels, type Deck, type Slide } from '@suslide/document';
+import type { VersionSummary } from '../../api/src/store.ts';
 import { api } from './api.ts';
 import { SlideCanvas } from './Canvas.tsx';
 import { IconButton } from './ui.tsx';
+import { mergeVersionList, mergedVersionRanges, readSignal, useVersionDetails, type VersionPage as VersionListPage } from './versionHistory.ts';
 import { uid } from './useWorkspace.ts';
 
 function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Slide; label: string; targetIds: string[] }) {
@@ -14,38 +15,63 @@ function VersionPage({ deck, slide, label, targetIds }: { deck: Deck; slide?: Sl
 }
 const statusLabels = { added: '新增', removed: '已删除', changed: '已修改', moved: '顺序变化', unchanged: '内容一致' };
 const kindLabels = { created: '新建', edit: '修改', undo: '撤销/重做', baseline: '已有文稿', fork: '恢复副本' };
-export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId, initialVersionId, pendingCount, onClose, onForked }: { deck: Deck; expectedUserId: string; canRestore: boolean; initialSlideId?: string; initialVersionId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> }) {
-  const [versions, setVersions] = useState<VersionSummary[]>([]), [cursor, setCursor] = useState<number | null>(null), [listLoading, setListLoading] = useState(true);
-  const [selectedId, setSelectedId] = useState<string | null>(initialVersionId??null), [snapshot, setSnapshot] = useState<DocumentVersion | null>(null), [targetId, setTargetId] = useState('current'), [targetVersion, setTargetVersion] = useState<DocumentVersion | null>(null);
+type VersionDialogProps = { deck: Deck; expectedUserId: string; canRestore: boolean; initialSlideId?: string; initialVersionId?: string; pendingCount: number; onClose: () => void; onForked: (deck: Deck) => Promise<void> };
+export function VersionDialog(props: VersionDialogProps) {
+  return <VersionHistory key={JSON.stringify([props.deck.id, props.expectedUserId])} {...props} />;
+}
+function VersionHistory({ deck, expectedUserId, canRestore, initialSlideId, initialVersionId, pendingCount, onClose, onForked }: VersionDialogProps) {
+  const [versions, setVersions] = useState<VersionSummary[]>([]);
+  const [ranges, setRanges] = useState<ReturnType<typeof mergedVersionRanges>>([]);
+  const cursor = ranges[0]?.before;
+  const [headLoading, setHeadLoading] = useState(true), [olderLoading, setOlderLoading] = useState(false);
+  const listLoading = headLoading || olderLoading;
+  const [selectedId, setSelectedId] = useState<string | null>(initialVersionId ?? null), [targetId, setTargetId] = useState('current');
   const [pageId, setPageId] = useState(initialSlideId ?? ''), [objectId, setObjectId] = useState<string | null>(null), [title, setTitle] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState<'copy' | 'export' | 'exportPdf' | null>(null);
-  const [readRetry, setReadRetry] = useState(0);
-  const dialog = useRef<HTMLDivElement>(null), busyRef = useRef(false), forkRequest = useRef<{ versionId: string; title: string; key: string } | null>(null), listGeneration = useRef(0);
+  const [headError, setHeadError] = useState(''), [olderError, setOlderError] = useState(''), [headRetry, setHeadRetry] = useState(0);
+  const dialog = useRef<HTMLDivElement>(null), busyRef = useRef(false), forkRequest = useRef<{ versionId: string; title: string; key: string } | null>(null);
+  const olderRead = useRef<AbortController | null>(null);
+  const { snapshot, targetVersion, error: detailError, retry: retryDetails } = useVersionDetails(deck, versions, selectedId, targetId === 'current' ? null : targetId, headLoading && !versions.length);
+  const readError = detailError || headError || olderError;
   const other = targetId === 'current' ? deck : targetVersion?.deck;
   const comparison = useMemo(() => snapshot && other ? compareDecks(snapshot.deck, other) : null, [snapshot, other]);
   const page = comparison?.slides.find(s => s.id === pageId) ?? comparison?.slides[0];
-  useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, [readRetry]);
+  useEffect(() => { dialog.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(); }, []);
   useEffect(() => {
-    const generation = ++listGeneration.current; setListLoading(true);
-    void api<{ versions: VersionSummary[]; nextBeforeRevision: number | null }>(`/api/decks/${deck.id}/versions`).then(result => {
-      if (generation !== listGeneration.current) return; setVersions(values => [...result.versions, ...values.filter(v => !result.versions.some(p => p.id === v.id))]); setCursor(result.nextBeforeRevision); setSelectedId(id => id ?? result.versions[0]?.id ?? null);
-    }).catch(e => { if (generation === listGeneration.current) setError(e.message); }).finally(() => { if (generation === listGeneration.current) setListLoading(false); });
-    return () => { if (generation === listGeneration.current) listGeneration.current++; };
-  }, [deck.id, deck.revision, readRetry]);
+    const controller = new AbortController();
+    setHeadLoading(true); setHeadError('');
+    void api<VersionListPage>(`/api/decks/${deck.id}/versions`, { signal: readSignal(controller) }).then(result => {
+      if (controller.signal.aborted) return;
+      setVersions(old => mergeVersionList(old, result.versions));
+      setRanges(old => mergedVersionRanges(old, result));
+      setSelectedId(id => id ?? result.versions[0]?.id ?? null);
+    }).catch(e => { if (!controller.signal.aborted) setHeadError(e.message); })
+      .finally(() => { if (!controller.signal.aborted) setHeadLoading(false); });
+    return () => controller.abort();
+  }, [deck.id, deck.revision, headRetry]);
+  useEffect(() => () => olderRead.current?.abort(), []);
+  useEffect(() => { setObjectId(null); setError(''); }, [selectedId, targetId]);
   useEffect(() => {
-    let canceled = false; setSnapshot(null); setError(''); setObjectId(null);
-    if (selectedId) void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${selectedId}`).then(value => { if (!canceled) { setSnapshot(value);setVersions(values=>values.some(v=>v.id===value.id)?values:[...values,(({deck,...metadata})=>metadata)(value)].sort((a,b)=>b.revision-a.revision)); setTitle(`${value.title.slice(0, 140)} · 恢复副本`); } }).catch(e => { if (!canceled) setError(e.message); });
-    return () => { canceled = true; };
-  }, [deck.id, selectedId, readRetry]);
-  useEffect(() => {
-    let canceled = false; setTargetVersion(null); setObjectId(null);
-    if (targetId !== 'current') void api<DocumentVersion>(`/api/decks/${deck.id}/versions/${targetId}`).then(v => { if (!canceled) setTargetVersion(v); }).catch(e => { if (!canceled) setError(e.message); });
-    return () => { canceled = true; };
-  }, [deck.id, targetId, readRetry]);
+    if (!snapshot) return;
+    setTitle(`${snapshot.title.slice(0, 140)} · 恢复副本`);
+    const { deck: _deck, ...summary } = snapshot;
+    setVersions(old => old.some(v => v.id === summary.id) ? old : mergeVersionList(old, [summary]));
+  }, [snapshot]);
   async function earlier() {
-    if (!cursor || listLoading) return; const generation = listGeneration.current; setListLoading(true);
-    try { const result = await api<{ versions: VersionSummary[]; nextBeforeRevision: number | null }>(`/api/decks/${deck.id}/versions?beforeRevision=${cursor}`); if (generation === listGeneration.current) { setVersions(values => [...values, ...result.versions.filter(v => !values.some(p => p.id === v.id))]); setCursor(result.nextBeforeRevision); } }
-    catch (e) { if (generation === listGeneration.current) setError(e instanceof Error ? e.message : '读取失败'); }
-    finally { if (generation === listGeneration.current) setListLoading(false); }
+    if (!cursor || olderRead.current) return;
+    const controller = new AbortController();
+    olderRead.current = controller; setOlderLoading(true); setOlderError('');
+    try {
+      const result = await api<VersionListPage>(`/api/decks/${deck.id}/versions?beforeRevision=${cursor}`, { signal: readSignal(controller) });
+      if (controller.signal.aborted) return;
+      setVersions(old => mergeVersionList(old, result.versions));
+      setRanges(old => mergedVersionRanges(old, result, cursor));
+    } catch (e) { if (!controller.signal.aborted) setOlderError(e instanceof Error ? e.message : '读取失败'); }
+    finally { if (!controller.signal.aborted) { olderRead.current = null; setOlderLoading(false); } }
+  }
+  function retryReads() {
+    if (headError) setHeadRetry(n => n + 1);
+    if (olderError) void earlier();
+    if (detailError) retryDetails();
   }
   async function restore() {
     if (!snapshot || !canRestore || busyRef.current || !title.trim()) return; busyRef.current = true; setBusy('copy'); setError('');
@@ -64,7 +90,13 @@ export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId
     finally { busyRef.current = false; setBusy(null); dialog.current?.focus(); }
   }
   return <div className="image-crop-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !busyRef.current) onClose(); }}><div ref={dialog} role="dialog" tabIndex={-1} aria-modal="true" aria-labelledby="versions-title" className="image-crop-dialog versions-dialog" onMouseDown={e => { if (!(e.target as HTMLElement).closest('button,input,select,textarea,a')) dialog.current?.focus(); }} onKeyDown={event => {
-    event.stopPropagation(); if (event.key === 'Escape' && !busyRef.current) { event.preventDefault(); onClose(); }
+    event.stopPropagation();
+    if (event.nativeEvent.isComposing) {
+      // Enter in the copy-name field would otherwise submit the restore form.
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
+    if (event.key === 'Escape' && !busyRef.current) { event.preventDefault(); onClose(); }
     if (event.key === 'Tab') { const fields = Array.from(dialog.current!.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled)')), i = fields.indexOf(document.activeElement as HTMLElement); if (event.shiftKey && i <= 0 || !event.shiftKey && i === fields.length - 1) { event.preventDefault(); fields[event.shiftKey ? fields.length - 1 : 0]?.focus(); } }
   }}>
     <header className="image-crop-header"><span><History size={18} /><strong id="versions-title">版本记录</strong><small>已保存的正式版本</small></span><IconButton label="关闭版本记录" disabled={Boolean(busy)} onClick={onClose}><X size={18} /></IconButton></header>
@@ -76,7 +108,7 @@ export function VersionDialog({ deck, expectedUserId, canRestore, initialSlideId
         <div className="version-previews"><VersionPage deck={snapshot.deck} slide={snapshot.deck.slides.find(s => s.id === page?.id)} label={`历史版本 ${snapshot.revision}`} targetIds={objectId ? [objectId] : []} /><VersionPage deck={other} slide={other.slides.find(s => s.id === page?.id)} label={targetId === 'current' ? `当前版本 ${other.revision}` : `对照版本 ${other.revision}`} targetIds={objectId ? [objectId] : []} /></div>
         <div className="version-changes" aria-label="页面变化"><div className="section-title">{page?.name ?? '页面变化'}{page && <small>{statusLabels[page.status]}</small>}</div>{page?.fields.length ? <p className="rich-text-help">{page.fields.map(f => versionFieldLabels[f]).join('、')}有变化</p> : null}{page?.objects.map(change => <button type="button" key={change.id} disabled={Boolean(busy)} aria-pressed={objectId === change.id} onClick={() => setObjectId(id => id === change.id ? null : change.id)}><span className={`version-change-tag ${change.status}`}>{statusLabels[change.status]}</span><strong>{change.name}</strong><span>{change.fields.map(f => versionFieldLabels[f]).join('、')}</span></button>)}{page && !page.objects.length && <p className="muted">这一页没有对象内容变化。</p>}</div></> : <div className="version-loading"><LoaderCircle size={20} className="spin" />读取版本内容中…</div>}
       </main></div>
-    {error && <div className="image-crop-error" role="alert">{error}{(!snapshot || !versions.length) && <button type="button" className="text-action" disabled={listLoading} onClick={() => { setError(''); setReadRetry(n => n + 1); }}>重新读取版本</button>}</div>}
+    {(error || readError) && <div className="image-crop-error" role="alert">{error || readError}{readError && <button type="button" className="text-action" onClick={retryReads}>重新读取版本</button>}</div>}
     <form className="image-crop-footer version-restore" onSubmit={e => { e.preventDefault(); void restore(); }}><label>副本名称<input aria-label="恢复副本文稿名称" maxLength={150} required value={title} disabled={!snapshot || Boolean(busy)} onChange={e => setTitle(e.target.value)} /></label><span>按历史版本 {snapshot?.revision ?? '—'} 新建文稿，可继续编辑。</span><button type="submit" className="primary-button" disabled={!snapshot || !canRestore || Boolean(busy) || !title.trim()}><Copy size={14} />{busy === 'copy' ? '正在恢复…' : '恢复为副本'}</button></form>
   </div></div>;
 }

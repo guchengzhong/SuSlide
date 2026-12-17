@@ -1,12 +1,13 @@
+import { apiBase as base } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import JSZip from 'jszip';
-import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@mappt/document';
-import { exportPptx } from '@mappt/pptx';
+import { applyBatch, createChart, dependenciesFor, makeElement, newDeck, type Deck, type Operation } from '@suslide/document';
+import { exportPptx } from '@suslide/pptx';
 import { pool } from '../apps/api/src/store.ts';
 
-const base='http://127.0.0.1:3001',origin='http://localhost:5173',users:{id:string;workspaceId:string;cookie:string}[]=[],sources:string[]=[];
+const origin='http://localhost:5173',users:{id:string;workspaceId:string;cookie:string}[]=[],sources:string[]=[];
 type User=typeof users[number];let owner:User,viewer:User,outsider:User,bytes:Buffer;
 const uid=()=>randomUUID().replaceAll('-','');
 async function request(user:User|null,path:string,body?:unknown,status=200){const response=await fetch(base+path,{method:body===undefined?'GET':'POST',headers:{Origin:origin,...(user?{Cookie:user.cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'})},body:body===undefined?undefined:JSON.stringify(body)});const result=await response.json();assert.equal(response.status,status,`${path}: ${result.message??response.status}`);return {result,response}}
@@ -40,11 +41,74 @@ test('文件、资产、源结构和初始版本一次持久化；普通账号�
   const source=await pool.query('SELECT data FROM pptx_sources WHERE id=$1',[deck.pptxSource!.id]);assert.equal(source.rows[0].data.equals(bytes),true);
 });
 
+test('等待导入事务时取消，释放锁后同一请求编号可正常重试', async () => {
+  const key = uid(), payload = input(key), lock = await pool.connect();
+  const ownerKey = owner.id + ':' + key;
+  try {
+    await lock.query('BEGIN');
+    const { rows: [holder] } = await lock.query('SELECT pg_backend_pid() AS pid, pg_advisory_xact_lock(hashtextextended($1,0))', [ownerKey]);
+    const controller = new AbortController();
+    const pending = fetch(base + '/api/imports/pptx', { method: 'POST', signal: controller.signal,
+      headers: { Cookie: owner.cookie, Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const deadline = Date.now() + 5000;
+    let blocked = false;
+    while (!blocked && Date.now() < deadline) {
+      blocked = Boolean((await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))', [holder.pid])).rowCount);
+      if (!blocked) await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.ok(blocked, '导入请求应已在等待自己的幂等锁');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await lock.query('COMMIT');
+    // Join the same lock queue so the cancelled transaction finishes before the assertion.
+    await pool.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [ownerKey]);
+    assert.equal((await pool.query('SELECT 1 FROM pptx_imports WHERE actor_id=$1 AND idempotency_key=$2', [owner.id,key])).rowCount, 0);
+    const result = (await request(owner,'/api/imports/pptx',payload)).result;
+    sources.push(result.deck.pptxSource.id);
+    assert.ok(!result.duplicate);
+  } finally { await lock.query('ROLLBACK'); lock.release(); }
+});
+
 test('重复导入请求返回同一文稿，编号不能用于其他文件或工作空间',async()=>{
   const payload=input(),first=(await request(owner,'/api/imports/pptx',payload)).result;sources.push(first.deck.pptxSource.id);
   const second=(await request(owner,'/api/imports/pptx',payload)).result;assert.equal(second.deck.id,first.deck.id);assert.equal(second.duplicate,true);
   await request(owner,'/api/imports/pptx',{...payload,name:'Different.pptx'},409);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM pptx_imports WHERE actor_id=$1 AND idempotency_key=$2',[owner.id,payload.idempotencyKey])).rows[0].n,1);
+});
+
+test('同时重试同一份导入只创建一个正式版本', async () => {
+  const payload = input();
+  const results = await Promise.all(Array.from({ length: 3 }, () => request(owner, '/api/imports/pptx', payload)));
+  const [first] = results;
+  const deck = first.result.deck;
+  sources.push(deck.pptxSource.id);
+  assert.deepEqual(results.map(r => r.result.deck.id), [deck.id, deck.id, deck.id]);
+  assert.equal(results.filter(r => !r.result.duplicate).length, 1);
+  const history = (await request(owner, `/api/decks/${deck.id}/versions`)).result.versions;
+  assert.equal(history.length, 1);
+  assert.equal(history[0].revision, 1);
+});
+
+test('二进制上传保留中文文件名，并与原 JSON 请求共用幂等记录', async () => {
+  const name = '实验结果 50% #1.pptx', key = uid();
+  const binaryHeaders = {
+    Origin: origin, Cookie: owner.cookie,
+    'Content-Type': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'X-Mappt-Filename': encodeURIComponent(name), 'X-Mappt-Workspace': owner.workspaceId, 'Idempotency-Key': key,
+  };
+  const response = await fetch(base + '/api/imports/pptx', { method: 'POST', headers: binaryHeaders, body: new Uint8Array(bytes) });
+  const first = await response.json();
+  assert.equal(response.status, 200);
+  sources.push(first.deck.pptxSource.id);
+  assert.equal(first.deck.title, '实验结果 50% #1');
+  assert.equal(first.deck.pptxSource.name, name);
+  const again = (await request(owner, '/api/imports/pptx', { ...input(key), name })).result;
+  assert.equal(again.duplicate, true);
+  assert.equal(again.deck.id, first.deck.id);
+  assert.deepEqual(again.warnings, first.warnings);
+  const malformed = await fetch(base + '/api/imports/pptx', { method: 'POST', headers: { ...binaryHeaders, 'X-Mappt-Filename': '%zz' }, body: new Uint8Array(bytes) });
+  assert.equal(malformed.status, 422);
 });
 
 test('导入和源结构随文稿权限隔离，查看者不能创建，外部用户不能导出或读说明',async()=>{
@@ -70,7 +134,10 @@ test('不支持的原生对象修改需要显式标准导出，撤销后恢复�
   const edited=await edit(deck,[{type:'setImage',slideId:slide.id,objectId:object.id,image:{crop:{x:.1,y:0,width:.9,height:1}}}]);
   const check=(await request(owner,`/api/decks/${deck.id}/export-check`)).result;assert.ok(check.issues.length);
   const error=(await request(owner,`/api/decks/${deck.id}/export.pptx`,undefined,422)).result;assert.equal(error.code,'PPTX_PRESERVATION_UNSUPPORTED');
-  const standard=await JSZip.loadAsync(await download(owner,deck.id,'?mode=standard'));assert.equal(Object.keys(standard.files).filter(n=>/^ppt\/charts\/chart\d+\.xml$/.test(n)).length,0);
+  const blocked=(await request(owner,`/api/decks/${deck.id}/export.pptx?mode=standard`,undefined,422)).result;
+  assert.equal(blocked.code,'EXPORT_MISSING_PREVIEW');assert.match(blocked.message,/第 1 页/);assert.match(blocked.message,/chart/);
+  assert.equal(blocked.details[0].slideId,slide.id);assert.equal(blocked.details[0].objectId,object.id);
+  const standard=await JSZip.loadAsync(await download(owner,deck.id,'?mode=standard&confirmMissingPreview=true'));assert.equal(Object.keys(standard.files).filter(n=>/^ppt\/charts\/chart\d+\.xml$/.test(n)).length,0);
   await request(owner,`/api/decks/${deck.id}/undo/${edited.operation.id}`,{idempotencyKey:uid()});assert.equal((await download(owner,deck.id)).equals(bytes),true);
 });
 
@@ -79,6 +146,31 @@ test('损坏 XML、宏和不支持的尺寸在创建文稿前拒绝，不留下�
   await request(owner,'/api/imports/pptx',{...input(),data:'AAAA'},422);
   const macro=await JSZip.loadAsync(bytes);macro.file('ppt/vbaProject.bin','macro');await request(owner,'/api/imports/pptx',{...input(),data:await macro.generateAsync({type:'base64'})},422);
   const invalid=await JSZip.loadAsync(bytes);invalid.file('ppt/slides/slide1.xml','<!DOCTYPE x [<!ENTITY e SYSTEM "file:///private">]><p:sld/>');await request(owner,'/api/imports/pptx',{...input(),data:await invalid.generateAsync({type:'base64'})},422);
-  const ratio=await JSZip.loadAsync(bytes);ratio.file('ppt/presentation.xml',(await ratio.file('ppt/presentation.xml')!.async('string')).replace(/(<p:sldSz\b[^>]*cx=")[^"]+"/,'$19144000"'));await request(owner,'/api/imports/pptx',{...input(),data:await ratio.generateAsync({type:'base64'})},422);
+  for(const cx of ['6858000','5143500']){const ratio=await JSZip.loadAsync(bytes);ratio.file('ppt/presentation.xml',(await ratio.file('ppt/presentation.xml')!.async('string')).replace(/(<p:sldSz\b[^>]*cx=")[^"]+"/,'$1'+cx+'"'));await request(owner,'/api/imports/pptx',{...input(),data:await ratio.generateAsync({type:'base64'})},422);}
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM decks WHERE workspace_id=$1',[owner.workspaceId])).rows[0].n,before);
+});
+
+test('历史 PPTX 下载分别保留两种导出的内容，并在复用前检查访问权限', async () => {
+  const { deck } = await imported();
+  const root = '/api/decks/' + deck.id;
+  const version = (await request(owner, root + '/versions')).result.versions[0];
+  const query = '?versionId=' + version.id;
+  const original = await download(owner, deck.id, query);
+  const rejected = (await request(viewer, root + '/export.pptx' + query + '&mode=standard', undefined, 422)).result;
+  assert.equal(rejected.code, 'EXPORT_MISSING_PREVIEW');
+  assert.match(rejected.message, /第 1 页/);
+  const standard = await download(viewer, deck.id, query + '&mode=standard&confirmMissingPreview=true');
+  assert.deepEqual(original, bytes);
+  assert.ok(!standard.equals(bytes));
+  assert.deepEqual(await download(viewer, deck.id, query), original);
+
+  const member = await account();
+  const invite = (await request(owner, '/api/workspaces/' + owner.workspaceId + '/invites', { role: 'viewer' })).result;
+  await request(member, '/api/invites/accept', { token: invite.token });
+  await request(member, root + '/export.pptx' + query + '&mode=standard', undefined, 422);
+  assert.deepEqual(await download(member, deck.id, query + '&mode=standard&confirmMissingPreview=true'), standard);
+  await request(owner, '/api/workspaces/' + owner.workspaceId + '/members/' + member.id, { role: null });
+  await request(member, root + '/export.pptx' + query, undefined, 403);
+  await request(member, root + '/export.pptx' + query + '&mode=standard', undefined, 403);
+  await request(member, root + '/export.pptx' + query + '&mode=standard&confirmMissingPreview=true', undefined, 403);
 });

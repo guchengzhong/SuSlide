@@ -1,13 +1,14 @@
+import { apiBase as base, eventsSocketUrl } from './api-base.ts';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { defaultFooter, dependenciesFor, makeElement, type Deck, type Operation } from '@mappt/document';
+import { defaultFooter, dependenciesFor, makeElement, type Deck, type Operation } from '@suslide/document';
 import { pool } from '../apps/api/src/store.ts';
 type UserClient = { cookie: string; user: { id: string; username: string; name: string; defaultWorkspaceId: string }; password: string };
-const base='http://127.0.0.1:3001', origin='http://localhost:5173', workspaceIds:string[]=[], users:UserClient[]=[], sockets:WebSocket[]=[], mcpClients:Client[]=[], agentIds:string[]=[];
+const origin='http://localhost:5173', workspaceIds:string[]=[], users:UserClient[]=[], sockets:WebSocket[]=[], mcpClients:Client[]=[], agentIds:string[]=[];
 const unique=()=>randomUUID().replaceAll('-','').slice(0,12);
 async function request(user:UserClient|null,path:string,data?:unknown,status=200,extra:Record<string,string>={}) {
   const r=await fetch(base+path,{method:data===undefined?'GET':'POST',headers:{...(user?{Cookie:user.cookie}:{}),Origin:origin,...(data===undefined?{}:{'Content-Type':'application/json'}),...extra},body:data===undefined?undefined:JSON.stringify(data)}),body=await r.json();
@@ -20,7 +21,21 @@ async function add(user:UserClient,workspaceId:string,title:string){const d=(awa
 async function join(owner:UserClient,user:UserClient,workspaceId:string,role:string){const invite=(await request(owner,`/api/workspaces/${workspaceId}/invites`,{role})).body;await request(user,'/api/invites/accept',{token:invite.token});return invite;}
 async function client(token:string){const c=new Client({name:'scoped-access-test',version:'0.1.0'});await c.connect(new StreamableHTTPClientTransport(new URL(base+'/mcp'),{requestInit:{headers:{Authorization:`Bearer ${token}`}}}));mcpClients.push(c);return c;}
 async function tool(c:Client,name:string,args:Record<string,unknown>,denied=false){const r=await c.callTool({name,arguments:args});assert.equal(Boolean(r.isError),denied);return JSON.parse((r.content as {type:string;text?:string}[]).find(x=>x.type==='text')!.text!);}
-async function socket(user:UserClient){const ws=new WebSocket('ws://127.0.0.1:3001/api/events/ws',{headers:{Cookie:user.cookie,Origin:origin}}),messages:any[]=[];sockets.push(ws);ws.on('message',data=>messages.push(JSON.parse(data.toString())));await new Promise<void>((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('Session socket did not connect')),10000);ws.on('open',()=>ws.send(JSON.stringify({kind:'authenticate'})));ws.on('message',data=>{if(JSON.parse(data.toString()).kind==='connected'){clearTimeout(timer);resolve()}});ws.on('error',reject)});return {ws,messages};}
+async function socket(user: UserClient, activeDeckOnly = false, perMessageDeflate = true) {
+  const ws = new WebSocket(eventsSocketUrl, { headers: { Cookie: user.cookie, Origin: origin }, perMessageDeflate });
+  const messages: any[] = [];
+  let negotiated = '';
+  sockets.push(ws);
+  ws.once('upgrade', response => { negotiated = String(response.headers['sec-websocket-extensions'] ?? ''); });
+  ws.on('message', data => messages.push(JSON.parse(data.toString())));
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Session socket did not connect')), 10000);
+    ws.on('open', () => ws.send(JSON.stringify({ kind: 'authenticate', ...(activeDeckOnly ? { eventScope: 'active-deck' } : {}) })));
+    ws.on('message', data => { if (JSON.parse(data.toString()).kind === 'connected') { clearTimeout(timer); resolve(); } });
+    ws.on('error', reject);
+  });
+  return { ws, messages, negotiated };
+}
 async function until(fn:()=>boolean){const end=Date.now()+15000;while(Date.now()<end){if(fn())return;await new Promise(r=>setTimeout(r,50))}throw new Error('Expected authorized event did not arrive');}
 let owner:UserClient,editor:UserClient,viewer:UserClient,commenter:UserClient,outsider:UserClient,team:string,doc:Deck,privateDoc:Deck,viewerPrivate:Deck,privatePageAsset:string;
 before(async()=>{owner=await account('团队所有者');editor=await account('协作编辑者');viewer=await account('协作查看者');commenter=await account('协作评论者');outsider=await account('独立团队');const w=(await request(owner,'/api/workspaces',{name:'权限隔离测试团队'})).body;team=w.id;workspaceIds.push(team);await join(owner,editor,team,'editor');await join(owner,viewer,team,'viewer');await join(owner,commenter,team,'commenter');doc=await add(owner,team,'共享文稿');doc=(await post(owner,doc,[{type:'addSlide',slideId:'private_page_'+doc.id,name:'未授权页面',elements:[makeElement({id:'secret_'+doc.id,name:'仅第二页可见的敏感对象',type:'text',text:'不应提供给第一页Agent的内容'})]}])).deck;privateDoc=await add(owner,owner.user.defaultWorkspaceId,'所有者私人文稿');viewerPrivate=await add(viewer,viewer.user.defaultWorkspaceId,'查看者自己的文稿');privatePageAsset=(await request(owner,'/api/assets',{deckId:doc.id,name:'第二页原图',mime:'image/png',data:'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg=='})).body.id;doc=(await post(owner,doc,[{type:'addElement',slideId:doc.slides[1].id,element:makeElement({id:'private_picture_'+doc.id,type:'image',assetId:privatePageAsset})},{type:'setFooter',footer:{...defaultFooter,showSlideNumber:true,showOnFirstSlide:false}}])).deck;});
@@ -32,6 +47,28 @@ test('账号使用独立 HttpOnly 会话与散列密码，匿名/错误密码/�
   const payload={idempotencyKey:'csrf_'+unique(),readSet:dependenciesFor(doc,[{type:'renameDeck',title:'不应生效'}]),ops:[{type:'renameDeck',title:'不应生效'}]};const denied=(await request(owner,`/api/decks/${doc.id}/operations`,payload,403,{Origin:'http://untrusted.invalid'})).body;assert.equal(denied.code,'ORIGIN_DENIED');
   const changed=(await request(editor,`/api/decks/${doc.id}/operations`,payload,401,{'X-Mappt-User':owner.user.id})).body;assert.equal(changed.code,'SESSION_CHANGED');
 });
+test('团队成员可读取旧版本中引用的跨工作空间图片', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==';
+  const asset = (await request(owner, '/api/assets', { deckId: privateDoc.id, name: '原始图片', mime: 'image/png', data: png })).body;
+  let shared = (await request(owner, '/api/decks', { title: '含有历史图片的共享稿', workspaceId: team })).body as Deck;
+  const slideId = shared.slides[0].id, objectId = 'historic_picture';
+  shared = (await post(owner, shared, [{ type: 'addElement', slideId, element: makeElement({ id: objectId, type: 'image', assetId: asset.id }) }])).deck;
+  await post(owner, shared, [{ type: 'deleteElement', slideId, objectId }]);
+  const response = await fetch(base + '/api/assets/' + asset.id, { headers: { Cookie: viewer.cookie } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(png, 'base64'));
+  const tag = response.headers.get('etag');
+  assert.ok(tag);
+  const resource = base + '/api/assets/' + asset.id;
+  const head = await fetch(resource, { method: 'HEAD', headers: { Cookie: viewer.cookie } });
+  assert.equal(head.headers.get('content-length'), String(Buffer.from(png, 'base64').length));
+  assert.equal(head.headers.get('etag'), tag);
+  const unchanged = await fetch(resource, { headers: { Cookie: viewer.cookie, 'If-None-Match': 'W/' + tag } });
+  assert.equal(unchanged.status, 304);
+  assert.equal((await unchanged.arrayBuffer()).byteLength, 0);
+  await request(outsider, '/api/assets/' + asset.id, undefined, 403, { 'If-None-Match': tag });
+});
+
 test('宿主剪贴板桥接不向普通团队所有者、编辑者、只读者或匿名开放',async()=>{
   for (const user of [owner,editor,viewer,outsider]) await request(user,`/api/decks/${doc.id}/clipboard`,{empty:true},403);
   for (const user of [owner,editor,viewer,outsider]) await request(user,`/api/decks/${doc.id}/clipboard`,{image:false,render:{snapshot:'0'.repeat(64),count:1,objects:[{path:[0],hideText:false}]}},403);
@@ -71,6 +108,9 @@ test('MCP 凭证严格限制文稿/页面，历史与图片读取、校验和提
   doc=(await post(owner,doc,[{type:'setText',slideId:p2.id,objectId:p2.elements[0].id,text:p2.elements[0].text+'更新'}])).deck;
   const history=await tool(c,'presentation_versions',{deckId:doc.id,limit:1});assert.ok(!JSON.stringify(history).includes('仅第二页可见的敏感对象'));
   const version=(await request(owner,`/api/decks/${doc.id}/versions`)).body.versions[0],old=await tool(c,'version_inspect',{deckId:doc.id,versionId:version.id});assert.deepEqual(old.slides.map((s:any)=>s.id),[p1.id]);
+  const selectedHistory = await tool(c, 'version_inspect', { deckId: doc.id, versionId: version.id, slideId: p1.id });
+  assert.deepEqual(selectedHistory, old);
+  assert.equal((await tool(c, 'version_inspect', { deckId: doc.id, versionId: version.id, slideId: p2.id }, true)).code, 'AGENT_SCOPE');
   assert.equal((await tool(c,'presentation_create',{title:'越出授权的新文稿'},true)).code,'AGENT_SCOPE');
   for(const name of ['object_get','slide_preview','slide_notes_get']){const denied=await tool(c,name,{deckId:doc.id,slideId:p2.id,objectId:p2.elements[0].id},true);assert.equal(denied.code,'AGENT_SCOPE')}
   assert.equal((await tool(c,'presentation_inspect',{deckId:privateDoc.id},true)).code,'AGENT_SCOPE');
@@ -94,6 +134,49 @@ test('Agent 撤销与创建者降权后，旧提案的人工批准也会重新�
   await request(owner,`/api/decks/${doc.id}/agents/${a.id}/revoke`,{});assert.equal((await request(owner,`/api/proposals/${proposal.proposalId}/apply`,{idempotencyKey:'denied_revoke_'+unique()},403)).body.code,'AGENT_REVOKED');
   const b=(await request(editor,`/api/decks/${doc.id}/agents`,{name:'创建者即将降权',slideIds:null})).body;agentIds.push(b.id);const d=await client(b.token),current=await tool(d,'object_get',{deckId:doc.id,slideId:p.id,objectId:p.elements[0].id});const second=await tool(d,'proposal_create',{deckId:doc.id,title:'降权前候选',idempotencyKey:'demote_'+unique(),readSet:[current.textDependency],ops:[{type:'setText',slideId:p.id,objectId:p.elements[0].id,text:'不能应用的降权候选'}]});
   await request(owner,`/api/decks/${doc.id}/members/${editor.user.id}`,{role:'viewer'});assert.equal((await request(owner,`/api/proposals/${second.proposalId}/apply`,{idempotencyKey:'denied_demote_'+unique()},403)).body.code,'FORBIDDEN');assert.equal((await request(owner,`/api/decks/${doc.id}`)).body.slides[0].elements[0].text,'授权页面修改');await request(owner,`/api/decks/${doc.id}/members/${editor.user.id}`,{role:null});
+});
+test('当前文稿订阅隔离正式稿和实时草稿，切换或重连补齐最新稿，目录与权限通知全局可见', async () => {
+  const watcher = await account('订阅测试');
+  await join(owner, watcher, team, 'viewer');
+  let a = await add(owner, team, '文稿 A');
+  const b = await add(owner, team, '文稿 B');
+  const visible = await socket(watcher, true), legacy = await socket(watcher, false, false);
+  assert.equal(visible.ws.extensions, 'permessage-deflate');
+  assert.match(visible.negotiated, /\bserver_no_context_takeover\b/);
+  assert.match(visible.negotiated, /\bclient_no_context_takeover\b/);
+  assert.equal(legacy.negotiated, '');
+  assert.equal(visible.messages[0].eventScope, 'active-deck');
+  assert.equal(legacy.messages[0].eventScope, undefined);
+  visible.ws.send(JSON.stringify({kind:'presence', deckId:b.id, revision:b.revision}));
+  await until(() => visible.messages.some(m => m.kind === 'subscription.ready' && m.deckId === b.id));
+  assert.equal(visible.messages.find(m => m.kind === 'subscription.ready').data.deck, undefined);
+  const staleRevision = a.revision;
+  a = (await post(owner, a, [{type:'renameDeck', title:'新标题 A'}])).deck;
+  const credentials = (await request(owner, `/api/decks/${a.id}/agents`, {name:'订阅测试', slideIds:null})).body;
+  agentIds.push(credentials.id);
+  const c = await client(credentials.token);
+  const draft = await tool(c, 'draft_begin', {deckId:a.id, title:'只发给 A', idempotencyKey:unique()});
+  const update = async (text:string) => {
+    const p = (await request(owner, `/api/proposals/${draft.draftId}`)).body;
+    const slide = a.slides[0], ops:Operation[] = [{type:'setText', slideId:slide.id, objectId:slide.elements[0].id, text}];
+    return tool(c, 'draft_update', {deckId:a.id, draftId:p.id, expectedVersion:p.version, idempotencyKey:unique(), label:text, ops, readSet:dependenciesFor(p.draft, ops)});
+  };
+  await update('第一组');
+  await until(() => legacy.messages.some(m => m.kind === 'proposal.progress' && m.deckId === a.id));
+  assert.ok(!visible.messages.some(m => m.deckId === a.id && (m.kind === 'operation.committed' || m.kind.startsWith('proposal.'))));
+  const created = await add(owner, team, '新文稿');
+  await until(() => visible.messages.some(m => m.kind === 'deck.created' && m.deckId === created.id));
+  visible.ws.send(JSON.stringify({kind:'presence', deckId:a.id, revision:staleRevision}));
+  await until(() => visible.messages.some(m => m.kind === 'subscription.ready' && m.deckId === a.id));
+  assert.deepEqual(visible.messages.find(m => m.kind === 'subscription.ready' && m.deckId === a.id).data.deck, a);
+  await update('第二组');
+  await until(() => visible.messages.some(m => m.kind === 'proposal.progress' && m.data.proposal.draft.slides[0].elements[0].text === '第二组'));
+  visible.ws.close();
+  const again = await socket(watcher, true);
+  again.ws.send(JSON.stringify({kind:'presence', deckId:a.id, revision:staleRevision}));
+  await until(() => again.messages.some(m => m.kind === 'subscription.ready' && m.data.deck?.revision === a.revision));
+  await request(owner, `/api/workspaces/${team}/members/${watcher.user.id}`, {role:null});
+  await until(() => [a.id,b.id].every(id => again.messages.some(m => m.kind === 'access.revoked' && m.deckId === id)));
 });
 test('实时事件和在线成员按权限隔离，移除成员后只发送失权通知，后续正文不再推送',async()=>{
   const v=await socket(viewer),e=await socket(editor);v.ws.send(JSON.stringify({kind:'presence',deckId:doc.id}));e.ws.send(JSON.stringify({kind:'presence',deckId:doc.id}));await until(()=>v.messages.some(m=>m.kind==='presence.changed'&&m.data.members.some((u:any)=>u.id===editor.user.id)));

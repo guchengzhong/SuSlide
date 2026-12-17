@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { DocumentError, idSchema, type Deck } from '@mappt/document';
+import { DocumentError, idSchema, type Deck } from '@suslide/document';
 import { assertDeck, assertSlide, type Access, type DB, type DeckAccess } from './auth.ts';
 import { appendEvent, pool, transaction, type Actor } from './store.ts';
 

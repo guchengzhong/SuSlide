@@ -1,5 +1,5 @@
 import type PptxGenJS from 'pptxgenjs';
-import { tableGrid, tableCellStyle, tableCellPadding, tableCellBorders, type Element } from '@mappt/document';
+import { tableGrid, tableCellStyle, tableCellPadding, tableCellBorders, type Element } from '@suslide/document';
 const emu = (value: number) => Math.round(value * 9525);
 export function addTable(slide: PptxGenJS.Slide, element: Element) {
   const table = element.table!, g = element.geometry, grid = tableGrid(element), o = table.options;

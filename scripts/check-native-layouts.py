@@ -7,7 +7,7 @@ import subprocess
 root = Path(__file__).resolve().parent.parent
 output = root / '.local/native-layouts'; output.mkdir(parents=True, exist_ok=True)
 generator = r'''
-import {writeFileSync} from 'node:fs';import {applyBatch,dependenciesFor,layoutSlots,newDeck} from '@mappt/document';import {exportPptx} from './packages/pptx/src/index.ts';
+import {writeFileSync} from 'node:fs';import {applyBatch,dependenciesFor,layoutSlots,newDeck} from '@suslide/document';import {exportPptx} from './packages/pptx/src/index.ts';
 const base=newDeck('native_layouts','Native layout acceptance','blank'),ops=[{type:'setLayout',slideId:'blank',layout:{type:'blank',slots:{}}}];
 for(const type of ['title','content','columns']){const slots=Object.fromEntries(layoutSlots[type].map(s=>[s.role,`${type}_${s.role}`]));ops.push({type:'addSlide',slideId:type,name:type},{type:'applyLayout',slideId:type,layout:{type,slots}});}
 ops.push({type:'setText',slideId:'content',objectId:'content_title',text:'Editable placeholder title'},{type:'setText',slideId:'content',objectId:'content_body',text:'Editable placeholder body'});
@@ -18,13 +18,13 @@ source = subprocess.check_output(['wslpath', '-w', str(output / 'source.pptx')],
 ps = r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-layouts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-layouts-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'source.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 try{
 $App=New-Object -ComObject KWPP.Application;$Alerts=$App.DisplayAlerts;$App.DisplayAlerts=1;$P=$App.Presentations.Open($Input,0,0,0)
 $Counts=@();$Layouts=@();foreach($i in 1..4){$S=$P.Slides.Item($i);$Counts+=[int]$S.Shapes.Placeholders.Count;$Layouts+=[string]$S.CustomLayout.Name}
 if(($Counts -join ',') -ne '0,2,2,3'){throw "Objects are not native placeholders: $Counts"}
-if(($Layouts -join ',') -ne 'Mappt_blank,Mappt_title,Mappt_content,Mappt_columns'){throw "Incorrect native layout links: $Layouts"}
+if(($Layouts -join ',') -ne 'SuSlide_blank,SuSlide_title,SuSlide_content,SuSlide_columns'){throw "Incorrect native layout links: $Layouts"}
 $Title=$P.Slides.Item(3).Shapes.Item('content_title');$Body=$P.Slides.Item(3).Shapes.Item('content_body')
 if($Title.Type -ne 14 -or $Title.PlaceholderFormat.Type -ne 1 -or $Body.PlaceholderFormat.Type -ne 2){throw 'Incorrect placeholder types'}
 $P.Slides.Item(2).Export((Join-Path $Dir 'empty-title.png'),'PNG',1280,720)

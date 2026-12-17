@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, tableGrid, tableLayout, type Deck, type Operation } from '@mappt/document';
+import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, tableGrid, tableLayout, type Deck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 import { importPptx } from './import.ts';
 import { exportPreservedPptx } from './roundtrip.ts';
@@ -131,7 +131,7 @@ test('解析表格主题的表头、交替行、字体与直接覆盖，浅色�
   const last = Array.from(tbl.getElementsByTagNameNS(ns.a, 'tc')).at(-1)!, fill = doc.createElementNS(ns.a, 'a:solidFill'), c = doc.createElementNS(ns.a, 'a:srgbClr');
   c.setAttribute('val', 'FFEEDD'); fill.appendChild(c); child(last, 'tcPr')!.appendChild(fill);
   zip.file('ppt/slides/slide1.xml', serializeXml(doc));
-  zip.file('ppt/tableStyles.xml', `<a:tblStyleLst xmlns:a="${ns.a}" def="mappt-table-theme"><a:tblStyle styleId="mappt-table-theme" styleName="Mappt test style">
+  zip.file('ppt/tableStyles.xml', `<a:tblStyleLst xmlns:a="${ns.a}" def="mappt-table-theme"><a:tblStyle styleId="mappt-table-theme" styleName="SuSlide test style">
     <a:wholeTbl><a:tcTxStyle><a:fontRef idx="minor"/><a:schemeClr val="dk1"/></a:tcTxStyle><a:tcStyle><a:tcBdr><a:insideH><a:ln w="12700"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:ln></a:insideH></a:tcBdr><a:fill><a:solidFill><a:schemeClr val="accent1"><a:tint val="20000"/></a:schemeClr></a:solidFill></a:fill></a:tcStyle></a:wholeTbl>
     <a:band1H><a:tcStyle><a:fill><a:solidFill><a:schemeClr val="accent1"><a:tint val="40000"/></a:schemeClr></a:solidFill></a:fill></a:tcStyle></a:band1H>
     <a:firstRow><a:tcTxStyle b="on"><a:schemeClr val="lt1"/></a:tcTxStyle><a:tcStyle><a:tcBdr><a:bottom><a:ln w="38100"><a:solidFill><a:schemeClr val="lt1"/></a:solidFill></a:ln></a:bottom></a:tcBdr><a:fill><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:fill></a:tcStyle></a:firstRow>

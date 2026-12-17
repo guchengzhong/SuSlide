@@ -26,5 +26,5 @@ export function footerElements(deck: Deck, slide: Slide): { kind: 'footer' | 'sl
       version, fieldVersions: { text: version, geometry: version, style: version } };
   };
   return [...(footer.text ? [{ kind: 'footer' as const, element: element('footer', footer.text, 80, 1000) }] : []),
-    ...(footer.showSlideNumber ? [{ kind: 'slideNumber' as const, element: element('slideNumber', String(index + 1), 1120, 80) }] : [])];
+    ...(footer.showSlideNumber ? [{ kind: 'slideNumber' as const, element: element('slideNumber', String(index + (deck.firstSlideNumber ?? 1)), 1120, 80) }] : [])];
 }

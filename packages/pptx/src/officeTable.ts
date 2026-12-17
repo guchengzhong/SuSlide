@@ -1,4 +1,4 @@
-import { defaultStyle, defaultTableOptions, makeElement, resolvedTable, tableSchema, tableGrid, type ElementInput, type Geometry, type RunStyle, type TableCellStyle } from '@mappt/document';
+import { defaultStyle, defaultTableOptions, makeElement, resolvedTable, tableSchema, tableGrid, type ElementInput, type Geometry, type RunStyle, type TableCellStyle } from '@suslide/document';
 import { xmlElements, xmlChildren as children, xmlChild as child, xmlDescendant as descendant } from './officeXml.ts';
 
 export class OfficeTableError extends Error { name = 'OfficeTableError'; }
@@ -28,6 +28,116 @@ function checkParagraph(nodes: (globalThis.Element | undefined)[]) {
   if (['spcBef', 'spcAft'].some(key => xmlElements(inheritedChild(nodes, key)).some(s => number(s, 'val') !== 0))) unsupported('表格包含额外段前或段后间距');
 }
 
+const noStyleNoGridId = '{2D5ABB26-0587-4C30-8999-92F81FD0307C}';
+const noStyleTableGridId = '{5940675A-B579-460E-94D1-54222C63F5DA}';
+const mediumStyle2Accent1Id = '{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}';
+
+function createNoStyleTableGrid(doc: Document): globalThis.Element {
+  const drawingNs = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const tblStyle = doc.createElementNS(drawingNs, 'a:tblStyle');
+  tblStyle.setAttribute('styleId', noStyleTableGridId);
+  const wholeTbl = doc.createElementNS(drawingNs, 'a:wholeTbl');
+  const tcStyle = doc.createElementNS(drawingNs, 'a:tcStyle');
+  const tcBdr = doc.createElementNS(drawingNs, 'a:tcBdr');
+  for (const side of ['left', 'right', 'top', 'bottom', 'insideH', 'insideV']) {
+    const edge = doc.createElementNS(drawingNs, `a:${side}`);
+    const ln = doc.createElementNS(drawingNs, 'a:ln');
+    ln.setAttribute('w', '12700');
+    const solid = doc.createElementNS(drawingNs, 'a:solidFill');
+    const clr = doc.createElementNS(drawingNs, 'a:schemeClr');
+    clr.setAttribute('val', 'tx1');
+    solid.appendChild(clr);
+    ln.appendChild(solid);
+    edge.appendChild(ln);
+    tcBdr.appendChild(edge);
+  }
+  const fill = doc.createElementNS(drawingNs, 'a:fill');
+  fill.appendChild(doc.createElementNS(drawingNs, 'a:noFill'));
+  tcStyle.appendChild(tcBdr);
+  tcStyle.appendChild(fill);
+  wholeTbl.appendChild(tcStyle);
+  tblStyle.appendChild(wholeTbl);
+  return tblStyle;
+}
+
+function createMediumStyle2Borders(doc: Document): globalThis.Element {
+  const drawingNs = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const tblStyle = doc.createElementNS(drawingNs, 'a:tblStyle');
+  tblStyle.setAttribute('styleId', mediumStyle2Accent1Id);
+  const makeEdge = (side: string, widthEmu: string) => {
+    const edge = doc.createElementNS(drawingNs, `a:${side}`);
+    const ln = doc.createElementNS(drawingNs, 'a:ln');
+    ln.setAttribute('w', widthEmu);
+    const solid = doc.createElementNS(drawingNs, 'a:solidFill');
+    const clr = doc.createElementNS(drawingNs, 'a:schemeClr');
+    clr.setAttribute('val', 'lt1');
+    solid.appendChild(clr);
+    ln.appendChild(solid);
+    edge.appendChild(ln);
+    return edge;
+  };
+  const wholeTbl = doc.createElementNS(drawingNs, 'a:wholeTbl');
+  const wholeTcStyle = doc.createElementNS(drawingNs, 'a:tcStyle');
+  const wholeBdr = doc.createElementNS(drawingNs, 'a:tcBdr');
+  for (const side of ['left', 'right', 'top', 'bottom', 'insideH', 'insideV']) wholeBdr.appendChild(makeEdge(side, '12700'));
+  wholeTcStyle.appendChild(wholeBdr);
+  wholeTbl.appendChild(wholeTcStyle);
+  tblStyle.appendChild(wholeTbl);
+
+  const firstRow = doc.createElementNS(drawingNs, 'a:firstRow');
+  const firstTcStyle = doc.createElementNS(drawingNs, 'a:tcStyle');
+  const firstBdr = doc.createElementNS(drawingNs, 'a:tcBdr');
+  firstBdr.appendChild(makeEdge('bottom', '38100'));
+  firstTcStyle.appendChild(firstBdr);
+  firstRow.appendChild(firstTcStyle);
+  tblStyle.appendChild(firstRow);
+  return tblStyle;
+}
+
+function isExplicitlyOverriddenTable(
+  props: globalThis.Element | undefined,
+  rows: globalThis.Element[],
+  columnCount: number,
+  normalizedStyleId: string | undefined,
+  textStyle: globalThis.Element | undefined,
+): boolean {
+  const fillTags = new Set(['solidFill', 'noFill', 'gradFill', 'blipFill', 'pattFill', 'fillRef']);
+  const hasKnownFallbackBorders = normalizedStyleId === mediumStyle2Accent1Id;
+  for (const [rowIndex, row] of rows.entries()) {
+    const cells = children(row, 'tc');
+    for (const [columnIndex, cell] of cells.entries()) {
+      const cp = child(cell, 'tcPr');
+      if (!cp || !xmlElements(cp).some(e => fillTags.has(e.localName))) return false;
+      if (!hasKnownFallbackBorders && !(['lnT', 'lnR', 'lnB', 'lnL'] as const).every(side => Boolean(child(cp, side)))) return false;
+
+      const regionStyledText = (yes(props?.getAttribute('firstRow')) && rowIndex === 0)
+        || (yes(props?.getAttribute('lastRow')) && rowIndex === rows.length - 1)
+        || (yes(props?.getAttribute('firstCol')) && columnIndex === 0)
+        || (yes(props?.getAttribute('lastCol')) && columnIndex === columnCount - 1);
+      const body = child(cell, 'txBody'), listStyle = child(body, 'lstStyle');
+      for (const p of children(body, 'p')) {
+        const pp = child(p, 'pPr'), lvl = `lvl${number(pp, 'lvl') + 1}pPr`;
+        const inheritedRuns = [
+          child(child(textStyle, 'defPPr'), 'defRPr'),
+          child(child(textStyle, lvl), 'defRPr'),
+          child(child(listStyle, 'defPPr'), 'defRPr'),
+          child(child(listStyle, lvl), 'defRPr'),
+          child(pp, 'defRPr'),
+        ];
+        for (const r of xmlElements(p)) {
+          if (r.localName !== 'r' && r.localName !== 'fld') continue;
+          const val = child(r, 't')?.textContent ?? '';
+          if (!val.trim()) continue;
+          const chain = [...inheritedRuns, child(r, 'rPr')];
+          if (!chain.some(n => Boolean(child(n, 'solidFill')))) return false;
+          if (regionStyledText && !chain.some(n => Boolean(n?.hasAttribute('b')))) return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
 /** Read native cells; unsupported structures remain intact through the source-package fallback. */
 export function officeTable(node: globalThis.Element, id: string, name: string, geometry: Geometry, freshId: () => string, format: Format): ElementInput {
   const tbl = descendant(node, 'tbl')!, props = child(tbl, 'tblPr'), rows = children(tbl, 'tr'), columns = children(child(tbl, 'tblGrid'), 'gridCol');
@@ -35,8 +145,19 @@ export function officeTable(node: globalThis.Element, id: string, name: string, 
   if (Math.abs(geometry.rotation) > .001 || yes(props?.getAttribute('rtl'))) unsupported('旋转或从右向左排列的表格暂不支持编辑');
   const styled = Boolean(child(props, 'tableStyleId')?.textContent?.trim() || child(props, 'tableStyle'));
   const styleId = child(props, 'tableStyleId')?.textContent?.trim();
-  const style = child(props, 'tableStyle') ?? Array.from(format.tableStyles?.getElementsByTagNameNS('*', 'tblStyle') ?? []).find(s => s.getAttribute('styleId') === styleId);
-  if (styled && !style) unsupported('此表格的主题样式定义缺失，暂不能完整解析');
+  const normalizedStyleId = styleId?.toUpperCase();
+  let style: globalThis.Element | undefined = child(props, 'tableStyle') ?? Array.from(format.tableStyles?.getElementsByTagNameNS('*', 'tblStyle') ?? []).find(s => s.getAttribute('styleId')?.toUpperCase() === normalizedStyleId);
+  if (styled && !style) {
+    if (normalizedStyleId === noStyleNoGridId) {
+      style = undefined;
+    } else if (normalizedStyleId === noStyleTableGridId) {
+      style = createNoStyleTableGrid(tbl.ownerDocument);
+    } else if (isExplicitlyOverriddenTable(props, rows, columns.length, normalizedStyleId, format.textStyle)) {
+      if (normalizedStyleId === mediumStyle2Accent1Id) style = createMediumStyle2Borders(tbl.ownerDocument);
+    } else {
+      unsupported('此表格的主题样式定义缺失，暂不能完整解析');
+    }
+  }
   const widths = columns.map(c => number(c, 'w')), rawHeights = rows.map(r => number(r, 'h'));
   if (widths.some(v => !Number.isFinite(v) || v <= 0) || rawHeights.some(v => !Number.isFinite(v) || v < 0)) unsupported('表格行高或列宽无效');
   // WPS writes h=0 for content-sized rows. A small temporary minimum lets the
@@ -79,7 +200,8 @@ export function officeTable(node: globalThis.Element, id: string, name: string, 
           const border = regions.map(r => { const b = child(child(r, 'tcStyle'), 'tcBdr'); return (inner ? child(b, inner) : undefined) ?? child(b, side); }).findLast(Boolean);
           if (child(border, 'lnRef')) unsupported('表格使用暂不支持的主题线条引用');
           const line = child(cp, tag) ?? child(border, 'ln'), solid = child(line, 'solidFill');
-          const transparent = child(line, 'noFill') || solid && number(child(xmlElements(solid)[0], 'alpha'), 'val', 100000) === 0;
+          const hasLinePaint = Boolean(solid || child(line, 'gradFill') || child(line, 'pattFill'));
+          const transparent = child(line, 'noFill') || (line && !hasLinePaint) || solid && number(child(xmlElements(solid)[0], 'alpha'), 'val', 100000) === 0;
           const width = !line || transparent ? 0 : number(line, 'w', 9525) / 9525 * pageScale;
           if (width && (['gradFill', 'pattFill', 'custDash'].some(key => child(line, key)) || (child(line, 'prstDash')?.getAttribute('val') ?? 'solid') !== 'solid' || (line?.getAttribute('cmpd') ?? 'sng') !== 'sng' || number(child(xmlElements(solid)[0], 'alpha'), 'val', 100000) !== 100000)) unsupported('表格包含特殊或半透明边框');
           borders[side] = { color: color(solid, '#000000'), width };
@@ -90,6 +212,7 @@ export function officeTable(node: globalThis.Element, id: string, name: string, 
         if (!cellStyle.valign) unsupported('表格包含分散垂直对齐');
         const texts: string[] = [], formats: (RunStyle & { align: 'left' | 'center' | 'right'; lineHeight: number })[] = [];
         const listStyle = child(body, 'lstStyle');
+        const cellScriptSample = Array.from(body?.getElementsByTagNameNS('*', 't') ?? []).map(t => t.textContent ?? '').join('');
         for (const p of children(body, 'p')) {
           const pp = child(p, 'pPr'), level = child(listStyle, `lvl${number(pp, 'lvl') + 1}pPr`), globalLevel = child(format.textStyle, `lvl${number(pp, 'lvl') + 1}pPr`);
           const paragraphSources = [child(format.textStyle, 'defPPr'), globalLevel, child(listStyle, 'defPPr'), level, pp];
@@ -98,25 +221,29 @@ export function officeTable(node: globalThis.Element, id: string, name: string, 
           const align = ({ l: 'left', ctr: 'center', r: 'right' } as const)[inheritedAttribute(paragraphSources, 'algn', 'l') as 'l'];
           if (!align) unsupported('表格包含分散或两端对齐文字');
           let text = ''; const runs: { text: string; style: RunStyle }[] = [];
+          const hasNonEmptyRun = xmlElements(p).some(r => (r.localName === 'r' || r.localName === 'fld') && (child(r, 't')?.textContent ?? '').length > 0);
           const base = (value: string): RunStyle => {
+            const sample = cellScriptSample || value;
             let result: RunStyle = { fontFamily: 'Arial', fontSizePt: 18 * pageScale, color: '#000000', bold: false, italic: false, underline: false,
-              ...font(child(child(format.textStyle, 'defPPr'), 'defRPr'), value), ...font(child(globalLevel, 'defRPr'), value) };
+              ...font(child(child(format.textStyle, 'defPPr'), 'defRPr'), sample), ...font(child(globalLevel, 'defRPr'), sample) };
             for (const region of regions) { const tx = child(region, 'tcTxStyle'); if (!tx) continue;
-              result = { ...result, ...font(tx, value), color: color(tx, result.color!),
+              result = { ...result, ...font(tx, sample), color: color(tx, result.color!),
                 ...(['on', 'off'].includes(tx.getAttribute('b') ?? '') ? { bold: tx.getAttribute('b') === 'on' } : {}),
                 ...(['on', 'off'].includes(tx.getAttribute('i') ?? '') ? { italic: tx.getAttribute('i') === 'on' } : {}) };
             }
-            return { ...result, ...font(child(child(listStyle, 'defPPr'), 'defRPr'), value), ...font(child(level, 'defRPr'), value), ...font(child(pp, 'defRPr'), value) };
+            return { ...result, ...font(child(child(listStyle, 'defPPr'), 'defRPr'), sample), ...font(child(level, 'defRPr'), sample), ...font(child(pp, 'defRPr'), sample) };
           };
           for (const r of xmlElements(p)) {
             if (r.localName === 'br') text += '\n';
             else if (r.localName === 'r' || r.localName === 'fld') {
               const value = child(r, 't')?.textContent ?? '', rp = child(r, 'rPr');
               checkTextStyle([...runSources, rp], pageScale);
-              runs.push({ text: value, style: { ...base(value), ...font(rp, value) } }); text += value;
+              if (!value && hasNonEmptyRun) continue;
+              const sample = cellScriptSample || value;
+              runs.push({ text: value, style: { ...base(value), ...font(rp, sample) } }); text += value;
             }
           }
-          if (!runs.length) { checkTextStyle([...runSources, child(p, 'endParaRPr')], pageScale); runs.push({ text: '', style: { ...base(''), ...font(child(p, 'endParaRPr')) } }); }
+          if (!runs.length) { checkTextStyle([...runSources, child(p, 'endParaRPr')], pageScale); runs.push({ text: '', style: { ...base(''), ...font(child(p, 'endParaRPr'), cellScriptSample) } }); }
           const spacing = inheritedChild(paragraphSources, 'lnSpc');
           for (const run of runs) {
             const lineHeight = child(spacing, 'spcPts') ? number(child(spacing, 'spcPts'), 'val') / 100 * pageScale / run.style.fontSizePt! : 1.2 * number(child(spacing, 'spcPct'), 'val', 100000) / 100000;

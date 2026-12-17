@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import JSZip from 'jszip';
-import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, resolvedSlide, tableGrid, themes, type Operation } from '@mappt/document';
+import { applyBatch, createTable, dependenciesFor, makeElement, newDeck, resolvedSlide, tableGrid, themes, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
 
 test('表格导出为真实 a:tbl，行列/换行/样式/透明度与有效尺寸保留，组合、锁定和连接使用原生节点', async () => {

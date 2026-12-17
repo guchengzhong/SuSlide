@@ -21,7 +21,7 @@ def png():
 (output / 'bands.png').write_bytes(png())
 generator = r'''
 import {readFileSync,writeFileSync} from 'node:fs';
-import {applyBatch,dependenciesFor,makeElement,newDeck,fullCrop} from '@mappt/document';
+import {applyBatch,dependenciesFor,makeElement,newDeck,fullCrop} from '@suslide/document';
 import {exportPptx} from './packages/pptx/src/index.ts';
 const empty=newDeck('native_fixture','Native image acceptance','slide');
 const ops=[];
@@ -48,7 +48,7 @@ $Enabled = @(__APPS__)
 foreach ($Case in @(@{Name="powerpoint";ProgId="PowerPoint.Application"},@{Name="wps";ProgId="KWPP.Application"})) {
   if($Enabled -notcontains $Case.Name) { continue }
   if (-not [type]::GetTypeFromProgID($Case.ProgId)) { $Results += @{app=$Case.Name;status="unavailable"}; continue }
-  $Directory = Join-Path ([IO.Path]::GetTempPath()) ("mappt-native-"+[guid]::NewGuid().ToString("N"))
+  $Directory = Join-Path ([IO.Path]::GetTempPath()) ("suslide-native-"+[guid]::NewGuid().ToString("N"))
   [IO.Directory]::CreateDirectory($Directory) | Out-Null
   $InputFile = Join-Path $Directory "source.pptx"; $SavedFile = Join-Path $Directory "edited.pptx"; $Preview = Join-Path $Directory "baseline.png"; $SecondPreview = Join-Path $Directory "cropped-contain.png"; $ReopenedPreview = Join-Path $Directory "cropped-reopened.png"
   [IO.File]::Copy($Source,$InputFile,$true)

@@ -5,6 +5,7 @@ import { footerSchema } from './footer.ts';
 import { logoSchema } from './logo.ts';
 import { layoutSlots, placeholderKindMatches, slideLayoutSchema } from './layouts.ts';
 import { tableGrid, tableIds } from './table.ts';
+import { deckSemanticsSchema, slideSemanticsSchema } from './semantics.ts';
 
 // Construct lazily: the operation model and validation share the element schema.
 let schema: z.ZodType<Deck> | undefined;
@@ -18,9 +19,10 @@ function documentSchema() {
   schema = z.strictObject({
     id: idSchema, schemaVersion: z.literal(1), title: z.string().min(1).max(150), revision: version,
     pageSize: z.strictObject({ width: z.literal(1280), height: z.literal(720) }),
-    theme: themeSchema.optional(), footer: footerSchema.optional(), logo: logoSchema.optional(),
+    firstSlideNumber: z.number().int().min(-2147483648).max(2147483647).optional(),
+    theme: themeSchema.optional(), footer: footerSchema.optional(), logo: logoSchema.optional(), semantics: deckSemanticsSchema.optional(),
     pptxSource: z.strictObject({ id: idSchema, name: z.string().min(1).max(200) }).optional(),
-    fieldVersions: z.strictObject({ title: version, slides: version, theme: version.optional(), footer: version.optional(), logo: version.optional() }),
+    fieldVersions: z.strictObject({ title: version, slides: version, theme: version.optional(), footer: version.optional(), logo: version.optional(), semantics: version.optional() }),
     // A record parser discards __proto__. Preserve all legal IDs, including this one.
     deletedIds: z.custom<Record<string, number>>(value => value !== null && typeof value === 'object' && !Array.isArray(value)
       && Object.entries(value).every(([key, v]) => idSchema.safeParse(key).success && version.safeParse(v).success), '删除记录的 ID 或版本无效')
@@ -29,7 +31,8 @@ function documentSchema() {
       id: idSchema, name: z.string().min(1).max(100), notes: notesSchema.optional(), background: color,
       themeBackground: z.boolean().optional(), layout: slideLayoutSchema.optional(),
       elements: z.array(element).max(maxElementsPerSlide), groups: z.array(groupInputSchema.extend({ version }).strict()).max(150).optional(),
-      version, fieldVersions: z.strictObject({ name: version, background: version, elements: version, groups: version.optional(), layout: version.optional(), notes: version.optional() }),
+      semantics: slideSemanticsSchema.optional(),
+      version, fieldVersions: z.strictObject({ name: version, background: version, elements: version, groups: version.optional(), layout: version.optional(), notes: version.optional(), semantics: version.optional() }),
     })).min(1).max(100),
   });
   return schema;
@@ -37,6 +40,7 @@ function documentSchema() {
 
 function checkStructure(deck: Deck) {
   const ids = new Set<string>();
+  const semanticBlockIds = new Set<string>();
   const add = (id: string) => {
     if (ids.has(id)) throw new DocumentError(422, 'DUPLICATE_ID', '文稿中的对象 ID 不能重复', { id });
     if (Object.hasOwn(deck.deletedIds, id)) throw new DocumentError(422, 'LIVE_RETIRED_ID', '现有对象不能同时出现在删除记录中', { id });
@@ -78,6 +82,27 @@ function checkStructure(deck: Deck) {
     if (slide.layout) for (const [role, id] of Object.entries(slide.layout.slots)) {
       const element = elements.get(id!)?.element, spec = layoutSlots[slide.layout.type].find(s => s.role === role);
       if (!element || !spec || !placeholderKindMatches(spec.kind, element.type) || grouped.has(id!)) throw new DocumentError(422, 'INVALID_PLACEHOLDER', '占位符必须引用同页未组合且类型匹配的对象；删除前先移除占位符绑定', { objectId: id });
+    }
+    for (const block of slide.semantics?.blocks ?? []) {
+      if (semanticBlockIds.has(block.id)) {
+        throw new DocumentError(422, 'DUPLICATE_SEMANTIC_BLOCK_ID', '文稿中的语义块 ID 不能重复', { slideId: slide.id, blockId: block.id });
+      }
+      semanticBlockIds.add(block.id);
+      for (const objId of block.objectIds) {
+        if (!elements.has(objId)) {
+          throw new DocumentError(422, 'INVALID_SEMANTIC_TARGET', '语义块只能引用同页现存的原生对象', { slideId: slide.id, blockId: block.id, objectId: objId });
+        }
+      }
+      for (const role of block.roles ?? []) {
+        if (!elements.has(role.objectId)) {
+          throw new DocumentError(422, 'INVALID_SEMANTIC_TARGET', '语义角色只能引用同页现存的原生对象', { slideId: slide.id, blockId: block.id, objectId: role.objectId });
+        }
+      }
+      for (const rel of block.relations ?? []) {
+        if (!elements.has(rel.from) || !elements.has(rel.to) || (rel.connectorId && !elements.has(rel.connectorId))) {
+          throw new DocumentError(422, 'INVALID_SEMANTIC_TARGET', '语义关系只能引用同页现存的原生对象与连接线', { slideId: slide.id, blockId: block.id });
+        }
+      }
     }
   }
 }

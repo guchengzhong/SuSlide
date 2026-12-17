@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type 'using System.Runtime.InteropServices; public static class MapptClipboardSequence { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
+Add-Type 'using System.Runtime.InteropServices; public static class SuSlideClipboardSequence { [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber(); }'
 function Native-Format($data) {
   foreach($name in @('Art::GVML ClipFormat','Art::Table ClipFormat')) { if($data.GetDataPresent($name,$false)){return $name} }
   return $null
@@ -30,18 +30,18 @@ function Table-Styles($bytes,$sequence) {
   try{$hash=([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','')}finally{$sha.Dispose()}
   if($hash -ceq $script:tableStylesHash){return $script:tableStylesXml}
   $app=$null;$presentation=$null;$archive=$null;$reader=$null
-  $directory=Join-Path ([IO.Path]::GetTempPath()) ('mappt-table-style-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($directory)
+  $directory=Join-Path ([IO.Path]::GetTempPath()) ('suslide-table-style-'+[guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($directory)
   try {
-    if([MapptClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
+    if([SuSlideClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
     $app=New-Object -ComObject KWPP.Application;$presentation=$app.Presentations.Add(0)
     $presentation.PageSetup.SlideWidth=960;$presentation.PageSetup.SlideHeight=540
     $slide=$presentation.Slides.Add(1,12);$shapes=$slide.Shapes.Paste()
-    if($shapes.Count -lt 1 -or [MapptClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
+    if($shapes.Count -lt 1 -or [SuSlideClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
     $file=Join-Path $directory 'table.pptx';$presentation.SaveAs($file,24);$presentation.Close();$presentation=$null
     $archive=[IO.Compression.ZipFile]::OpenRead($file);$entry=$archive.GetEntry('ppt/tableStyles.xml')
     if(!$entry -or $entry.Length -gt 2000000){return $null}
     $reader=[IO.StreamReader]::new($entry.Open());$xml=$reader.ReadToEnd()
-    if([MapptClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
+    if([SuSlideClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return $null}
     $script:tableStylesHash=$hash;$script:tableStylesXml=$xml;return $xml
   } catch { return $null }
   finally {
@@ -59,13 +59,13 @@ function Render-Objects($request, $data, $sequence) {
   try { $hash=([BitConverter]::ToString($sha.ComputeHash($native.ToArray()))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
   if ($hash -cne $request.render.snapshot) { return @{error='CLIPBOARD_CHANGED'} }
   $app=$null;$presentation=$null
-  $directory=Join-Path ([IO.Path]::GetTempPath()) ('mappt-clipboard-'+[guid]::NewGuid().ToString('N'))
+  $directory=Join-Path ([IO.Path]::GetTempPath()) ('suslide-clipboard-'+[guid]::NewGuid().ToString('N'))
   [void][IO.Directory]::CreateDirectory($directory)
   try {
     $app=New-Object -ComObject KWPP.Application
     $presentation=$app.Presentations.Add(0);$presentation.PageSetup.SlideWidth=960;$presentation.PageSetup.SlideHeight=540
     $slide=$presentation.Slides.Add(1,12);$shapes=$slide.Shapes.Paste()
-    if ($shapes.Count -ne $request.render.count -or [MapptClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence) { return @{error='CLIPBOARD_CHANGED'} }
+    if ($shapes.Count -ne $request.render.count -or [SuSlideClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence) { return @{error='CLIPBOARD_CHANGED'} }
     $visibility=@{};Remember-Visibility $shapes $visibility
     foreach($shape in $shapes){$shape.Visible=0}
     $slide.FollowMasterBackground=0;$slide.Background.Fill.Solid()
@@ -85,7 +85,7 @@ function Render-Objects($request, $data, $sequence) {
       $white=Join-Path $directory 'white.png';$black=Join-Path $directory 'black.png'
       $slide.Background.Fill.ForeColor.RGB=0xFFFFFF;$slide.Export($white,'PNG',2560,1440)
       $slide.Background.Fill.ForeColor.RGB=0;$slide.Export($black,'PNG',2560,1440)
-      $box=[MapptObjectMatte]::Save($white,$black,$file);$root.Visible=0
+      $box=[SuSlideObjectMatte]::Save($white,$black,$file);$root.Visible=0
       $bounds=if($box[2]){@{x=$box[0]/2.0;y=$box[1]/2.0;width=$box[2]/2.0;height=$box[3]/2.0}}else{$anchor}
       $bytes=[IO.File]::ReadAllBytes($file);$total+=$bytes.Length
       if ($total -gt 8388608) { throw 'Preview limit exceeded' }
@@ -102,7 +102,7 @@ function Render-Objects($request, $data, $sequence) {
 function Read-Clipboard($request) {
   $bitmap = $null
   try {
-  $sequence=[MapptClipboardSequence]::GetClipboardSequenceNumber()
+  $sequence=[SuSlideClipboardSequence]::GetClipboardSequenceNumber()
   $data = [Windows.Forms.Clipboard]::GetDataObject()
   if (!$data) { return @{} }
   if ($request.render) { return Render-Objects $request $data $sequence }
@@ -139,7 +139,7 @@ function Read-Clipboard($request) {
     }
     if ($png -and $request.image) { $result.image = [Convert]::ToBase64String($png) }
   }
-  if([MapptClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return @{}}
+  if([SuSlideClipboardSequence]::GetClipboardSequenceNumber() -ne $sequence){return @{}}
   return $result
   } finally { if ($bitmap) { $bitmap.Dispose() } }
 }

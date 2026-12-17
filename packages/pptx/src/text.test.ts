@@ -1,8 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@mappt/document';
+import { applyBatch, dependenciesFor, makeElement, newDeck, type Operation } from '@suslide/document';
 import { exportPptx } from './index.ts';
+import JSZip from 'jszip';
+import { ns, readXml } from './archive.ts';
+
+test('常用几何图形将中英文多行标签保存在同一原生对象内', async () => {
+  const seed = newDeck('labels','Labels','first');
+  const shapes = ['rect','roundRect','ellipse','triangle'] as const;
+  const ops: Operation[] = shapes.map(type => ({
+    type:'addElement',slideId:'first',element:makeElement({id:'label_'+type,type,paragraphs:[
+      {runs:[{text:'原生标签', style:{bold:true,color:'#8C1717'}}]},
+      {runs:[{text:'Office', style:{italic:true,fontSizePt:16}}]},
+    ]}),
+  }));
+  const deck = applyBatch(seed,{idempotencyKey:'labels',ops,readSet:dependenciesFor(seed,ops)}).deck;
+  const xml = await readXml(await JSZip.loadAsync(await exportPptx(deck,new Map())),'ppt/slides/slide1.xml');
+  const objects = Array.from(xml.getElementsByTagNameNS(ns.p,'sp'));
+  assert.equal(objects.length,shapes.length);
+  for (const [index, shape] of objects.entries()) {
+    assert.equal(shape.getElementsByTagNameNS(ns.a,'prstGeom')[0].getAttribute('prst'),shapes[index]);
+    assert.deepEqual(Array.from(shape.getElementsByTagNameNS(ns.a,'t'), node => node.textContent),['原生标签','Office']);
+    const runs = Array.from(shape.getElementsByTagNameNS(ns.a, 'rPr'));
+    assert.equal(runs[0].getAttribute('b'),'1');
+    assert.equal(runs[0].getElementsByTagNameNS(ns.a,'srgbClr')[0].getAttribute('val'),'8C1717');
+    assert.equal(runs[1].getAttribute('i'),'1');
+    assert.equal(runs[1].getAttribute('sz'),'1600');
+  }
+});
 
 test('原生 PPTX 保留混合字体/字号/颜色、段落对齐、列表编号/缩进和垂直对齐', async () => {
   const empty = newDeck('rich_export', '富文本', 'slide');

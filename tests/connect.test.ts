@@ -1,9 +1,10 @@
+import { apiBase as base } from './api-base.ts';
 import test, { after, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
-const base = `http://127.0.0.1:${process.env.API_PORT ?? 3001}`;
 
 describe('Agent Connect Protocol', () => {
   const mcpClients: Client[] = [];
@@ -12,25 +13,27 @@ describe('Agent Connect Protocol', () => {
   });
 
   test('端到端 6 位绑定码申请、网页核对、授权与凭证下发全流程', async () => {
-    // 1. 获取所有者登录凭据
-    const loginRes = await fetch(`${base}/api/auth/login`, {
+    // 1. 为本次配对创建独立所有者。
+    const origin = 'http://localhost:5173';
+    const account = await fetch(`${base}/api/auth/register`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' },
-      body: JSON.stringify({ username: 'local-owner', password: 'Gj1212..' })
+      headers: { 'Content-Type': 'application/json', Origin: origin },
+      body: JSON.stringify({ username: 'connect_' + randomUUID().replaceAll('-', ''),
+        name: 'Connect test owner', password: randomUUID() })
     });
-    assert.equal(loginRes.status, 200);
-    const cookie = loginRes.headers.get('set-cookie')!.split(';')[0];
-
-    // 2. 获取测试文稿
-    const decksRes = await fetch(`${base}/api/decks`, {
-      headers: { Cookie: cookie, Origin: 'http://localhost:5173' }
+    assert.equal(account.status, 200);
+    const cookie = account.headers.get('set-cookie')!.split(';')[0];
+    // 2. 新建该所有者的文稿。
+    const deckResponse = await fetch(`${base}/api/decks`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: origin },
+      body: JSON.stringify({ title: 'Connect test deck' })
     });
-    const { decks } = await decksRes.json();
-    assert.ok(decks.length > 0);
-    const deck = decks[0];
+    assert.equal(deckResponse.status, 200);
+    const deck = await deckResponse.json();
 
     // 3. 客户端发起连接会话
-    const deviceSecret = 'secret_test_device_token_987654321';
+    const deviceSecret = randomUUID();
     const initRes = await fetch(`${base}/api/decks/${deck.id}/connect/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -45,7 +48,7 @@ describe('Agent Connect Protocol', () => {
 
     // 4. 前端输入绑定码查询
     const inspectRes = await fetch(`${base}/api/connect/inspect/${session.bindingCode}`, {
-      headers: { Cookie: cookie, Origin: 'http://localhost:5173' }
+      headers: { Cookie: cookie, Origin: origin }
     });
     assert.equal(inspectRes.status, 200);
     const inspected = await inspectRes.json();
@@ -57,7 +60,7 @@ describe('Agent Connect Protocol', () => {
     // 5. 前端批准授权
     const approveRes = await fetch(`${base}/api/connect/approve`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: 'http://localhost:5173' },
+      headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: origin },
       body: JSON.stringify({ bindingCode: session.bindingCode })
     });
     assert.equal(approveRes.status, 200);

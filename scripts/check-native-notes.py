@@ -11,7 +11,7 @@ out=root/'.local/native-notes';out.mkdir(parents=True,exist_ok=True);source=subp
 ps=r'''
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
 $ErrorActionPreference='Stop';$App=$null;$P=$null;$Alerts=$null
-$Dir=Join-Path ([IO.Path]::GetTempPath()) ('mappt-native-notes-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
+$Dir=Join-Path ([IO.Path]::GetTempPath()) ('suslide-native-notes-'+[guid]::NewGuid().ToString('N'));[IO.Directory]::CreateDirectory($Dir)|Out-Null
 $Input=Join-Path $Dir 'notes.pptx';$Saved=Join-Path $Dir 'edited.pptx';[IO.File]::Copy('__SOURCE__',$Input,$true)
 function NoteBody($Slide){foreach($Shape in $Slide.NotesPage.Shapes){if($Shape.Type -eq 14 -and $Shape.PlaceholderFormat.Type -eq 2){return $Shape}};throw 'No native notes body placeholder'}
 function Normalize([string]$Text){return $Text.Replace("`r`n","`n").Replace("`r","`n").TrimEnd("`n")}

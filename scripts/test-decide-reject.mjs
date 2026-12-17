@@ -4,11 +4,11 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import pg from 'pg';
 
-const configPath = '/home/gujing/.config/mappt-connect/default.json';
+const configPath = '/home/gujing/.config/suslide-connect/default.json';
 const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
 // 1. MCP 提交待拒绝提案
-const client = new Client({ name: 'mappt-reject-subagent', version: '1.0.0' });
+const client = new Client({ name: 'suslide-reject-subagent', version: '1.0.0' });
 await client.connect(new StreamableHTTPClientTransport(new URL(config.mcpUrl), {
   requestInit: { headers: { Authorization: `Bearer ${config.token}` } }
 }));
@@ -56,7 +56,7 @@ await client.close();
 // 2. 调用 /api/proposals/:id/reject 模拟用户原地点击拒绝
 const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const proposalId = proposalRes.proposalId;
-const editorToken = process.env.MAPPT_EDITOR_TOKEN;
+const editorToken = process.env.SUSLIDE_EDITOR_TOKEN;
 
 const rejectRes = await fetch(`http://127.0.0.1:3001/api/proposals/${proposalId}/reject`, {
   method: 'POST',

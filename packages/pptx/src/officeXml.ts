@@ -1,5 +1,5 @@
 import type { JSZipObject, JSZipStreamHelper } from 'jszip';
-import { DocumentError } from '@mappt/document';
+import { DocumentError } from '@suslide/document';
 
 /** Bound inflated bytes while reading, including archives with forged size headers. */
 export function readOfficeEntry(entry: JSZipObject, limit: number): Promise<Uint8Array<ArrayBuffer>> {

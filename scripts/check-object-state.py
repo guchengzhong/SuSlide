@@ -15,7 +15,7 @@ opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 checks = []
 def request(path, body=None):
     req = urllib.request.Request('http://127.0.0.1:3001' + path, data=json.dumps(body).encode() if body is not None else None,
-        headers={'Authorization': 'Bearer ' + env['MAPPT_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
+        headers={'Authorization': 'Bearer ' + env['SUSLIDE_EDITOR_TOKEN'], 'Content-Type': 'application/json'})
     return json.loads(opener.open(req, timeout=15).read())
 deck = request('/api/decks', {'title': '对象保护与可见性验收'})
 deck_id, slide_id = deck['id'], deck['slides'][0]['id']

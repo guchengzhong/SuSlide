@@ -1,0 +1,221 @@
+.selection-floating-bar {
+  position: absolute;
+  z-index: 28;
+  max-width: min(640px, calc(100% - 16px));
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.06);
+  padding: 6px 8px;
+  color: #0f172a;
+  font-size: 12px;
+  line-height: 1.35;
+  pointer-events: auto;
+  backdrop-filter: blur(6px);
+}
+
+.selection-floating-bar.above,
+.selection-floating-bar.dock-top {
+  transform: translate(-50%, -100%);
+}
+
+.selection-floating-bar.below {
+  transform: translate(-50%, 0);
+}
+
+.selection-bar-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.selection-bar-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #f1f5f9;
+  color: #1e293b;
+  font-weight: 600;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid #e2e8f0;
+}
+
+.selection-bar-summary.clickable {
+  cursor: pointer;
+}
+
+.selection-bar-summary.clickable:hover {
+  background: #e2e8f0;
+}
+
+.selection-bar-semantic-tag {
+  font-weight: 500;
+  color: #0369a1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.selection-bar-semantic-tag.warn {
+  color: #b45309;
+}
+
+.selection-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.selection-bar-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.selection-bar-btn:hover:not(:disabled) {
+  background: #f8fafc;
+  border-color: #94a3b8;
+}
+
+.selection-bar-btn.active {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.selection-bar-btn.primary {
+  background: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
+.selection-bar-btn.primary:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.selection-bar-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.selection-bar-compose {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: min(460px, 78vw);
+}
+
+.selection-bar-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-bar-input {
+  flex: 1;
+  min-width: 160px;
+  padding: 5px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 12px;
+  color: #0f172a;
+  background: #ffffff;
+}
+
+.selection-bar-input:focus {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14);
+}
+
+.selection-bar-options-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #475569;
+}
+
+.selection-bar-scope-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.selection-bar-scope-select {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #0f172a;
+  font-size: 11px;
+}
+
+.selection-bar-restructure-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  color: #1e293b;
+}
+
+.selection-bar-restructure-toggle.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.selection-bar-notice {
+  font-size: 11px;
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 5px;
+  padding: 4px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.selection-bar-error {
+  font-size: 11px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  border-radius: 5px;
+  padding: 4px 7px;
+}
+
+@media (max-width: 900px) {
+  .selection-floating-bar {
+    max-width: calc(100% - 10px);
+    padding: 5px 6px;
+  }
+  .selection-bar-compose {
+    min-width: min(320px, 86vw);
+  }
+  .selection-bar-summary {
+    max-width: 170px;
+  }
+}

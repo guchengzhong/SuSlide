@@ -1,4 +1,4 @@
-from browser_session import editor_context
+from browser_session import editor_context, pending_edits, enable_draft_follow
 """Browser empty picture frames, native image editing, layouts, MCP image upload and review."""
 from pathlib import Path
 import base64
@@ -15,7 +15,7 @@ root=Path(__file__).resolve().parent.parent
 env=dict(line.split('=',1) for line in (root/'.env').read_text().splitlines() if '=' in line)
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({})); checks=[]
 def request(path,body=None,binary=False):
-    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['MAPPT_EDITOR_TOKEN'],'Content-Type':'application/json'})
+    r=urllib.request.Request('http://127.0.0.1:3001'+path,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+env['SUSLIDE_EDITOR_TOKEN'],'Content-Type':'application/json'})
     data=opener.open(r,timeout=15).read();return data if binary else json.loads(data)
 def png(colors):
     def chunk(n,d):return struct.pack('>I',len(d))+n+d+struct.pack('>I',zlib.crc32(n+d)&0xffffffff)
@@ -32,7 +32,7 @@ def until(predicate,label):
     while time.time()<end:
         if predicate():expect(p.locator('.save-state')).to_contain_text('已保存');passed(label);return
         p.wait_for_timeout(100)
-    p.screenshot(path=str(root/'.local/picture-placeholders-failure.png'),full_page=True);print('Pending:',p.evaluate('localStorage.getItem("mappt.pending.v1.local-editor")'),flush=True);raise AssertionError(label)
+    p.screenshot(path=str(root/'.local/picture-placeholders-failure.png'),full_page=True);print('Pending:',pending_edits(p),flush=True);raise AssertionError(label)
 with sync_playwright() as pw:
     paths=sorted((Path.home()/'.cache/ms-playwright').glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'));browser=pw.chromium.launch(executable_path=str(paths[-1]),args=['--no-sandbox']) if paths else pw.chromium.launch()
     context=editor_context(browser,viewport={'width':1440,'height':1000});context.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p=context.new_page();errors=[];p.on('pageerror',lambda e:errors.append(str(e)));p.goto('http://localhost:5173',wait_until='networkidle')
@@ -79,17 +79,18 @@ with sync_playwright() as pw:
     p.get_by_role('button',name='选择第 2 页',exact=True).click()
     probe=r'''
 import {readFileSync} from 'node:fs';import {Client} from '@modelcontextprotocol/sdk/client/index.js';import {StreamableHTTPClientTransport} from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-const [deckId,slideId,objectId]=process.argv.slice(1),client=new Client({name:'picture-slot-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.MAPPT_AGENT_TOKEN}`}}}));
+const [deckId,slideId,objectId]=process.argv.slice(1),client=new Client({name:'picture-slot-probe',version:'0.1.0'});await client.connect(new StreamableHTTPClientTransport(new URL('http://127.0.0.1:3001/mcp'),{requestInit:{headers:{Authorization:`Bearer ${process.env.SUSLIDE_AGENT_TOKEN}`}}}));
 async function tool(name,args){const r=await client.callTool({name,arguments:args});if(r.isError)throw new Error(JSON.stringify(r));return JSON.parse(r.content.find(c=>c.type==='text').text);}
 try{const asset=await tool('image_upload',{deckId,name:'agent-picture.png',mime:'image/png',data:readFileSync('.local/picture-replacement.png').toString('base64')});if(asset.width!==100||asset.height!==100)throw new Error('Missing upload dimensions');const r=await tool('object_get',{deckId,slideId,objectId});if(r.placeholderRole!=='picture'||!r.imageDependency)throw new Error('Missing picture role/version');const p=await tool('proposal_create',{deckId,title:'Agent 填入新图片',idempotencyKey:`picture_${crypto.randomUUID()}`,readSet:[r.imageDependency],ops:[{type:'setImage',slideId,objectId,image:{assetId:asset.id,crop:{x:0,y:0,width:1,height:1},fit:'cover'}}]});const v=await client.callTool({name:'slide_preview',arguments:{deckId,slideId,proposalId:p.proposalId}});if(v.isError||!v.content.some(c=>c.type==='image'))throw new Error('Missing preview');console.log(JSON.stringify({assetId:asset.id}));}finally{await client.close();}
 '''
     def mcp():
         r=subprocess.run(['node','--env-file=.env','--input-type=module','--eval',probe,deck_id,target_id,pid],cwd=root,capture_output=True,text=True,timeout=30);assert r.returncode==0,r.stderr;return json.loads(r.stdout)['assetId']
-    p.get_by_role('button',name='Agent 工作区',exact=True).click();p.get_by_label('跟随 Agent',exact=True).click();agent_asset=mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible();assert picture()['assetId']==original_asset;passed('真实 MCP 可上传图片并生成可见草稿，正式稿尚未改变')
+    p.get_by_role('button',name='Agent 工作区',exact=True).click();enable_draft_follow(p);agent_asset=mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible();assert picture()['assetId']==original_asset;passed('真实 MCP 可上传图片并生成可见草稿，正式稿尚未改变')
     p.get_by_role('button',name='应用修改',exact=True).click();until(lambda:picture()['assetId']==agent_asset,'人工批准 Agent 图片占位符修改')
-    p.get_by_label('跟随 Agent',exact=True).click();mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible()
+    enable_draft_follow(p);mcp();expect(p.get_by_text('Agent 草稿预览',exact=True)).to_be_visible()
     second=editor_context(browser,viewport={'width':1440,'height':1000});second.add_init_script('localStorage.setItem("mappt.deck.local-editor",'+json.dumps(deck_id)+')');p2=second.new_page();p2.goto('http://localhost:5173',wait_until='networkidle');p2.get_by_role('button',name='选择第 2 页',exact=True).click();p2.locator('.layer-row').filter(has_text='图片').first.click();p2.locator('.image-panel').get_by_role('button',name='清空图框',exact=True).click()
     until(lambda:picture().get('emptyImage'),'另一会话清空了图片内容');p.get_by_role('button',name='应用修改',exact=True).click();expect(p.get_by_text('内容冲突',exact=True)).to_be_visible();assert picture().get('emptyImage');passed('旧 Agent 填图不会覆盖人工清空')
+    p.get_by_role('button',name='返回正式稿',exact=True).click()
     p.get_by_role('button',name='属性',exact=True).click();p.locator('.layer-row').filter(has_text='图片').first.click()
     with p.expect_download() as download:p.get_by_role('button',name='导出 PPTX',exact=True).click()
     dest=root/'.local/picture-placeholders-browser.pptx';download.value.save_as(str(dest))
