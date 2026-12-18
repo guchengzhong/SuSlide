@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, LayoutGrid, Play, Sparkles, Wand2, X } from 'lucide-react';
 import type { Deck, Slide } from '@suslide/document';
-import type { AgentTask, TaskScope } from '../../api/src/tasks.ts';
+import type { TaskScope } from '../../api/src/tasks.ts';
 import { api } from './api.ts';
 import { uid } from './useWorkspace.ts';
+import { buildSelectionExternalTaskPayload, type HubTurn } from './agentHubModel.ts';
 import type { ExternalTaskScopeRequest } from './TaskPanel.tsx';
 import {
   buildSelectionContextSignature,
@@ -33,7 +34,9 @@ type Props = {
   editingText: boolean;
   presenting: boolean;
   canRun: boolean;
-  onTaskCreated: (task: AgentTask) => void;
+  targetThreadId?: string | null;
+  targetWorkerId?: string | null;
+  onTaskCreated: (task: HubTurn) => void;
   refreshTasks: () => Promise<void>;
   onOpenInTaskPanel: (req: Omit<ExternalTaskScopeRequest, 'nonce'>) => void;
   onOpenSemanticPanel?: () => void;
@@ -54,6 +57,8 @@ export function SelectionFloatingBar({
   editingText,
   presenting,
   canRun,
+  targetThreadId,
+  targetWorkerId,
   onTaskCreated,
   refreshTasks,
   onOpenInTaskPanel,
@@ -276,6 +281,10 @@ export function SelectionFloatingBar({
     onOpenInTaskPanel({
       mode: customMode,
       slideId: slide.id,
+      objectIds:
+        customMode === 'objects'
+          ? [...(frozenContext?.frozenObjectIds ?? validSelectedIds)]
+          : undefined,
       restructure: customMode === 'objects' && customRestructure && restructureEligibility.allowed,
       prompt: customPrompt,
     });
@@ -341,20 +350,20 @@ export function SelectionFloatingBar({
         return;
       }
 
-      const task = await api<AgentTask>(`/api/decks/${frozenContext.frozenDeckId}/tasks`, {
+      const task = await api<HubTurn>(`/api/decks/${frozenContext.frozenDeckId}/tasks`, {
         method: 'POST',
         headers: { 'X-Mappt-User': userId },
-        body: JSON.stringify({
-          idempotencyKey,
-          prompt: trimmed,
-          scope,
-          designMode: 'quick',
-          budgetMinutes: 5,
-        }),
+        body: JSON.stringify(
+          buildSelectionExternalTaskPayload({
+            idempotencyKey,
+            threadId: targetThreadId,
+            workerId: targetWorkerId,
+            prompt: trimmed,
+            scope,
+          }),
+        ),
       });
-      const completedMode = scopeMode;
       closeCompose();
-      syncToTaskPanel(false, '', completedMode, false);
       onTaskCreated(task);
       await refreshTasks();
       notify(
@@ -367,9 +376,6 @@ export function SelectionFloatingBar({
     } catch (err) {
       const msg = err instanceof Error ? err.message : '任务启动失败，已保留输入内容';
       setError(msg);
-      if (!floatingStatus.targetDrifted) {
-        syncToTaskPanel(false, trimmed, scopeMode, restructure);
-      }
     } finally {
       setSubmitting(false);
     }

@@ -1,3 +1,4 @@
+import apiPackage from '../package.json' with { type: 'json' };
 import { measurePreviewText } from './fonts.ts';
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -6,6 +7,7 @@ import { z } from 'zod';
 import { imageUsesCameraExif, parseDeck, planSelection, selectionCommandSchema, compareDecks, tableGrid, placeholderRole, layoutSlots, themeOptions, footerOptions, dependenciesFor, maxElementsPerSlide, maxOperationsPerBatch, resolvedSlide, resolveGeometry, applyBatch, dependencySchema, idSchema, operationSchema, layoutWarnings, selectionBounds, DocumentError, nativeIconIds, nativeResearchDiagramIds } from '@suslide/document';
 import { appendEvent, checkAssets, pool, projectedPageState, getDeck as readDeck, getVersion as readVersion, listVersions as readVersions, listDecks as readDecks, createDeck as newPresentation, createProposal as newProposal, getProposal as readProposal, type Actor } from './store.ts';
 import { assertAgentOps, assertAgentReadSet, assertDeck, assertSlide, scopedDeck, type Access } from './auth.ts';
+import { importTurnImage } from './turn-images.ts';
 import { imageMetadata, imageUploadSchema, uploadImageAsset } from './assets.ts';
 import { renderSlidePng } from './preview.ts';
 import { getComment, listComments } from './comments.ts';
@@ -75,7 +77,7 @@ export function createMcpServer(access: Access) {
   const createDeck = (title: string, actor: Actor) => newPresentation(title, actor, access);
   const createProposal = (id: string, title: string, batch: Parameters<typeof newProposal>[2], actor: Actor, contextId?: string) => newProposal(id, title, batch, actor, access, contextId);
   const versionMetadata = <T extends { id: string; deckId: string; revision: number; title: string; createdAt: string }>(value: T) => access.agent?.slideIds ? { id: value.id, deckId: value.deckId, revision: value.revision, title: value.title, createdAt: value.createdAt } : value;
-  const server = new McpServer({ name: 'suslide', version: '0.1.0' }, {
+  const server = new McpServer({ name: 'suslide', version: apiPackage.version }, {
     instructions: 'SuSlide 是 PPT 编辑平台。网页任务提示若已注入 contextId 与授权画布信息，请直接使用已注入上下文，不要重复调用 task_context 或无必要的 presentation_inspect；外部独立客户端先调用 task_context 再 draft_begin（带 contextId）。若仅要求分析或建议则只读回复，绝不自动建稿。精细/专业 (fine/studio) 空白单页封面/扉页/开场页创作：首轮直接调用 design_start 一次完成草稿初始化、真实标题首块上屏、精炼单页计划及（studio 模式）两套差异化构图候选派生，随后每步调用一次 block_update（可传 compact:true 精简回显，主视觉可用 graphic:{kind:"flow"|"orbit"|"contour"|"network",x,y,width,height,color,accent?,density?,seed?} 绘制纯可编辑视觉图形，无自动标题或来源）逐块完成剩余块并依据返回的 slideMetrics 优先修复真实排版问题；最后一支候选末块可在 block_update 传 nextImage:"compare"（无候选主稿末块传 nextImage:"review"）、slide_variant_select 传 renderForReview:true、末页 slide_design_review 传 contactSheet:true 一次联取真实 PNG（未改稿勿重复取图，联取失败不重放写入而改调原取图工具）；用户提前早选某候选或遇到版本冲突时，直接依据返回/错误 details 中的最新版本号与主稿可写块在不传 variantId 的主稿继续，勿重复空查状态或重放旧操作。多页或已有内容文稿的 fine/studio 任务用 draft_begin → 简短 design_plan → block_update 逐块推进（禁用整页塞单块）；快速模式用 presentation_plan / slide_create 及原生 diagram/chart/table/vector 工具。来源仅引用给定材料或真实口径，严禁编造数字、姓名或虚构标志；交付前完成看图/质量检查再 draft_finish。用户停止后不再写入。当前明确要求 > 文稿规范 > 个人偏好 > 公共经验。',
   });
   function register(name: string, description: string, inputSchema: z.ZodRawShape,
@@ -192,6 +194,12 @@ export function createMcpServer(access: Access) {
     }
   }, false);
   register('presentation_visual_review', '全部单页审查完成后，基于最新 slides_contact_sheet 缩略图总览回读校验码并审查跨页重复构图、视觉节奏与内容一致性；通过后才允许 draft_finish。', visual.presentationVisualReviewMcpSchema, async args => text(await visual.submitPresentationVisualReview(args, access)), false);
+  register('task_image_import', '当用户要求将当前消息所附图片用于文稿时，按序号（从 1 起）获取图片素材 ID。仍须通过草稿添加或替换图片。', {
+    deckId: idSchema, number: z.number().int().min(1).max(4),
+  }, async ({ deckId, number }) => {
+    const image = await importTurnImage(deckId,number,access);
+    return text({ ...image, assetId: image.id });
+  }, false);
   register('image_upload', '上传 PNG/JPEG 原图资源，返回资源 ID/尺寸；data 是纯 base64，最多 5 MB/4000 万像素。此工具不修改正式稿，需另行用 setImage 提案填入图框或替换图片。', { deckId: idSchema, ...imageUploadSchema.shape }, async ({ deckId, ...input }) => { await getDeck(deckId); return text(await uploadImageAsset(input, access, deckId)); }, false);
   register('skill_list', '列出平台内置 PPT 技能及版本。任务开始用 task_context 装配相关技能与当前授权用户的经验。', { deckId: idSchema }, async () => text({ skills: skillCatalog() }));
   register('presentation_diagnose','诊断授权范围内的整稿质量，返回带稳定问题ID、依据、对象定位和建议的版本化报告。支持通用/商务/学术用途；可传 draftId 检查实时草稿。建议项需要结合意图判断。',{deckId:idSchema,profile:quality.qualityProfileSchema.default('general'),draftId:idSchema.optional()},async({deckId,profile,draftId})=>text(await quality.diagnosePresentation(deckId,access,profile,draftId)));

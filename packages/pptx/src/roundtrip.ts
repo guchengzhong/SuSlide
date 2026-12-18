@@ -1,13 +1,14 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import JSZip, { type JSZipObject } from 'jszip';
-import { chartSeriesKind, chartSeriesMarkers, DocumentError, plainText, resolveGeometry, resolveRunStyle, selectionBounds, tableGeometry, tableGrid, textParagraphs, transformGeometry, validateDeck, type Deck, type Slide, type Element as DeckElement, type Geometry, type ResolvedRunStyle, type TextParagraph } from '@suslide/document';
+import { footerElements, logoElements, chartSeriesKind, chartSeriesMarkers, DocumentError, plainText, resolveGeometry, resolveRunStyle, selectionBounds, tableGeometry, tableGrid, textParagraphs, transformGeometry, validateDeck, type Deck, type Slide, type Element as DeckElement, type Geometry, type ResolvedRunStyle, type TextParagraph } from '@suslide/document';
 import { exportPptx, type PptxAssets } from './index.ts';
+import { patchMasterThemes } from './nativeTheme.ts';
 import { patchNotesBody } from './notesRoundtrip.ts';
 import { patchNativeChartData } from './chartRoundtrip.ts';
 import { patchNativeConnector } from './connectorRoundtrip.ts';
 import { onlyTableCellTextChanged, patchNativeTableText } from './tableRoundtrip.ts';
-import type { PptxSource } from './import.ts';
+import { refreshSourceTiming, type PptxSource } from './import.ts';
 import { alternateContentTransformTargets, containsOfficeMath, hasNodeTransform, isAlternateContent, resolveAlternateContent } from './officeMath.ts';
 import { OfficeMatrix, xmlChild as child, xmlDescendant as descendant, xmlElements } from './officeXml.ts';
 import { ns, parseXml, readXml, referenceCount, relationshipPath, relationships, resolvePart, serializeXml, type Relationship } from './archive.ts';
@@ -46,6 +47,21 @@ function frameTransform(before:Geometry,after:Geometry){
     .scale(after.width/before.width,after.height/before.height).rotate(-before.rotation).translate(-before.x-before.width/2,-before.y-before.height/2);
 }
 function geometryOnly(before:DeckElement,after:DeckElement){const {geometry:a,...old}=before,{geometry:b,...next}=after;return same(old,next)}
+// setTheme can bind the default stroke of an imported chart even when its
+// frame has no stroke. This editor-only change must never regenerate the
+// underlying OOXML chart or replace its embedded workbook.
+function keepNativeChartFrames(deck: Deck, source: PptxSource): Deck {
+  if (!deck.theme || same(deck.theme, source.baseline.theme)) return deck;
+  const baseline = new Map(source.baseline.slides.flatMap(s => s.elements.filter(e => e.chart).map(e => [e.id,e] as const)));
+  return { ...deck, slides: deck.slides.map(s => ({ ...s, elements: s.elements.map(e => {
+    const before = baseline.get(e.id);
+    if (!before || !e.chart || e.style.strokeWidth !== 0 || e.style.theme?.stroke !== 'accent') return e;
+    const style = { ...e.style, stroke: before.style.stroke, theme: before.style.theme };
+    const defaults = { fillOpacity: 1, strokeOpacity: 1, shadow: null, textOverflow: 'clip', valign: 'top' };
+    return same({ ...defaults, ...style }, { ...defaults, ...before.style }) ? { ...e, style: before.style } : e;
+  }) })) };
+}
+
 function onlySlideNumbersChanged(before: DeckElement, after: DeckElement) {
   if (!before.paragraphs || !after.paragraphs || !before.paragraphs.some(p => p.runs.some(r => r.field === 'slideNumber'))) return false;
   const paragraphs = before.paragraphs.map((p,i) => ({...p,runs:p.runs.map((r,j) => r.field === 'slideNumber'
@@ -332,14 +348,42 @@ function collectOriginalShapeNodes(root: Element) {
 }
 
 export function preservationIssues(deck:Deck,source:PptxSource):PreservationIssue[]{
+  deck = keepNativeChartFrames(deck,source);
   const issues:PreservationIssue[]=[],pageLayout=pptxPageLayout(source.width,source.height);
-  for(const field of ['theme','footer','logo'] as const)if(!same(deck[field],source.baseline[field]))issues.push({message:'整稿主题、页脚或 Logo 的更改暂不支持保真回写'});
+  if (!same(deck.theme,source.baseline.theme)) {
+    if (!deck.theme || source.themeIssue) issues.push({message:source.themeIssue ?? '移除母版主题需要使用标准导出'});
+  }
+  for (const field of ['footer','logo'] as const) {
+    if (source.baseline[field] && !same(deck[field],source.baseline[field])) {
+      issues.push({message:'原有页脚或 Logo 缺少可替换的原生对象映射，请使用标准导出'});
+    }
+  }
   for(const slide of deck.slides){
     const old=source.baseline.slides.find(s=>s.id===slide.id),mapping=source.slides.find(s=>s.slideId===slide.id);
+    for (const {kind,element} of footerElements(deck,slide)) {
+      const bounds = sourceBoundsIssue(pageLayout,slide,element,undefined,undefined);
+      if (bounds) issues.push(bounds);
+      const exists = kind === 'slideNumber' ? mapping?.hasSlideNumber : mapping?.hasFooter;
+      if (exists) issues.push({slideId:slide.id,message:`原稿已有原生${kind === 'slideNumber' ? '页码' : '页脚'}，请先处理重复内容或使用标准导出`});
+    }
+    for (const element of logoElements(deck,slide)) {
+      const bounds = sourceBoundsIssue(pageLayout,slide,element,undefined,undefined);
+      if (bounds) issues.push(bounds);
+      if (mapping?.hasLogo) issues.push({slideId:slide.id,message:'原稿已有 SuSlide Logo，请先处理重复内容或使用标准导出'});
+    }
     if(old){
       if(!same(slide.groups??[],old.groups??[]))issues.push({slideId:slide.id,message:'此页的组合/解组更改需要使用 SuSlide 标准导出'});
       if(!same(slide.layout,old.layout))issues.push({slideId:slide.id,message:'此页的版式切换暂不支持保真回写'});
-      if(mapping?.hasTiming&&old.elements.some(e=>!slide.elements.some(n=>n.id===e.id)))issues.push({slideId:slide.id,message:'此页包含动画，删除原生对象后尚不能完整重建动画目标，请使用标准导出'});
+      if (mapping?.hasTiming) {
+        const kept = new Set(slide.elements.map(e => e.id));
+        const risky = old.elements.find(e => {
+          if (kept.has(e.id)) return false;
+          const obj = mapping.objects.find(o => o.objectIds.includes(e.id));
+          return !mapping.timingTargetShapeId || !obj || obj.shapeId === mapping.timingTargetShapeId ||
+            obj.path.length !== 1 || obj.objectIds.length !== 1 || obj.alternateContent || obj.hasFormula || obj.fallback;
+        });
+        if (risky) issues.push({ slideId: slide.id, objectId: risky.id, message:'此页包含动画，已删除的对象是动画目标或无法确认与动画无关，请还原删除或使用标准导出' });
+      }
       for(const object of mapping?.objects??[]){
         if(!object.hasFormula&&!object.alternateContent)continue;
         const present=object.objectIds.filter(id=>slide.elements.some(n=>n.id===id));
@@ -374,13 +418,21 @@ export function preservationIssues(deck:Deck,source:PptxSource):PreservationIssu
 /** Patch the source package. Unmodified objects and their native dependent parts remain intact. */
 export async function exportPreservedPptx(deck:Deck,assets:PptxAssets,original:Buffer,source:PptxSource):Promise<Buffer>{
   validateDeck(deck);
+  source = await refreshSourceTiming(source, original);
   const issues=preservationIssues(deck,source);
   if(issues.length)throw new DocumentError(422,'PPTX_PRESERVATION_UNSUPPORTED','部分修改暂不支持保真导出，请查看导出说明或选择 SuSlide 标准导出',issues);
+  deck = keepNativeChartFrames(deck,source);
   const baseline = new Map(source.baseline.slides.map(slide => [slide.id, slide]));
-  const changedSlides = deck.slides.filter(slide => !same(baseline.get(slide.id), slide));
+  const changedTheme = !same(deck.theme,source.baseline.theme);
+  const changedNumbering = (deck.firstSlideNumber ?? 1) !== (source.baseline.firstSlideNumber ?? 1);
+  const decorate = Boolean(deck.logo || deck.footer?.text || deck.footer?.showSlideNumber);
+  // Decoration visibility and slide number caches use actual presentation order.
+  const changedSlides = decorate ? deck.slides : deck.slides.filter(slide => !same(baseline.get(slide.id), slide));
   const orderChanged = deck.slides.length !== baseline.size || deck.slides.some((slide, i) => slide.id !== source.baseline.slides[i]?.id);
-  if (!changedSlides.length && !orderChanged && deck.title === source.baseline.title) return Buffer.from(original);
+  const packageOnly = changedTheme || changedNumbering || orderChanged || deck.title !== source.baseline.title;
+  if (!changedSlides.length && !packageOnly) return Buffer.from(original);
   const zip = await JSZip.loadAsync(original);
+  if (changedTheme && deck.theme) await patchMasterThemes(zip,source.presentationPart,deck.theme);
   // Replacing an OPC relationships part replaces its JSZip object as well.
   const referenceTargets = new WeakMap<JSZipObject,string[]>();
   async function updateOriginalNotes(part: string, rels: Relationship[], notes: string) {
@@ -424,13 +476,16 @@ export async function exportPreservedPptx(deck:Deck,assets:PptxAssets,original:B
   const writeSlides: Slide[] = [];
   const generationSlides: Slide[] = [];
   for (const slide of changedSlides) {
-    const intermediate = await intermediateSlide(slide);
+    const emptySlide = { ...slide, elements: [], groups: [], layout: undefined, semantics: undefined };
+    const intermediate = same(baseline.get(slide.id),slide)
+      ? emptySlide
+      : (await intermediateSlide(slide)) ?? (decorate ? emptySlide : undefined);
     if (intermediate) {
       writeSlides.push(slide);
       generationSlides.push(intermediate);
     }
   }
-  if (!writeSlides.length && !orderChanged && deck.title === source.baseline.title) {
+  if (!writeSlides.length && !packageOnly) {
     return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   }
   const generated = generationSlides.length
@@ -464,6 +519,11 @@ export async function exportPreservedPptx(deck:Deck,assets:PptxAssets,original:B
   const pages:Element[]=[];
   for(const slide of deck.slides){
     const genPart = generatedParts.get(slide.id);
+    const decorations = [...footerElements(deck,slide).map(d => d.element), ...logoElements(deck,slide)];
+    if (decorate && !decorations.length && same(baseline.get(slide.id),slide)) {
+      pages.push(pageRefs.get(slide.id)!);
+      continue;
+    }
     if(!genPart){pages.push(pageRefs.get(slide.id)!);continue}
     const mapping=source.slides.find(s=>s.slideId===slide.id),before=baseline.get(slide.id);
     const part=mapping?.part??`ppt/slides/mappt-${slide.id}.xml`,genDoc=await readXml(generated,genPart),genRels=await relationships(generated,genPart);
@@ -667,6 +727,13 @@ export async function exportPreservedPptx(deck:Deck,assets:PptxAssets,original:B
       const order=[...new Set(slide.elements.flatMap(e=>objectNodes.has(e.id)?[top(objectNodes.get(e.id)!)]:[]))];
       for(const node of order)tree.appendChild(node);
     }
+    // Bring across only the new editable shells, remapping native IDs and
+    // relationship IDs exactly as for regular additions. Never rebuild the page.
+    for (const element of decorations) {
+      const node = generatedNode(element.id);
+      if (!node) throw new DocumentError(422,'PPTX_WRITE_UNSUPPORTED','无法生成完整的页脚、页码或 Logo');
+      tree.insertBefore(await cloneGenerated(node,rootMatrix), child(tree,'extLst') ?? null);
+    }
     const ids=new Set(all(tree).filter(e=>e.localName==='cNvPr').map(e=>e.getAttribute('id')));
     for(const connection of all(tree).filter(e=>['stCxn','endCxn'].includes(e.localName)))if(!ids.has(connection.getAttribute('id')))connection.parentNode?.removeChild(connection);
     if(!before||slide.background!==before.background){const bg=descendant(genDoc,'bg');replaceNamed(descendant(doc,'cSld')!,bg,'bg')}
@@ -688,7 +755,9 @@ export async function exportPreservedPptx(deck:Deck,assets:PptxAssets,original:B
   }
   for(const node of [...xmlElements(list)])list.removeChild(node);for(const page of pages)list.appendChild(page);
   const active=new Set(pages.map(e=>e.getAttributeNS(ns.r,'id')));
-  if(orderChanged){zip.file(source.presentationPart,serializeXml(presentation));zip.file(relationshipPath(source.presentationPart),serializeXml(relationDocument(presentationRelations.filter(r=>!r.type.endsWith('/slide')||active.has(r.id)))));}
+  if (changedNumbering) presentation.documentElement.setAttribute('firstSlideNum',String(deck.firstSlideNumber ?? 1));
+  if (changedNumbering || orderChanged) zip.file(source.presentationPart,serializeXml(presentation));
+  if(orderChanged){zip.file(relationshipPath(source.presentationPart),serializeXml(relationDocument(presentationRelations.filter(r=>!r.type.endsWith('/slide')||active.has(r.id)))));}
   if(deck.title!==source.baseline.title&&zip.file('docProps/core.xml')){const core=await readXml(zip,'docProps/core.xml'),title=descendant(core,'title');if(title){title.textContent=deck.title;zip.file('docProps/core.xml',serializeXml(core))}}
   if(typesChanged)zip.file('[Content_Types].xml',serializeXml(types));
   // Remove resources orphaned by these edits, while retaining unknown source parts that were already unreferenced.

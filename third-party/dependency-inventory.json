@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-29T13:03:53.297Z",
+  "generatedAt": "2026-12-18T07:06:18.026Z",
   "scope": "Installed package-lock metadata and direct dependency license files; not a complete legal audit.",
   "direct": [
     {
@@ -123,6 +123,26 @@
       ]
     },
     {
+      "name": "marked",
+      "version": "18.4.2",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "git+https://github.com/markedjs/marked.git",
+      "licenseFiles": [
+        "third-party/marked/LICENSE"
+      ]
+    },
+    {
+      "name": "negotiator",
+      "version": "1.1.0",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "jshttp/negotiator",
+      "licenseFiles": [
+        "third-party/negotiator/LICENSE"
+      ]
+    },
+    {
       "name": "pdf-lib",
       "version": "1.17.1",
       "scope": "runtime",
@@ -130,6 +150,16 @@
       "repository": "git+https://github.com/Hopding/pdf-lib.git",
       "licenseFiles": [
         "third-party/pdf-lib/LICENSE.md"
+      ]
+    },
+    {
+      "name": "pdfkit",
+      "version": "0.21.0",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "https://github.com/foliojs/pdfkit.git",
+      "licenseFiles": [
+        "third-party/pdfkit/LICENSE"
       ]
     },
     {
@@ -193,6 +223,16 @@
       ]
     },
     {
+      "name": "svg-to-pdfkit",
+      "version": "0.1.8",
+      "scope": "runtime",
+      "license": "MIT",
+      "repository": "git+https://github.com/alafr/SVG-to-PDFKit.git",
+      "licenseFiles": [
+        "third-party/svg-to-pdfkit/LICENSE"
+      ]
+    },
+    {
       "name": "zod",
       "version": "4.6.7",
       "scope": "runtime",
@@ -203,6 +243,16 @@
       ]
     },
     {
+      "name": "@types/negotiator",
+      "version": "0.6.5",
+      "scope": "development",
+      "license": "MIT",
+      "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git",
+      "licenseFiles": [
+        "third-party/@types__negotiator/LICENSE"
+      ]
+    },
+    {
       "name": "@types/node",
       "version": "26.6.5",
       "scope": "development",
@@ -210,6 +260,16 @@
       "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git",
       "licenseFiles": [
         "third-party/@types__node/LICENSE"
+      ]
+    },
+    {
+      "name": "@types/pdfkit",
+      "version": "0.17.7",
+      "scope": "development",
+      "license": "MIT",
+      "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git",
+      "licenseFiles": [
+        "third-party/@types__pdfkit/LICENSE"
       ]
     },
     {
@@ -240,6 +300,16 @@
       "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git",
       "licenseFiles": [
         "third-party/@types__react-dom/LICENSE"
+      ]
+    },
+    {
+      "name": "@types/svg-to-pdfkit",
+      "version": "0.1.5",
+      "scope": "development",
+      "license": "MIT",
+      "repository": "https://github.com/DefinitelyTyped/DefinitelyTyped.git",
+      "licenseFiles": [
+        "third-party/@types__svg-to-pdfkit/LICENSE"
       ]
     },
     {
@@ -640,6 +710,22 @@
       "integrity": "sha512-SWsVtH/0vULSQStoZ6xxH2K09Li8fXYTMC64ZeogCdpZ3XSi1eCPOByV1OpuJxuI3OcmHhosDWYyii07tpPsLw=="
     },
     {
+      "location": "node_modules/@noble/ciphers",
+      "version": "2.4.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@noble/ciphers/-/ciphers-2.4.0.tgz",
+      "integrity": "sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw=="
+    },
+    {
+      "location": "node_modules/@noble/hashes",
+      "version": "2.4.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/@noble/hashes/-/hashes-2.4.0.tgz",
+      "integrity": "sha512-X5XaVWZIBCT7HHZGm5I7ZQXDwLG+bGXuSrMQAW+7Zvl87h1kmc1ZB1VSRJcpUfoUrGQp4Fkoxm5kZ+Ms+aW+eA=="
+    },
+    {
       "location": "node_modules/@oxc-project/types",
       "version": "0.155.0",
       "license": "MIT",
@@ -904,12 +990,28 @@
       "integrity": "sha512-2j9bGt5Jh8hj+vPtgzPtl72j0yRxHAyumoo6TNfAjsLB04UtpSvPbPcDcBMxz7n+9CYB0c1GxQFxYRg2jimqGw=="
     },
     {
+      "location": "node_modules/@types/negotiator",
+      "version": "0.6.5",
+      "license": "MIT",
+      "dev": true,
+      "resolved": "https://registry.npmjs.org/@types/negotiator/-/negotiator-0.6.5.tgz",
+      "integrity": "sha512-MPOlB48mfWhoUlynY0ga7CFsXIPcH6vGPkjzXMn2p+4PH1QUyn2KPtw0hrLLmO6SaX4zse3X6h2x/083vveAlA=="
+    },
+    {
       "location": "node_modules/@types/node",
       "version": "26.6.5",
       "license": "MIT",
       "dev": true,
       "resolved": "https://registry.npmjs.org/@types/node/-/node-26.6.5.tgz",
       "integrity": "sha512-uMzsv9stDdofIZBx4UGh4Z9ZgXnGC9seRDscilBcTHAeOFk67MZg/k9bWVfO+bk4qZmG+l52hRnLwUiH2LnJTg=="
+    },
+    {
+      "location": "node_modules/@types/pdfkit",
+      "version": "0.17.7",
+      "license": "MIT",
+      "dev": true,
+      "resolved": "https://registry.npmjs.org/@types/pdfkit/-/pdfkit-0.17.7.tgz",
+      "integrity": "sha512-VMOZDWw7HtNtLbjIuHIhVArm9PlV0gxpz32jAl1IuXWlIgbr1lKFoTsrtvEzY8a9BIpQJEE5DwNPKD50otTs6g=="
     },
     {
       "location": "node_modules/@types/pg",
@@ -942,6 +1044,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/@types/react-reconciler/-/react-reconciler-0.34.0.tgz",
       "integrity": "sha512-zVDzX0Fk1XgDP2IutTpSrxd57jwOHlX3rlPrFz68Sc+06tpgOFRlqSUK2ZiqQeQXqnIfUb2cfJQUupXBKy498w=="
+    },
+    {
+      "location": "node_modules/@types/svg-to-pdfkit",
+      "version": "0.1.5",
+      "license": "MIT",
+      "dev": true,
+      "resolved": "https://registry.npmjs.org/@types/svg-to-pdfkit/-/svg-to-pdfkit-0.1.5.tgz",
+      "integrity": "sha512-CcA8PIJ7BxqgT0fBeWBXkz7cdUTvSP+32+Gp1+3iCQdKtrh/1DzmxSpx7RqJZ95wkeyvMXcw5M8iPq6Rv+S8rQ=="
     },
     {
       "location": "node_modules/@types/ws",
@@ -1192,6 +1302,14 @@
       "integrity": "sha512-mj7UPXE0jaqaOsukNZRUEfEi2AcL7C/vwmwcHV0O97eO1E1pxBZuyjlZrx5seTaNBg1U6+o35wpa35Qfcc+7ag=="
     },
     {
+      "location": "node_modules/brotli",
+      "version": "2.2.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/brotli/-/brotli-2.2.0.tgz",
+      "integrity": "sha512-rgAdFn9g2B2bY1zSaojrjamA6aa7zrt8iFfGr4rziJv6aCg2CT5beDXo15vXv+tM3qRI6kiOPfZOUtfaLCK/8w=="
+    },
+    {
       "location": "node_modules/bytes",
       "version": "3.1.2",
       "license": "MIT",
@@ -1310,6 +1428,14 @@
       "dev": true,
       "resolved": "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz",
       "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ=="
+    },
+    {
+      "location": "node_modules/dfa",
+      "version": "2.0.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/dfa/-/dfa-2.0.0.tgz",
+      "integrity": "sha512-4Z/ig4JY/6CyXaPvkjuJu7q5+6SikugixA/1wf/52A9Z+WOJr8NFKd60pv6KCwsdVdDmCCE3JrGwPFYxNcw8xw=="
     },
     {
       "location": "node_modules/dunder-proto",
@@ -1520,6 +1646,14 @@
       "integrity": "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg=="
     },
     {
+      "location": "node_modules/fflate",
+      "version": "0.8.3",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/fflate/-/fflate-0.8.3.tgz",
+      "integrity": "sha512-tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA=="
+    },
+    {
       "location": "node_modules/finalhandler",
       "version": "2.1.1",
       "license": "MIT",
@@ -1534,6 +1668,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/find-my-way/-/find-my-way-9.10.0.tgz",
       "integrity": "sha512-eru+uCPQ2g+nLBkf84MHP/KyNNMar0BDy0j+i8Fb72GF9/YHBZ58q7FODUtfVV7XU9nfRUHXSmaM8NmZcIbZ4Q=="
+    },
+    {
+      "location": "node_modules/fontkit",
+      "version": "3.0.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/fontkit/-/fontkit-3.0.0.tgz",
+      "integrity": "sha512-sjSkmtEw6RYJcvEbd+LHHLp2HFDaXdAia2RTbaGcBu/5QaDhxz35249eH9G07E0PzrtlkPF9FYXHF6YXxcAa1w=="
     },
     {
       "location": "node_modules/forwarded",
@@ -1912,12 +2054,28 @@
       "integrity": "sha512-OlEICDx/Xl0FqSp4bry8zFnCvGpig3Gl4gCquvYwHuqJKEC1+n9NgDniFvqHGmMv1ZkqDJrDqKKSykTDX+ehuA=="
     },
     {
+      "location": "node_modules/linebreak",
+      "version": "2.1.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/linebreak/-/linebreak-2.1.0.tgz",
+      "integrity": "sha512-OezxNZ76Pl1pycy1ozh0go/TgxP7jBpwArMbt9o2Hr4vYcDMsugQrkM8iMbby7M6Gc0KqshCu+8J+i/up/QFvA=="
+    },
+    {
       "location": "node_modules/lucide-react",
       "version": "1.63.0",
       "license": "ISC",
       "dev": false,
       "resolved": "https://registry.npmjs.org/lucide-react/-/lucide-react-1.63.0.tgz",
       "integrity": "sha512-GkBfQG+FUJ41x6y3/lNXiOziVU0Rcqqq0TCzhHS8avsFXHZmOdmfBqsVTvHSaVmbI+wbdGkxHRmhYWhD3N4/yA=="
+    },
+    {
+      "location": "node_modules/marked",
+      "version": "18.4.2",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/marked/-/marked-18.4.2.tgz",
+      "integrity": "sha512-EHujIgGWudiac7qfNcbxZNaxyQej0dGsZhcxGzbnO4HeqaAntrvOnVE5RGrDRMMLjnmooblSINei/xD05Ma0wQ=="
     },
     {
       "location": "node_modules/math-intrinsics",
@@ -2072,6 +2230,14 @@
       "integrity": "sha512-V/mpyJAoTsN4cnP31vc0wfNA1+p20evqqnap0KLoRUN0Yk/p3wN52DOEsL4oBFcLdb76hlpKPtzJIgo67j/XLw=="
     },
     {
+      "location": "node_modules/pdfkit",
+      "version": "0.21.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/pdfkit/-/pdfkit-0.21.0.tgz",
+      "integrity": "sha512-AMqXGfsLVac+x/OwXY7cGcRMbztphIYm1MZ4kIerVUKU9fja6pA2pxOm2bwKisutu7Gg/4YT2thz2OrNNFYmzg=="
+    },
+    {
       "location": "node_modules/pg",
       "version": "8.23.1",
       "license": "MIT",
@@ -2182,6 +2348,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/pkce-challenge/-/pkce-challenge-5.0.1.tgz",
       "integrity": "sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ=="
+    },
+    {
+      "location": "node_modules/png-js",
+      "version": "3.0.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/png-js/-/png-js-3.0.0.tgz",
+      "integrity": "sha512-4cXXV2NPgaYdSpa/HrA3bdB9/eJrJppUW2kCYpQkmWOY9/J0B2tKa0EsDymImaDZidoV7hnp8Qx6W6vqodDXwg=="
     },
     {
       "location": "node_modules/postcss",
@@ -2366,6 +2540,14 @@
       "dev": false,
       "resolved": "https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz",
       "integrity": "sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw=="
+    },
+    {
+      "location": "node_modules/restructure",
+      "version": "3.0.2",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/restructure/-/restructure-3.0.2.tgz",
+      "integrity": "sha512-gSfoiOEA0VPE6Tukkrr7I0RBdE0s7H1eFCDBk05l1KIQT1UIKNc5JZy6jdyW6eYH3aR3g5b3PuL77rq0hvwtAw=="
     },
     {
       "location": "node_modules/ret",
@@ -2608,6 +2790,14 @@
       "integrity": "sha512-hkRX8U1WjJFd8LsDJ2yQ/wWWxaopEsABU1XfkM8A+j0+85JAGppt16cr1Whg6KIbb4okU6Mql6BOj+uup/wKeA=="
     },
     {
+      "location": "node_modules/svg-to-pdfkit",
+      "version": "0.1.8",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/svg-to-pdfkit/-/svg-to-pdfkit-0.1.8.tgz",
+      "integrity": "sha512-QItiGZBy5TstGy+q8mjQTMGRlDDOARXLxH+sgVm1n/LYeo0zFcQlcCh8m4zi8QxctrxB9Kue/lStc/RD5iLadQ=="
+    },
+    {
       "location": "node_modules/thread-stream",
       "version": "4.2.0",
       "license": "MIT",
@@ -2686,6 +2876,22 @@
       "dev": true,
       "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
       "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="
+    },
+    {
+      "location": "node_modules/unicode-properties",
+      "version": "2.0.2",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/unicode-properties/-/unicode-properties-2.0.2.tgz",
+      "integrity": "sha512-7MWOxBC6aT/+xeMKjdnp3GEuAMLmu0uRGD3jAN3PrGnjKynnellVkvQ6OYdeSIBwSdo67+zvgs1//7Qenb9iSA=="
+    },
+    {
+      "location": "node_modules/unicode-trie",
+      "version": "3.0.0",
+      "license": "MIT",
+      "dev": false,
+      "resolved": "https://registry.npmjs.org/unicode-trie/-/unicode-trie-3.0.0.tgz",
+      "integrity": "sha512-Cy+7EIpopVQ7ZCVZ8dFo1fmTk1lHMNxY62SeEhxsVEmISZEryEGgKSLzz6z6pquJXXopamfpi2AzsDCJ7KmAOA=="
     },
     {
       "location": "node_modules/unpipe",

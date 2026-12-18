@@ -101,7 +101,15 @@ export type TaskProposalBrief = {
 export type TaskPageProgress = {
   slideId: string;
   slideName: string;
-  status: 'queued' | 'waiting_approval' | 'running' | 'ready_for_review' | 'approved' | 'stopped' | 'failed';
+  status:
+    | 'queued'
+    | 'waiting_approval'
+    | 'running'
+    | 'ready_for_review'
+    | 'approved'
+    | 'no_changes'
+    | 'stopped'
+    | 'failed';
   operationCount: number;
   groups: number;
   role?: TaskRole;
@@ -300,6 +308,34 @@ export function scopesConflict(a: TaskScopeShape, b: TaskScopeShape): boolean {
   if (!slidesA || !slidesB) return true;
   const setA = new Set(slidesA);
   return slidesB.some(id => setA.has(id));
+}
+
+export function workerCoversScope(workerSlideIds: readonly string[] | null | undefined, scope: TaskScopeShape): boolean {
+  if (!workerSlideIds) return true;
+  const targetSlides = scopeSlideIds(scope);
+  if (!targetSlides) return false;
+  const allowed = new Set(workerSlideIds);
+  return targetSlides.every(id => allowed.has(id));
+}
+
+export function externalScopesConflict(a: TaskScopeShape, b: TaskScopeShape): boolean {
+  const slidesA = scopeSlideIds(a);
+  const slidesB = scopeSlideIds(b);
+  if (!slidesA || !slidesB) return true;
+  const setA = new Set(slidesA);
+  const sharedSlides = slidesB.filter(id => setA.has(id));
+  if (sharedSlides.length === 0) return false;
+
+  const isInPlaceObjectsA =
+    (a.kind === 'objects' && !a.restructure) || (a.kind === 'pages' && Boolean(a.objectIds?.length));
+  const isInPlaceObjectsB =
+    (b.kind === 'objects' && !b.restructure) || (b.kind === 'pages' && Boolean(b.objectIds?.length));
+  if (isInPlaceObjectsA && isInPlaceObjectsB) {
+    const objsA = new Set(a.kind === 'objects' ? a.objectIds : (a.objectIds ?? []));
+    const objsB = b.kind === 'objects' ? b.objectIds : (b.objectIds ?? []);
+    return objsB.some(id => objsA.has(id));
+  }
+  return true;
 }
 
 export function buildCoordination(
@@ -581,14 +617,20 @@ export function computePageProgress(
   dependencyStatus: DependencyStatus | undefined,
   proposals: TaskProposalBrief[],
   role?: TaskRole,
+  alreadyApprovedSlideIds?: readonly string[],
 ): TaskPageProgress[] {
   const slideIds = scopeSlideIds(scope);
   const targetSlides = slideIds
     ? slideIds.map(id => ({ id, name: deck?.slides.find(s => s.id === id)?.name ?? id }))
     : (deck?.slides.map(s => ({ id: s.id, name: s.name })) ?? []);
   if (!targetSlides.length) return [];
+  const deckWide = proposals.filter(p => p.touchedSlideIds.length === 0 && p.operationCount > 0);
+  const alreadyApproved = new Set(alreadyApprovedSlideIds ?? []);
   return targetSlides.map(({ id, name }) => {
-    const touching = proposals.filter(p => p.touchedSlideIds.includes(id) || (slideIds?.length === 1 && slideIds[0] === id && p.operationCount > 0));
+    const direct = proposals.filter(
+      p => p.touchedSlideIds.includes(id) || (slideIds?.length === 1 && slideIds[0] === id && p.operationCount > 0),
+    );
+    const touching = direct.length > 0 ? direct : scope.kind === 'deck' ? deckWide : [];
     const ops = touching.reduce((sum, p) => sum + p.operationCount, 0);
     const groups = touching.reduce((sum, p) => sum + p.groups, 0);
     let status: TaskPageProgress['status'];
@@ -597,7 +639,8 @@ export function computePageProgress(
     else if (taskStatus === 'running') status = 'running';
     else if (taskStatus === 'queued') status = dependencyStatus === 'waiting_approval' ? 'waiting_approval' : 'queued';
     else if (touching.some(p => p.status === 'stopped')) status = 'stopped';
-    else if (taskStatus === 'completed') status = ops > 0 ? 'ready_for_review' : 'approved';
+    else if (touching.some(p => p.status === 'conflict')) status = 'failed';
+    else if (taskStatus === 'completed') status = alreadyApproved.has(id) ? 'approved' : 'no_changes';
     else status = 'failed';
     return { slideId: id, slideName: name, status, operationCount: ops, groups, ...(role ? { role } : {}) };
   });

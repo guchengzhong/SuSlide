@@ -198,6 +198,44 @@ export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEdito
     document.addEventListener('selectionchange', reportSelection);
     return () => document.removeEventListener('selectionchange', reportSelection);
   });
+  function hasExpandedSelection() {
+    const selection = window.getSelection();
+    return Boolean(
+      selection &&
+        selection.rangeCount > 0 &&
+        !selection.isCollapsed &&
+        root.current?.contains(selection.anchorNode) &&
+        root.current?.contains(selection.focusNode),
+    );
+  }
+  function applyInlineShortcut(kind: 'bold' | 'italic' | 'underline') {
+    if (!root.current || !hasExpandedSelection()) return;
+    document.execCommand('styleWithCSS', false, 'true');
+    document.execCommand(kind, false);
+    if (kind === 'underline' && element.style.underline && !document.queryCommandState('underline')) {
+      const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+      if (range) {
+        for (const span of root.current.querySelectorAll<HTMLElement>('span')) {
+          if (range.intersectsNode(span) && !span.style.textDecoration && !span.style.textDecorationLine) {
+            span.style.textDecoration = 'none';
+          }
+        }
+      }
+    }
+    normalizeLists();
+    reportSelection();
+    emitDraft();
+  }
+  function applyAlignShortcut(align: 'left' | 'center' | 'right') {
+    const selection = window.getSelection();
+    if (!root.current || !selection?.rangeCount || !root.current.contains(selection.anchorNode)) return;
+    document.execCommand('styleWithCSS', false, 'true');
+    if (!root.current.querySelector('div,p,li')) document.execCommand('formatBlock', false, 'div');
+    document.execCommand(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' } as const)[align], false);
+    normalizeLists();
+    reportSelection();
+    emitDraft();
+  }
   useImperativeHandle(ref, () => ({
     paragraphs: () => normalizeParagraphs(readParagraphs(root.current!, currentScale.current), element),
     changed: () => JSON.stringify(normalizeParagraphs(readParagraphs(root.current!, currentScale.current), element)) !== initial.current,
@@ -219,7 +257,10 @@ export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEdito
           for (const child of span.querySelectorAll<HTMLElement>('[data-font-size-pt]')) child.setAttribute('data-font-size-pt', String(pt));
         }
       }
-      if (patch.align) command(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[patch.align]);
+      if (patch.align) {
+        if (!root.current!.querySelector('div,p,li')) command('formatBlock', 'div');
+        command(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[patch.align]);
+      }
       if (patch.lineHeight !== undefined) {
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : undefined;
@@ -251,7 +292,21 @@ export const TextEditor = forwardRef<TextEditorHandle, Props>(function TextEdito
     onBlur={event => { if (!(event.relatedTarget instanceof HTMLElement) || !event.relatedTarget.closest('.office-ribbon,.quick-access')) onFinish(true); }}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onFinish(false); }
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); onFinish(true); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onFinish(false); return; }
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); event.stopPropagation(); onFinish(true); return; }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+        const key = event.key.toLowerCase();
+        if (key === 'b' || key === 'i' || key === 'u') {
+          event.preventDefault();
+          event.stopPropagation();
+          applyInlineShortcut(key === 'b' ? 'bold' : key === 'i' ? 'italic' : 'underline');
+          return;
+        }
+        if (key === 'l' || key === 'e' || key === 'r') {
+          event.preventDefault();
+          event.stopPropagation();
+          applyAlignShortcut(key === 'l' ? 'left' : key === 'e' ? 'center' : 'right');
+        }
+      }
     }} /></div>;
 });

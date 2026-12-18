@@ -718,6 +718,8 @@ try {
 
   // 左右切换候选 + 验证跨分支切换慢图期间显式遮罩“正在加载 方案B…”且所有采用按钮严格禁用（防看着 A 误选 B！）
   await page.getByRole('button', { name: 'Agent 工作区' }).click();
+  await page.getByTestId('open-agent-tools-btn').click();
+  await page.getByTestId('agent-tool-tab-visual').click();
   const beforeSwitchText = await page.getByTestId('active-variant-indicator').textContent();
 
   let releaseVarBPngs;
@@ -798,6 +800,8 @@ try {
   // 验证用户手动选看方案 A 后，后续事件不会强行拉回
   await page.getByRole('button', { name: '单方案大图' }).click();
   await page.getByRole('button', { name: 'Agent 工作区' }).click();
+  await page.getByTestId('open-agent-tools-btn').click();
+  await page.getByTestId('agent-tool-tab-visual').click();
   const tabA = page.locator(`[data-testid="workbench-variant-tab"][data-variant-id="${varAId}"]`);
   if ((await tabA.count()) > 0) {
     await tabA.click();
@@ -1096,6 +1100,8 @@ try {
   await attachContractHandler(ownerContext);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'Agent 工作区' }).click();
+  await page.getByTestId('open-agent-tools-btn').click();
+  await page.getByTestId('agent-tool-tab-visual').click();
   await page.getByTestId('block-workbench-panel').waitFor({ state: 'visible', timeout: 15000 });
 
   // 1) 校验顶栏、DraftProgress 与右侧工作台使用完全一致的统一进度文案（即使存在公共主计划 1/4 与同名块，也必须定位到 activeVariantId 分支 2/4 且展示候选图！）
@@ -1229,6 +1235,11 @@ try {
     .click();
   await page.getByTestId('sidebar-live-status-bar').waitFor({ state: 'visible' });
   await page.getByTestId('property-to-task-scope').click();
+  // Scope opens the conversation. Reopen the visual tools for block inspection.
+  if (!await page.getByTestId('block-workbench-panel').isVisible()) {
+    await page.getByTestId('open-agent-tools-btn').click();
+    await page.getByTestId('agent-tool-tab-visual').click();
+  }
   await page.getByTestId('block-workbench-panel').waitFor({ state: 'visible' });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1261,6 +1272,8 @@ try {
   );
   await viewerPage.goto(env.webBase, { waitUntil: 'domcontentloaded' });
   await viewerPage.getByRole('button', { name: 'Agent 工作区' }).click();
+  await viewerPage.getByTestId('open-agent-tools-btn').click();
+  await viewerPage.getByTestId('agent-tool-tab-visual').click();
   await viewerPage.getByTestId('blocks-permission-banner').waitFor({ state: 'visible', timeout: 15000 });
   assert.equal(await viewerPage.getByTestId(`block-lock-btn-${targetBlockId}`).isDisabled(), true);
   assert.equal(await viewerPage.getByTestId(`block-redesign-btn-${targetBlockId}`).isDisabled(), true);

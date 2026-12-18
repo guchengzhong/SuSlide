@@ -256,7 +256,7 @@ export function VisualDesignPanel({
     <section className="visual-design-panel" data-testid="visual-design-panel">
       <div className="section-title">
         <span>
-          <Sparkles size={13} /> 逐页视觉设计工作台
+          <Sparkles size={13} /> 逐页视觉检查
         </span>
         <button type="button" onClick={() => void loadWorkflows()} title="刷新计划与真实进度">
           <RefreshCw size={12} /> 刷新
@@ -304,6 +304,25 @@ export function VisualDesignPanel({
           })()}
         </div>
 
+        {wf.slides.some(slide => slide.status === 'needs_human_review' || slide.reviews.at(-1)?.hardCheck.findings.length) && (
+          <div className="check-visual-issues" aria-label="需关注的草稿页">
+            {wf.slides.map(slide => {
+              const findings = slide.reviews.at(-1)?.hardCheck.findings ?? [];
+              if (!findings.length && slide.status !== 'needs_human_review') return null;
+              const id = slide.boundSlideId;
+              return <button type="button" key={slide.planIndex} disabled={!id}
+                onClick={() => {
+                  if (!id) return;
+                  if (onLocateInDraft) onLocateInDraft(wf.draftId, id, []);
+                  else { onOpenProposal(wf.draftId); onLocate(id, []); }
+                }}>
+                第 {slide.planIndex + 1} 页 · {findings[0]?.message || '需要人工复核'}
+              </button>;
+            })}
+          </div>
+        )}
+        <details className="task-description">
+          <summary>设计目标与规范</summary>
         {wf.plan ? (
           <div className="visual-goal-box">
             <div>
@@ -392,9 +411,10 @@ export function VisualDesignPanel({
             )}
           </div>
         ) : (
-          <p className="muted">正在读取文稿上下文并生成整稿设计规划 (design_plan)…</p>
+          <p className="muted">正在生成整稿设计规划…</p>
         )}
 
+        </details>
         {wf.citedPreferences.length > 0 ? (
           <div className="task-group-meta">
             <strong>已引用个人风格偏好：</strong>
@@ -592,12 +612,6 @@ export function VisualDesignPanel({
                       {slideStatusLabels[s.status] ?? s.status}
                       {s.reworkCount > 0 ? ` · 返工 ${s.reworkCount}/2` : ''}
                     </span>
-                    {latestReview && (
-                      <span className="task-pill">
-                        校准 {latestReview.calibratedScore} 分（自评 {latestReview.selfScoreTotal} / 硬上限{' '}
-                        {latestReview.hardCheck.hardScoreCap}）
-                      </span>
-                    )}
                     {s.boundSlideId && (
                       <button
                         type="button"
@@ -650,8 +664,9 @@ export function VisualDesignPanel({
                   {latestReview && (
                     <details className="task-description">
                       <summary>
-                        八维评分与依据（{latestReview.visionStatus === 'verified' ? '真实读图已验证' : '视觉不可读 · 仅硬检查'}）
+                        高级评分与依据（{latestReview.visionStatus === 'verified' ? '真实读图已验证' : '视觉不可读 · 仅硬检查'}）
                       </summary>
+                      <p>校准 {latestReview.calibratedScore} 分 · 自评 {latestReview.selfScoreTotal} · 硬上限 {latestReview.hardCheck.hardScoreCap}</p>
                       <div className="visual-score-grid">
                         {scoreKeys.map(k => (
                           <div className="visual-score-cell" key={k}>
@@ -791,10 +806,10 @@ export function VisualDesignPanel({
                               />
                               <strong>{v.label}</strong>
                               <span className="tiny-label">
-                                硬检查 {v.hardCheck.hardScoreCap} 分 · {v.elementCount} 元素
+                                {v.elementCount} 元素
                                 {v.compared ? ' · 已对比' : ''}
                               </span>
-                              <span className="tiny-label">{v.rationale}</span>
+                              <details><summary>方案说明与评分</summary><span className="tiny-label">硬检查 {v.hardCheck.hardScoreCap} 分 · {v.rationale}</span></details>
                               {canControl && !proposalClosed && (
                                 <button
                                   type="button"
@@ -828,7 +843,7 @@ export function VisualDesignPanel({
         )}
 
         {(wf.latestContactSheet || wf.overviewReview) && (
-          <details className="task-description" open={Boolean(wf.overviewReview)}>
+          <details className="task-description">
             <summary>整稿真实缩略图总览与跨页节奏审查</summary>
             <img
               className="visual-contact-sheet-img"

@@ -1,0 +1,22 @@
+.compatibility-dialog {
+  width: min(520px, 94vw); max-height: 84dvh; padding: 0; border: 1px solid #dfe1e6; border-radius: 13px;
+  box-shadow: 0 12px 46px #1b253325; background: white; color: #252b37; font-size: 14px;
+}
+.compatibility-dialog[open] { display:flex; flex-direction:column; }
+.compatibility-dialog::backdrop { background: #121a2b55; }
+.compatibility-dialog header, .compatibility-dialog footer {
+  display:flex; align-items:center; justify-content:space-between; gap:10px; padding:14px 18px;
+}
+.compatibility-dialog header { border-bottom:1px solid #e5e7ef; font-size:16px; }
+.compatibility-dialog footer { border-top:1px solid #e5e7ef; justify-content:flex-end; }
+.compatibility-dialog button { min-height: 30px; padding: 4px 9px; border-radius: 6px; }
+.compatibility-dialog button:hover:not(:disabled) { background:#f1eff8; color:#623db4; }
+.compatibility-dialog .primary-button { color:white; background:#283044; }
+.compatibility-report { overflow:auto; padding:18px; line-height:1.65; overflow-wrap:anywhere; }
+.compatibility-report p { color:#606775; font-size:13px; }
+.compatibility-status { display:flex; align-items:center; gap:10px; color:#147257; }
+.compatibility-status[data-warning=true] { color:#9b510e; }
+.compatibility-report ul { list-style:none; margin:8px 0 18px; padding:0; }
+.compatibility-report li { padding:8px 0; border-bottom:1px solid #eee; }
+.compatibility-report li button { padding:0; color:#65419e; }
+.compatibility-report summary { cursor:pointer; color:#505565; }

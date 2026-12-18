@@ -1,8 +1,10 @@
-import { AlignCenter, AlignLeft, AlignRight, Bold, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Sparkles, Square, Type } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Bold, Italic, Underline, Eye, EyeOff, Group, Image, Layers, Lock, LockOpen, MousePointer2, Sparkles, Square, Type } from 'lucide-react';
 import { hasTextBody, layoutLabels, placeholderLabels, placeholderRole, anchorLabels, attachedLine, geometryOperation, resolveEndpoint, type Anchor, type Connector, imageFitLabels, imageOptions, layoutText, selectionUnits, type ChartOptions, type Deck, type Element, type ImagePatch, type ObjectState, type Operation, type Slide } from '@suslide/document';
 import { ColorInput, CommitField, IconButton } from './ui.tsx';
 import type { EditDraftStore } from './editDrafts.ts';
 import { measureText } from './text.ts';
+import { buildBatchStyleOps, deriveFormatSelection } from './formatBrush.tsx';
+import './formatBrush.css';
 import type { RibbonAction } from './Ribbon.tsx';
 
 type Props = { deck: Deck; slide: Slide; element?: Element; selectedIds: string[]; readOnly: boolean; readOnlyLabel?: string;
@@ -49,10 +51,12 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
   };
   return <div className="property-panel"><div className="property-fields">
     {readOnly && <div className="notice purple">{readOnlyLabel ?? '正在查看 Agent 草稿，返回正式稿后可编辑。'}</div>}
-    {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，解锁后可编辑或删除。</div>}
+    {!readOnly && selectionLocked && <div className="notice locked-notice">所选对象含有锁定内容，批量设置会跳过这些对象。</div>}
     <section className="panel-section">
       <div className="section-title"><span>{group ? group.name : multiple ? `已选择 ${selectedIds.length} 个对象` : element ? element.name : '页面设置'}</span><span className="tiny-label">{group ? `组合 · ${selectedIds.length} 个对象` : multiple ? '多选' : element ? role ? `${placeholderLabels[role]}占位符` : ({ text: '文本', rect: '矩形', roundRect: '圆角矩形', triangle: '三角形', ellipse: '椭圆', image: '图片', line: '直线 / 连接线', table: '表格', chart: '图表', path: '矢量图形' })[element.type] : '16:9'}</span></div>
       {onScopeToAgentTask && <button type="button" className="text-action scope-jump-btn" data-testid="property-to-task-scope" onClick={() => onScopeToAgentTask(selectedIds.length > 0 ? 'objects' : 'current')}><Sparkles size={11} style={{ verticalAlign: 'middle', marginRight: 4 }} />{selectedIds.length > 0 ? `将所选 ${selectedIds.length} 个对象设为 Agent 任务范围` : '将当前页设为 Agent 任务范围'}</button>}
+      {multiple && <BatchFormatFields key={slide.id + ':' + selectedIds.join(',')} deck={deck} slide={slide}
+        selectedIds={selectedIds} readOnly={readOnly} submit={submit} />}
       {multiple && <div className="multi-selection-help">{selectionLocked ? <p>点击下方的锁图标或“排列”中的“解锁对象”恢复编辑。复制会创建可独立编辑的副本。</p> : <><p>拖动任一选中对象可整体移动，也可一起缩放、旋转、复制或删除。</p>{group ? <p>双击组内文字可编辑内容。按 Ctrl＋Shift＋G 取消组合。</p> : <p>在“排列”中对齐与等距分布。按住 Shift 点击可增减选择。</p>}<p>方向键移动 1 px，Shift＋方向键移动 10 px。</p></>}</div>}
       {!element && !multiple && <>
         <label className="field-label">页面名称</label>
@@ -143,5 +147,75 @@ export function PropertyPanel({ deck, slide, element, selectedIds, readOnly, rea
         return combined ? <div className="layer-group" key={unit.id}><div className="layer-entry"><button className={`layer-row group-row ${unit.objectIds.every(id => selectedIds.includes(id)) ? 'selected' : ''}`} aria-label={unit.name} aria-pressed={unit.objectIds.every(id => selectedIds.includes(id))} onClick={event => onSelect(unit.id, event.shiftKey || event.ctrlKey || event.metaKey)}><Group size={14} /><span>{unit.name}</span><small>{unit.objectIds.length}</small></button>{controls(unit.objectIds, unit.name)}</div><div className="group-members">{rows}</div></div> : rows;
       })}
     </section>
+  </div>;
+}
+
+function BatchFormatFields({ deck, slide, selectedIds, readOnly, submit }:
+  Pick<Props, 'deck' | 'slide' | 'selectedIds' | 'readOnly' | 'submit'>) {
+  const { style, mixed, textCount, fillCount, strokeCount, skipped } =
+    deriveFormatSelection(slide.elements.filter(e => selectedIds.includes(e.id)));
+  const patch = (changes: Partial<Element['style']>, base = deck) => {
+    const page = base.slides.find(s => s.id === slide.id);
+    if (!page || readOnly || base.id !== deck.id) return;
+    const ops = buildBatchStyleOps(page, selectedIds, changes);
+    if (ops.length) submit(ops, base);
+  };
+  function colour(key: 'color' | 'fill' | 'stroke', label: string) {
+    return <label>{label}
+      <span className="batch-colour" data-mixed={mixed.has(key)}>
+        <ColorInput aria-label={'批量' + label} disabled={readOnly} value={style[key] ?? '#000000'}
+          onChange={e => patch({ [key]: e.target.value, ...(key === 'fill' ? { fillOpacity: 1 } : key === 'stroke' ? { strokeOpacity: 1 } : {}) })} />
+      </span>
+      {mixed.has(key) && <small>多种</small>}
+    </label>;
+  }
+  return <div className="batch-format" data-testid="batch-format">
+    {skipped > 0 && <p className="batch-hint">已跳过 {skipped} 个锁定、隐藏或不兼容的对象</p>}
+    {mixed.size > 0 && <p className="batch-hint">选区包含多种样式，仅统一你修改的属性。</p>}
+    {textCount > 0 && <div className="batch-format-block">
+      <b>文字 · {textCount} 项</b>
+      <div className="font-row">
+        <select aria-label="批量字体" disabled={readOnly} value={style.fontFamily ?? ''}
+          onChange={e => patch({ fontFamily: e.target.value })}>
+          <option disabled value="">多种字体</option>
+          <option value="Noto Sans CJK SC">Noto 简体中文</option>
+          <option value="Arial">Arial</option>
+          {style.fontFamily && !['Noto Sans CJK SC','Arial'].includes(style.fontFamily) && <option>{style.fontFamily}</option>}
+        </select>
+        <label className="font-size">
+          <CommitField label="批量字号" type="number" min={6} max={144} placeholder="多种"
+            value={style.fontSizePt ?? ''} deck={deck} disabled={readOnly}
+            onCommit={(v, base) => { if (+v >= 6 && +v <= 144) patch({ fontSizePt: +v }, base); }} />
+          pt
+        </label>
+      </div>
+      <div className="text-style-row">
+        {(['bold','italic','underline'] as const).map((key, i) => {
+          const Icon = [Bold, Italic, Underline][i];
+          return <IconButton key={key} label={['批量粗体','批量斜体','批量下划线'][i]} active={style[key]}
+            aria-pressed={mixed.has(key) ? 'mixed' : Boolean(style[key])} disabled={readOnly}
+            onClick={() => patch({ [key]: !style[key] })}><Icon size={15}/></IconButton>;
+        })}
+        {(['left','center','right'] as const).map((align, i) => {
+          const Icon = [AlignLeft, AlignCenter, AlignRight][i];
+          return <IconButton key={align} label={['批量左对齐','批量居中对齐','批量右对齐'][i]}
+            active={style.align === align} aria-pressed={style.align === align} disabled={readOnly}
+            onClick={() => patch({ align })}><Icon size={15}/></IconButton>;
+        })}
+      </div>
+      <div className="batch-format-colours">{colour('color','文字颜色')}</div>
+    </div>}
+    {strokeCount > 0 && <div className="batch-format-block">
+      <b>形状与线条 · {strokeCount} 项</b>
+      <div className="batch-format-colours">
+        {fillCount > 0 && colour('fill','填充颜色')}
+        {colour('stroke','描边颜色')}
+        <label>线宽
+          <CommitField label="批量描边宽度" className="field-input batch-width" type="number" min={0} max={20}
+            placeholder="多种" value={style.strokeWidth ?? ''} deck={deck} disabled={readOnly}
+            onCommit={(v, base) => { if (v && +v >= 0 && +v <= 20) patch({strokeWidth: +v}, base); }} />
+        </label>
+      </div>
+    </div>}
   </div>;
 }

@@ -222,7 +222,7 @@ export function DesignResourceDialog({ deck, slide, onClose, onInsert }: Props) 
               <i />
               <i />
             </span>
-            <strong id="design-resource-title">原生设计资源</strong>
+            <strong id="design-resource-title">素材库 · 图标与科研图示</strong>
           </span>
           <button
             type="button"

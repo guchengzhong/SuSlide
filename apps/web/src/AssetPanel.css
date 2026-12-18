@@ -30,3 +30,8 @@
 .asset-confirm-box{background:#fff9f2;border:1px solid #e6cba8;border-radius:5px;padding:8px;margin-top:8px;font-size:11px;color:#664622}
 .asset-confirm-box label{display:flex;gap:6px;align-items:flex-start;margin:6px 0;cursor:pointer}
 .asset-ext-link{color:#2b5b84;text-decoration:underline;font-size:11px;display:inline-flex;align-items:center;gap:3px}
+
+.asset-design-entry { margin: 10px 12px 0; width: calc(100% - 24px); justify-content:center; color:#5e3a96; border-color:#ded4f2; min-height:34px; }
+.asset-tabs { flex-wrap:wrap; }
+.asset-panel .asset-btn.primary { background:#6849ad; border-color:#6849ad; color:white; }
+.asset-panel .asset-btn.primary:hover:not(:disabled) { background:#553991; }

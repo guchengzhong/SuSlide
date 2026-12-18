@@ -1,0 +1,63 @@
+.ribbon-button.format-brush.active {
+  border-color: #c9b2ef;
+  background: #f2ebff;
+  color: #5d3789;
+}
+.ribbon-font-row [aria-pressed="mixed"] {
+  background: linear-gradient(135deg, #eee4ff 50%, transparent 50%);
+  border: 1px solid #d5c2f1;
+}
+.ribbon-font-row .ribbon-color[data-mixed=true] > span {
+  background: repeating-linear-gradient(135deg, #eee 0 3px, #9d9d9d 3px 5px) !important;
+  border-color: #888 !important;
+}
+.batch-format {
+  font-size: 12px;
+  margin: 10px 0;
+}
+.batch-format .batch-hint {
+  color: #657184;
+  font-size: 11px;
+  margin: 6px 0;
+}
+.batch-format .batch-format-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 11px;
+}
+.batch-format .batch-format-block b {
+  font-size: 12px;
+  font-weight: 600;
+}
+.batch-format .text-style-row { margin: 0; flex-wrap: wrap; }
+.batch-format .icon-button[aria-pressed="mixed"] { border: 1px solid #c4b7d7; background: #efeaf8; }
+.batch-format select { min-width: 0; }
+.batch-format .batch-format-colours {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.batch-format .batch-format-colours > label { display: flex; align-items: center; gap: 5px; }
+.batch-colour {
+  position: relative;
+  border-radius: 4px;
+  width: 24px;
+  height: 22px;
+}
+.batch-colour input {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  cursor: pointer;
+  border: 0;
+}
+.batch-colour[data-mixed=true]::after {
+  content: '';
+  position: absolute;
+  inset: 3px 1px;
+  background: repeating-linear-gradient(135deg, #eee 0 3px, #939393 3px 5px);
+  pointer-events: none;
+}
+.batch-colour[data-mixed=true] + small { color: #684993; }
+.batch-format .batch-width { max-width: 56px; }

@@ -1,0 +1,525 @@
+/* SuSlide v0.14 Multi-Slide Selection & Drag Reorder + v0.16 Slide Overview Grid */
+
+.left-slides-pane > .slide-list {
+  position: relative;
+}
+
+.app-shell.workspace-v11 .workspace-left-pane .slide-thumbnail {
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+
+.app-shell.workspace-v11 .workspace-left-pane .slide-thumbnail.multi-selected {
+  background: #f4f0fc;
+}
+
+.app-shell.workspace-v11 .workspace-left-pane .slide-thumbnail.multi-selected .thumbnail-paper {
+  border-color: #7b57c2;
+  box-shadow: 0 0 0 1.5px #7b57c2;
+}
+
+.app-shell.workspace-v11 .workspace-left-pane .slide-thumbnail.is-primary-selected.multi-selected .thumbnail-paper {
+  border-color: #5c37a3;
+  box-shadow: 0 0 0 2px #5c37a3;
+}
+
+.slide-thumbnail.is-dragging {
+  opacity: 0.46;
+}
+
+.slide-selection-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  border-radius: 6px;
+  background: #f3effc;
+  border: 1px solid #dfd4f5;
+  color: #513291;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.slide-selection-summary-bar > button {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #5b3b9c;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid #d5c7f0;
+}
+
+.slide-selection-summary-bar > button:hover {
+  background: #ffffff;
+  color: #3f2378;
+}
+
+/* Horizontal insertion line in left vertical thumbnail list */
+.slide-drop-indicator {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  height: 2px;
+  background: #6d47b5;
+  border-radius: 2px;
+  pointer-events: none;
+  z-index: 12;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.9);
+}
+
+.slide-drop-indicator::before,
+.slide-drop-indicator::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #6d47b5;
+  box-shadow: 0 0 0 1.5px #ffffff;
+}
+
+.slide-drop-indicator::before {
+  left: -1px;
+}
+
+.slide-drop-indicator::after {
+  right: -1px;
+}
+
+.slide-drop-indicator.is-noop {
+  opacity: 0.35;
+}
+
+/* Floating drag count badge */
+.slide-drag-ghost-pill {
+  position: fixed;
+  z-index: 1200;
+  pointer-events: none;
+  transform: translate(12px, 12px);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #1f2329;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.22);
+  white-space: nowrap;
+}
+
+.slide-drag-ghost-pill > b {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #7c56bd;
+  color: #ffffff;
+  font-size: 10px;
+}
+
+/* v0.16 Slide Overview / Grid Sorter View */
+.slide-overview {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: #f3f4f7;
+  overflow: hidden;
+}
+
+.slide-overview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  background: #ffffff;
+  border-bottom: 1px solid #e4e7ef;
+  flex-shrink: 0;
+}
+
+.slide-overview-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.slide-overview-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2329;
+  white-space: nowrap;
+}
+
+.slide-overview-title > svg {
+  color: #6541a5;
+}
+
+.slide-overview-meta {
+  font-size: 12px;
+  color: #6b7280;
+  white-space: nowrap;
+}
+
+.slide-overview-selection-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #f3effc;
+  border: 1px solid #dcd0f3;
+  color: #553596;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.slide-overview-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.slide-overview-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.slide-overview-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid #dfe3ec;
+  background: #ffffff;
+  color: #374151;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.slide-overview-btn:hover:not(:disabled) {
+  background: #f6f4fc;
+  border-color: #cabbed;
+  color: #4f2f8f;
+}
+
+.slide-overview-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.slide-overview-btn.is-danger:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #f4c7c7;
+  color: #b42318;
+}
+
+.slide-overview-btn.is-primary {
+  background: #1f2329;
+  border-color: #1f2329;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.slide-overview-btn.is-primary:hover:not(:disabled) {
+  background: #323842;
+  border-color: #323842;
+  color: #ffffff;
+}
+
+.slide-overview-divider {
+  width: 1px;
+  height: 18px;
+  background: #e4e7ef;
+  margin: 0 2px;
+}
+
+.slide-overview-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid #e3e6ef;
+  background: #f8f9fb;
+  color: #4b5563;
+  font-size: 11px;
+}
+
+.slide-overview-zoom > button {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #4b5563;
+}
+
+.slide-overview-zoom > button:hover:not(:disabled) {
+  background: #eceef5;
+  color: #1f2329;
+}
+
+.slide-overview-zoom > input[type='range'] {
+  width: 78px;
+  accent-color: #6d47b5;
+  cursor: pointer;
+}
+
+.slide-overview-zoom-label {
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: #4b5563;
+}
+
+.slide-overview-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 18px 20px 28px;
+}
+
+.slide-overview-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, min(100%, var(--overview-card-w, 224px)));
+  gap: 16px;
+  align-items: start;
+}
+
+.slide-thumbnail.overview-slide-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 9px 9px 10px;
+  margin: 0;
+  border-radius: 10px;
+  border: 1px solid #e1e5ee;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  text-align: left;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease, opacity 120ms ease;
+}
+
+.slide-thumbnail.overview-slide-card:hover {
+  border-color: #c8bddf;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+}
+
+.slide-thumbnail.overview-slide-card:focus-visible {
+  outline: 2px solid #6d47b5;
+  outline-offset: 2px;
+}
+
+.slide-thumbnail.overview-slide-card.selected {
+  border-color: #6d47b5;
+  background: #faf8fe;
+  box-shadow: 0 0 0 1.5px #6d47b5, 0 4px 14px rgba(109, 71, 181, 0.1);
+}
+
+.slide-thumbnail.overview-slide-card.multi-selected {
+  background: #f5f1fd;
+}
+
+.slide-thumbnail.overview-slide-card.is-primary-selected {
+  border-color: #58349d;
+  box-shadow: 0 0 0 2px #58349d, 0 5px 16px rgba(88, 52, 157, 0.13);
+}
+
+.overview-card-stage-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #f6f7f9;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.overview-thumbnail-paper {
+  position: relative;
+  width: var(--overview-stage-w, 224px);
+  height: var(--overview-stage-h, 126px);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.overview-thumbnail-paper > div {
+  transform: scale(var(--overview-thumb-scale, 0.7778));
+  transform-origin: top left;
+}
+
+.overview-card-badges {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  z-index: 2;
+}
+
+.overview-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(31, 35, 41, 0.74);
+  color: #ffffff;
+  backdrop-filter: blur(4px);
+}
+
+.overview-card-badge.is-agent {
+  background: #6d47b5;
+}
+
+.overview-card-badge.is-locked {
+  background: rgba(75, 85, 99, 0.85);
+}
+
+.overview-card-footer {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.overview-card-number {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #eff1f6;
+  color: #4b5563;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.slide-thumbnail.overview-slide-card.selected .overview-card-number {
+  background: #6d47b5;
+  color: #ffffff;
+}
+
+.overview-card-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: #2b303b;
+}
+
+.slide-thumbnail.overview-slide-card.selected .overview-card-name {
+  color: #452780;
+  font-weight: 600;
+}
+
+/* Vertical insertion line inside 2D overview grid */
+.overview-drop-indicator {
+  position: absolute;
+  width: 3px;
+  border-radius: 3px;
+  background: #6d47b5;
+  pointer-events: none;
+  z-index: 15;
+  box-shadow: 0 0 0 1.5px #ffffff;
+}
+
+.overview-drop-indicator::before,
+.overview-drop-indicator::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #6d47b5;
+  box-shadow: 0 0 0 1.5px #ffffff;
+}
+
+.overview-drop-indicator::before {
+  top: -3px;
+}
+
+.overview-drop-indicator::after {
+  bottom: -3px;
+}
+
+.overview-drop-indicator.is-noop {
+  opacity: 0.35;
+}
+
+/* Status-bar concise overview switcher button */
+.status-overview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.status-overview-toggle:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #1f2329;
+}
+
+.status-overview-toggle.active {
+  background: #efeaf9;
+  border-color: #d6c8f1;
+  color: #573698;
+  font-weight: 600;
+}

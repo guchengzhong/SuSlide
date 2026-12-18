@@ -48,6 +48,32 @@
 .ribbon-spacing select { border: 1px solid #c6c6c6; height: 25px; padding: 2px 4px; border-radius: 1px; font-size: 11px; color: #555; width: 70px; }
 .ribbon-popup { position: absolute; z-index: 75; width: 225px; padding: 4px; background: #fff; border: 1px solid #bfbfbf; border-radius: 2px; box-shadow: 0 4px 12px #00000026; }
 .ribbon-popup.file-popup { width: 270px; padding: 7px; }
+.ribbon-popup.agents-popup { width: 332px; padding: 7px; }
+.ribbon-worker-empty { padding: 8px 11px 10px; font-size: 11px; color: #7a869a; line-height: 1.5; }
+.ribbon-worker-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 9px; border-radius: 3px; }
+.ribbon-worker-row:has(.ribbon-worker-resume) { flex-wrap: wrap; }
+.ribbon-worker-row:has(.ribbon-worker-resume) .ribbon-worker-meta { flex-basis: 100%; }
+.ribbon-worker-row:has(.ribbon-worker-resume) .ribbon-worker-meta small { white-space: normal; overflow-wrap: anywhere; }
+.ribbon-worker-row:has(.ribbon-worker-resume) .ribbon-worker-actions { margin-left: auto; }
+.ribbon-worker-row:hover { background: #f8fafd; }
+.ribbon-worker-meta { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; font-size: 12px; color: #243148; }
+.ribbon-worker-meta strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 102px; }
+.ribbon-worker-meta small { font-size: 11px; color: #6c7a91; white-space: nowrap; }
+.ribbon-worker-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: #cbd5e1; }
+.ribbon-worker-dot.online { background: #16a34a; }
+.ribbon-worker-dot.busy { background: #d97706; }
+.ribbon-worker-dot.offline { background: #94a3b8; }
+.ribbon-worker-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.ribbon-worker-resume { display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; font-size: 11px; color: #9a4913; border: 1px solid #ecc9a7; border-radius: 3px; background: #fff7f0; }
+.ribbon-worker-resume:hover { background: #ffeedf; }
+.ribbon-worker-rename { display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; font-size: 11px; color: #475467; border: 1px solid #d5dbe6; border-radius: 3px; background: #fff; }
+.ribbon-worker-rename:hover { background: #f2f4f7; }
+.ribbon-worker-disconnect { display: inline-flex; align-items: center; gap: 3px; padding: 3px 6px; font-size: 11px; color: #b42318; border: 1px solid #f2c9c4; border-radius: 3px; background: #fff; flex-shrink: 0; }
+.ribbon-worker-disconnect:hover { background: #fef3f2; }
+.ribbon-worker-rename-form { display: flex; align-items: center; gap: 4px; width: 100%; }
+.ribbon-worker-rename-form input { flex: 1; min-width: 0; height: 24px; padding: 2px 6px; border: 1px solid #b9c4d6; border-radius: 3px; font-size: 12px; color: #243148; }
+.ribbon-worker-save { padding: 3px 7px; font-size: 11px; border-radius: 3px; background: #7850a6; color: #fff; }
+.ribbon-worker-cancel { padding: 3px 6px; font-size: 11px; border-radius: 3px; border: 1px solid #d5dbe6; background: #fff; color: #475467; }
 .ribbon-popup-heading { padding: 10px 11px 8px; color: #8996a9; font-size: 11px; }
 .ribbon-popup > button { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 7px 9px; border-radius: 1px; text-align: left; font-size: 12px; color: #444; }
 .ribbon-popup > button > svg { color: #6b7b93; }

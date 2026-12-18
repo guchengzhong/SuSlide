@@ -143,7 +143,7 @@ export function mergeDeckAssetsForPanel(
     const attributionOrSource =
       prov?.attributionText?.trim() ||
       inferredSources[0] ||
-      (locations.length ? '' : '已授权存入本稿素材库，可复制 assetId 供 Agent 排版引用');
+      '';
 
     return {
       assetId,

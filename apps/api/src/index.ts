@@ -1,3 +1,4 @@
+import apiPackage from '../package.json' with { type: 'json' };
 import { documentJson } from './document-json.ts';
 import { measurePreviewText } from './fonts.ts';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
@@ -13,6 +14,7 @@ import { batchSchema, compareDecks, DocumentError, idSchema, layoutWarnings } fr
 import { exportPptx } from '@suslide/pptx';
 import { importPresentation, readImportRequest } from './pptx-import.ts';
 import { maxPptxFileBytes, pptxMime } from '../../../packages/pptx/src/fileFormat.ts';
+import { refreshSourceTiming } from '../../../packages/pptx/src/import.ts';
 import { exportPreservedPptx, preservationIssues } from '../../../packages/pptx/src/roundtrip.ts';
 import * as store from './store.ts';
 import { createMcpServer } from './mcp.ts';
@@ -31,6 +33,8 @@ import * as quality from './quality.ts';
 import * as visual from './visual-workflow.ts';
 import * as designBlocks from './design-blocks.ts';
 import * as semantics from './semantics.ts';
+import { readTurnImage } from './turn-images.ts';
+import * as agentHub from './agent-hub.ts';
 
 const app = Fastify({ bodyLimit: 8 * 1024 * 1024, logger: { level: 'info', redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'], serializers:{req:(r:any)=>({method:r.method,url:String(r.url??'').replace(/\/api\/public\/shares\/[^/?]+/,'/api/public/shares/[link]')})} } });
 const editorToken = process.env.SUSLIDE_EDITOR_TOKEN ?? process.env.MAPPT_EDITOR_TOKEN;
@@ -46,7 +50,7 @@ function actorOf(request: FastifyRequest, role?: store.Actor['role']) {
 const params = (request: FastifyRequest) => request.params as Record<string, string>;
 const origins = ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:3001', 'http://127.0.0.1:3001'];
 function sameOrigin(request: FastifyRequest) { if (!request.headers.origin || !origins.includes(request.headers.origin)) throw new DocumentError(403, 'ORIGIN_DENIED', '请求来源不受信任'); }
-await app.register(cors, { origin: origins, credentials: true, methods: ['GET', 'POST', 'DELETE'] });
+await app.register(cors, { origin: origins, credentials: true, methods: ['GET', 'POST', 'PATCH', 'DELETE'] });
 await app.register(websocket, {
   options: {
     maxPayload: 8192,
@@ -62,7 +66,7 @@ await app.register(websocket, {
 app.addHook('onRequest',async(request,reply)=>{if(request.url.startsWith('/api/public/shares/'))reply.header('Cache-Control','no-store').header('Referrer-Policy','no-referrer').header('X-Content-Type-Options','nosniff')});
 app.addHook('preHandler', async request => {
   if (!request.url.startsWith('/api/') || request.url.startsWith('/api/auth/') || request.url.startsWith('/api/events/ws') || request.routeOptions.url?.startsWith('/api/public/shares/') || request.routeOptions.url?.startsWith('/api/connect/')) return;
-  if (request.routeOptions.url === '/api/decks/:id/connect/sessions') return;
+  if (request.routeOptions.url === '/api/decks/:id/connect/sessions' || request.routeOptions.url === '/api/agent-link') return;
   const access = await auth.accessFromRequest(request.headers); contexts.set(request, access); actorOf(request, 'editor');
   if (request.headers['x-mappt-user'] && request.headers['x-mappt-user'] !== access.user.id) throw new DocumentError(401, 'SESSION_CHANGED', '登录账号已变化，请重新打开文稿');
   if (access.sessionHash && !['GET','HEAD'].includes(request.method)) sameOrigin(request);
@@ -85,7 +89,7 @@ app.setErrorHandler((error, request, reply) => {
   request.log.error({ message }, 'Request failed');
   return reply.code(500).send({ code: 'SERVER_ERROR', message: '服务暂时不可用，请稍后重试' });
 });
-app.get('/health', async () => { await store.pool.query('SELECT 1'); return { ok: true, service: 'suslide', version: '0.1.0' }; });
+app.get('/health', async () => { await store.pool.query('SELECT 1'); return { ok: true, service: 'suslide', version: apiPackage.version }; });
 const attempts = new Map<string, { count: number; until: number }>();
 function accountAttempt(request: FastifyRequest) { const key = request.ip, old = attempts.get(key), now = Date.now(); const value = old && old.until > now ? old : { count: 0, until: now + 600000 }; if (++value.count > 60) throw new DocumentError(429, 'AUTH_RATE_LIMIT', '尝试次数较多，请稍后再试'); attempts.set(key, value); if (attempts.size > 1000) for (const [k, v] of attempts) if (v.until < now) attempts.delete(k); }
 const sessionCookie = (token: string, secure: boolean, remove = false) => `${auth.cookieName}=${token}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${remove ? 0 : 1209600}${secure ? '; Secure' : ''}`;
@@ -145,10 +149,11 @@ app.get('/api/decks/:id/quality/:reportId',async request=>quality.readQualityRep
 app.get('/api/decks/:id/quality/:reportId/preview/:slideId',async(request,reply)=>reply.type('image/png').header('Cache-Control','private, no-store').send(await quality.qualityPreview(params(request).id,params(request).reportId,params(request).slideId,accessOf(request))));
 app.get('/api/decks/:id/quality/:reportId/compare',async request=>{const v=z.object({proposalId:idSchema.optional()}).parse(request.query);return quality.comparePresentation(params(request).id,params(request).reportId,accessOf(request),v.proposalId)});
 app.post('/api/decks/:id/quality/repair',async request=>{
-  const v=quality.qualitySelectionSchema.extend({idempotencyKey:idSchema}).parse(request.body),deck=await store.getDeck(params(request).id,accessOf(request));
+  const v=quality.qualitySelectionSchema.extend({idempotencyKey:idSchema,execution:z.enum(['internal','external']).optional(),threadId:idSchema.optional(),workerId:idSchema.nullable().optional()}).parse(request.body),deck=await store.getDeck(params(request).id,accessOf(request));
   const previous=(await store.pool.query('SELECT record FROM agent_tasks WHERE deck_id=$1 AND created_by=$2 AND idempotency_key=$3',[deck.id,accessOf(request).user.id,v.idempotencyKey])).rows[0]?.record;
   if(previous){if(previous.quality?.reportId!==v.reportId||JSON.stringify(previous.quality?.issueIds)!==JSON.stringify([...new Set(v.issueIds)]))throw new DocumentError(409,'IDEMPOTENCY_MISMATCH','修复编号已用于其他问题');return tasks.getTask(deck.id,previous.id,accessOf(request))}
-  const planned=await quality.prepareQualityTask(store.pool,deck,v,accessOf(request));return tasks.createTask(deck.id,{...planned,idempotencyKey:v.idempotencyKey},accessOf(request));
+  const planned=await quality.prepareQualityTask(store.pool,deck,v,accessOf(request));
+  return tasks.createTask(deck.id,{...planned,idempotencyKey:v.idempotencyKey,...(v.execution?{execution:v.execution}:{}),...(v.threadId?{threadId:v.threadId}:{}),...(v.workerId!==undefined?{workerId:v.workerId}:{})},accessOf(request));
 });
 app.get('/api/decks/:id/learning', async request => {
   const { view } = z.object({ view: z.enum(['summary', 'full']).default('full') }).parse(request.query);
@@ -163,6 +168,16 @@ app.post('/api/decks/:id/learning/feedback', async request => learning.recordFee
 app.post('/api/learning/experiences/:id', async request => learning.changeExperience(params(request).id, request.body, accessOf(request)));
 app.get('/api/learning/contexts/:id', async request => learning.getLearningContext(params(request).id, accessOf(request)));
 app.post('/api/learning/public/:id', async request => learning.publicControl(params(request).id, request.body, accessOf(request)));
+app.get('/api/decks/:id/tasks/:taskId/images/:position', async (request,reply) => {
+  const { id,taskId,position }=params(request);
+  const image=await readTurnImage(id,taskId,z.coerce.number().int().min(0).max(3).parse(position),accessOf(request));
+  return reply.header('Cache-Control','private, no-store').header('X-Content-Type-Options','nosniff').type(image.mime).send(image.bytes);
+});
+app.get('/api/decks/:id/agent-hub', async request => agentHub.getAgentHub(params(request).id, accessOf(request)));
+app.post('/api/decks/:id/threads', async request => agentHub.createThread(params(request).id, request.body, accessOf(request)));
+app.patch('/api/decks/:id/threads/:threadId', async request => agentHub.updateThread(params(request).id, params(request).threadId, request.body, accessOf(request)));
+app.delete('/api/decks/:id/threads/:threadId', async request => agentHub.deleteThread(params(request).id, params(request).threadId, accessOf(request)));
+app.post('/api/agent-link', async request => agentHub.handleAgentLink(request.headers.authorization, request.body));
 app.get('/api/decks/:id/tasks',async request=>tasks.listTasks(params(request).id,accessOf(request)));
 app.post('/api/decks/:id/tasks',async request=>tasks.createTask(params(request).id,request.body,accessOf(request)));
 app.get('/api/decks/:id/tasks/:taskId',async request=>tasks.getTask(params(request).id,params(request).taskId,accessOf(request)));
@@ -238,17 +253,40 @@ app.get('/api/decks/:id/members', async request => auth.deckMembers(params(reque
 app.post('/api/decks/:id/members/:userId', async request => auth.setDeckMember(params(request).id, params(request).userId, z.object({ role: auth.memberRoleSchema.nullable() }).parse(request.body).role, accessOf(request)));
 app.get('/api/decks/:id/agents', async request => ({ agents: await auth.listAgents(params(request).id, accessOf(request)) }));
 app.post('/api/decks/:id/agents', async request => { const input = z.object({ name: z.string().trim().min(1).max(80), slideIds: z.array(idSchema).min(1).max(100).nullable().default(null) }).parse(request.body); return auth.createAgent(params(request).id, input.name, input.slideIds, accessOf(request)); });
+app.patch('/api/decks/:id/agents/:agentId', async request => {
+  const input = z.object({ name: z.string().trim().min(1).max(80) }).parse(request.body);
+  return auth.renameAgent(params(request).id, params(request).agentId, input.name, accessOf(request));
+});
 app.post('/api/decks/:id/agents/:agentId/revoke', async request => auth.revokeAgent(params(request).id, params(request).agentId, accessOf(request)));
 
 // Agent Connect protocol endpoints
+app.post('/api/decks/:id/connect/tickets', async request => {
+  sameOrigin(request);
+  z.record(z.string(), z.unknown()).optional().parse(request.body ?? {});
+  return auth.createConnectTicket(params(request).id, accessOf(request));
+});
+app.get('/api/decks/:id/connect/tickets/:ticketId', async (request, reply) => {
+  reply.header('Cache-Control', 'private, no-store');
+  return auth.getConnectTicket(params(request).id, params(request).ticketId, accessOf(request));
+});
+app.delete('/api/decks/:id/connect/tickets/:ticketId', async request =>
+  auth.cancelConnectTicket(params(request).id, params(request).ticketId, accessOf(request)),
+);
 app.post('/api/decks/:id/connect/sessions', async request => {
   const input = z.object({
     agentName: z.string().trim().min(1).max(80).default('我的 Agent'),
     deviceSecret: z.string().min(16).max(128),
-    slideIds: z.array(idSchema).min(1).max(100).nullable().default(null)
+    slideIds: z.array(idSchema).min(1).max(100).nullable().default(null),
+    purpose: z.enum(['mcp', 'worker']).optional(),
+    cli: z.enum(['codex', 'opencode', 'agy']).optional(),
+    ticket: z.string().trim().min(16).max(128).optional(),
   }).parse(request.body);
   const access = await auth.accessFromRequest(request.headers).catch(() => undefined);
-  return auth.initConnectSession(params(request).id, input.agentName, input.deviceSecret, input.slideIds, access);
+  return auth.initConnectSession(params(request).id, input.agentName, input.deviceSecret, input.slideIds, access, {
+    purpose: input.purpose,
+    cli: input.cli,
+    ticket: input.ticket,
+  });
 });
 app.get('/api/connect/inspect/:code', async request => {
   const access = await auth.accessFromRequest(request.headers);
@@ -407,8 +445,19 @@ app.get('/api/decks/:id/export.pptx', async (request, reply) => {
 app.get('/api/decks/:id/export-check',async request=>{
   const {versionId}=z.object({versionId:idSchema.optional()}).parse(request.query);
   const deck=versionId?(await store.getVersion(params(request).id,versionId)).deck:await store.getDeck(params(request).id);
-  const original=deck.pptxSource && await store.getPptxSourceRecord(deck.pptxSource.id);
-  return {revision:deck.revision,preserving:Boolean(original),issues:original?preservationIssues(deck,original):[],missingPreviews:await deckMissingPreviews(deck),importWarnings:original?.warnings??[]};
+  let original = deck.pptxSource && await store.getPptxSourceRecord(deck.pptxSource.id);
+  if (original && deck.pptxSource && original.timingVersion !== 2 && (original.slides.some(s => s.hasTiming) || deck.theme || deck.footer || deck.logo)) {
+    original = await refreshSourceTiming(original, await store.getPptxSourceBytes(deck.pptxSource.id));
+  }
+  const issues = original ? preservationIssues(deck, original) : [];
+  if (original && !versionId && (await comments.commentsForExport(deck, accessOf(request))).length) {
+    issues.push({ message: '新增评论尚未支持合并回源文件，请使用标准导出以保留新增评论。' });
+  }
+  return {
+    revision: deck.revision, preserving: Boolean(original), issues,
+    missingPreviews: await deckMissingPreviews(deck, true, original ? async () => original! : undefined),
+    importWarnings: original?.warnings ?? [],
+  };
 });
 app.get('/api/decks/:id/export.pdf', async (request, reply) => {
   const { versionId, revision, confirmMissingPreview } = z.object({versionId:idSchema.optional(),revision:z.coerce.number().int().positive().optional(),confirmMissingPreview:confirmMissingPreviewSchema}).parse(request.query);
@@ -504,7 +553,7 @@ app.get('/api/events/ws', { websocket: true }, (socket, request) => {
   socket.on('close', () => { clearTimeout(authTimeout); const old = sockets.get(socket)?.deckId; if (authenticated) sockets.delete(socket); if (old) void broadcastPresence(old).catch(() => {}); });
 });
 await store.initializeStore(auth.initializeAuth, learning.initializeLearning, quality.initializeQuality,
-  comments.initializeComments, sharing.initializeSharing, tasks.initializeTasks, visual.initializeVisualWorkflows, assetLibrary.initializeAssetLibrary, semantics.initializeSemantics);
+  comments.initializeComments, sharing.initializeSharing, tasks.initializeTasks, agentHub.initializeAgentHub, visual.initializeVisualWorkflows, assetLibrary.initializeAssetLibrary, semantics.initializeSemantics);
 const stopEvents = store.startEventDelivery(async event => {
   let fullPayload: string | undefined;
   let summaryPayload: string | undefined;
@@ -575,7 +624,8 @@ app.post('/mcp', async (request, reply) => {
 app.route({ method: ['GET', 'DELETE'], url: '/mcp', handler: async (_request, reply) => reply.code(405).header('Allow', 'POST').send({ message: 'Use Streamable HTTP POST' }) });
 await app.listen({ port: Number(process.env.API_PORT ?? 3001), host: '127.0.0.1' });
 tasks.startTasks();
+agentHub.startAgentHub();
 let shutdownPromise:Promise<void>|undefined;
-const shutdown = () => shutdownPromise??= (async () => { await stopEvents(); for (const socket of sockets.keys()) socket.close();try{await tasks.stopTasks()}finally{await app.close();stopNativeClipboard();await store.pool.end()} })();
+const shutdown = () => shutdownPromise??= (async () => { await stopEvents(); for (const socket of sockets.keys()) socket.close();try{await agentHub.stopAgentHub();await tasks.stopTasks()}finally{await app.close();stopNativeClipboard();await store.pool.end()} })();
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });

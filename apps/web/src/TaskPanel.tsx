@@ -1,42 +1,39 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Clock3, GitCompareArrows, Layers, Play, Plus, RefreshCw, Sparkles, Square } from 'lucide-react';
-import type { Deck, ReferenceLayoutProfile } from '@suslide/document';
-import type {
-  AgentTask,
-  ReviewPolicy,
-  TaskBudgetMinutes,
-  TaskProposalBrief,
-  TaskRole,
-  TaskScope,
-} from '../../api/src/tasks.ts';
-import { api } from './api.ts';
-import { uid } from './useWorkspace.ts';
+import { ChatImageAddButton, ChatImages, useChatImages } from './ChatImages.tsx';
+import { ChatMarkdown } from './ChatMarkdown.tsx';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  analyzeDivisionPlan,
-  budgetOptionsForDesignMode,
-  createDefaultMultiPlan,
-  defaultRoleInstruction,
-  designModeLabels,
-  effectiveComposeBudget,
-  effectiveDesignModeOf,
-  evaluateGroupReviewStatus,
-  evaluateProposalReviewNotice,
-  findContinuableDraft,
-  maxParallelPageTasks,
-  prepareSingleTaskSubmission,
-  readStoredPanelDraft,
-  resolveComposeScope,
-  sharedStylePresets,
-  summarizeTaskGroups,
-  taskRoleLabels,
-  type ContinuationDraftState,
-  type DesignMode,
-  type DivisionItemDraft,
-  type Mode,
-  type MultiPlanDraft,
-  type PanelDraft,
-  type TaskGroupView,
-} from './taskPanelModel.ts';
+  Archive,
+  ArchiveRestore,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Edit3,
+  Eye,
+  Link2,
+  List,
+  MoreHorizontal,
+  Paperclip,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type { Deck, ReferenceLayoutProfile } from '@suslide/document';
+import type { ProposalSummary } from '../../api/src/store.ts';
+import type { AgentTask, DesignMode, TaskBudgetMinutes } from '../../api/src/tasks.ts';
+import { api } from './api.ts';
+import { timeLabel } from './ui.tsx';
+import { uid } from './useWorkspace.ts';
+import type { ProposalApprovalGateResult } from './designBlocks.ts';
+import { buildSelectionContextSignature } from './semanticsModel.ts';
 import {
   createSavedDesignMethod,
   loadDesignMethods,
@@ -48,15 +45,58 @@ import {
   type SavedDesignMethod,
 } from './designMethodLibrary.ts';
 import { DesignMethodLibrary } from './DesignMethodLibrary.tsx';
-import { evaluateSelectionRestructureEligibility } from './semanticsModel.ts';
+import {
+  buildExternalTaskPayload,
+  canSwitchThreadWorker,
+  computeThreadContentSignature,
+  countNonDefaultComposerSettings,
+  createEmptyThreadComposerDraft,
+  decideThreadScrollAction,
+  describeQueuedTurnRecovery,
+  describeWorkerQueueHint,
+  designModeAllowedBudgets,
+  designModeLabels,
+  DIRECT_SESSION_RESUME_COMMAND,
+  evaluateThreadComposerScope,
+  extractLegacyBuiltinTasks,
+  filterAndSortThreads,
+  filterSelectableWorkersForThread,
+  findActiveTurn,
+  formatComposerSendButtonLabel,
+  formatTaskScopeBadge,
+  formatWorkerStatusText,
+  isAgyWorker,
+  isNearScrollBottom,
+  isTurnActive,
+  isWorkerBoundToOtherThread,
+  isWorkerEffectivelyOnline,
+  matchProposalsForTurn,
+  resolveDefaultConversationThread,
+  resolveTurnActivityTimeline,
+  stripInjectedPromptHeader,
+  summarizeLeftThreadRowStatus,
+  threadHasActiveTurn,
+  threadNeedsReview,
+  workerNeedsDirectResume,
+  type HubThread,
+  type HubTurn,
+  type HubWorker,
+  type ThreadComposerDraft,
+  type ThreadFilterTab,
+  type ThreadScopeChoice,
+  type ThreadScrollSnapshot,
+} from './agentHubModel.ts';
 import './TaskPanel.css';
 
 export type ExternalTaskScopeRequest = {
   nonce: number;
-  mode: 'current' | 'objects';
+  mode: 'current' | 'objects' | 'pages';
+  slideIds?: string[];
   slideId: string;
+  objectIds?: string[];
   restructure?: boolean;
   prompt?: string;
+  threadId?: string | null;
 };
 
 type Props = {
@@ -64,253 +104,896 @@ type Props = {
   userId: string;
   slideId: string;
   selectedIds: string[];
+  rawSelectedIds?: string[];
   canRun: boolean;
   canEdit: boolean;
   tasks: AgentTask[];
+  proposals?: ProposalSummary[];
+  workers?: HubWorker[];
+  threads?: HubThread[];
+  activeThreadId?: string | null;
+  onSelectThread?: (threadId: string | null) => void;
+  followTaskId?: string | null;
+  onFollowTask?: (taskId: string) => void;
+  newTaskSignal?: number;
   externalScopeRequest?: ExternalTaskScopeRequest | null;
+  libraryAttachment?: {file: File; sourceNote: string} | null;
+  onConsumeLibraryAttachment?: () => void;
+  previewId?: string | null;
+  processingId?: string | null;
+  evaluateApprovalGate?: (proposal: ProposalSummary) => ProposalApprovalGateResult;
+  confirmedReviewKey?: string | null;
+  onConfirmReviewKey?: (key: string | null) => void;
+  onDecideProposal?: (proposal: ProposalSummary, action: 'apply' | 'reject') => void;
+  onOpenConnectDialog?: () => void;
+  taskListHost?: HTMLElement | null;
+  onOpenTaskList?: () => void;
+  onOpenConversation?: () => void;
+  onOpenAgentTools?: () => void;
   refresh: () => Promise<void>;
-  onCreated: (task: AgentTask) => void;
+  refreshHub?: () => Promise<void>;
+  onCreated: (task: HubTurn) => void;
   onProposal: (id: string) => void;
   notify: (text: string) => void;
 };
 
-const labels = {
-  queued: '排队中',
+const NEW_THREAD_KEY = '__new__';
+
+const turnStatusLabels: Record<AgentTask['status'], string> = {
+  queued: '排队等待接单',
   running: '执行中',
-  completed: '已结束',
+  completed: '已完成',
   failed: '未完成',
   cancelled: '已停止',
   timed_out: '已超时',
   interrupted: '已中断',
 };
 
-const pageStatusLabels = {
-  queued: '排队中',
-  waiting_approval: '待前置获批',
-  running: '生成中',
-  ready_for_review: '待审阅',
-  approved: '已合入',
-  stopped: '已保存部分',
-  failed: '未完成',
+const proposalStatusLabels: Record<ProposalSummary['status'], string> = {
+  building: '生成中',
+  stopped: '已停止 · 可审阅',
+  pending: '待审阅',
+  applied: '已应用',
+  rejected: '已拒绝',
+  conflict: '冲突',
 };
 
-const budgetOptions: TaskBudgetMinutes[] = [5, 12, 20];
+function loadStoredThreadDrafts(
+  storage: Storage,
+  storageKey: string,
+): Record<string, ThreadComposerDraft> {
+  try {
+    const raw = JSON.parse(storage.getItem(storageKey) ?? 'null');
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, ThreadComposerDraft> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, any>)) {
+      if (!v || typeof v !== 'object' || typeof v.text !== 'string') continue;
+      out[k] = {
+        text: v.text,
+        scopeChoice: ['auto', 'current', 'pages', 'deck'].includes(v.scopeChoice) ? v.scopeChoice : 'auto',
+        pages: Array.isArray(v.pages) ? v.pages.filter((x: unknown): x is string => typeof x === 'string') : [],
+        restructure: Boolean(v.restructure),
+        dismissedSelectionSignature:
+          typeof v.dismissedSelectionSignature === 'string' ? v.dismissedSelectionSignature : null,
+        boundSelection:
+          v.boundSelection &&
+          typeof v.boundSelection.slideId === 'string' &&
+          Array.isArray(v.boundSelection.objectIds) &&
+          typeof v.boundSelection.signature === 'string'
+            ? {
+                slideId: v.boundSelection.slideId,
+                objectIds: v.boundSelection.objectIds.filter((x: unknown): x is string => typeof x === 'string'),
+                signature: v.boundSelection.signature,
+              }
+            : null,
+        designMode: ['quick', 'fine', 'studio'].includes(v.designMode) ? v.designMode : 'quick',
+        ...(typeof v.budgetMinutes === 'number' ? { budgetMinutes: v.budgetMinutes } : {}),
+        ...(typeof v.budgetCustom === 'boolean' ? { budgetCustom: v.budgetCustom } : {}),
+        ...(typeof v.referenceDeckId === 'string' ? { referenceDeckId: v.referenceDeckId } : {}),
+        ...(Array.isArray(v.citedExperienceIds)
+          ? { citedExperienceIds: v.citedExperienceIds.filter((x: unknown): x is string => typeof x === 'string') }
+          : {}),
+        ...(Array.isArray(v.selectedDesignMethodIds)
+          ? { selectedDesignMethodIds: normalizeSelectedDesignMethodIds(v.selectedDesignMethodIds) }
+          : {}),
+        ...(typeof v.designMethodsDisabled === 'boolean' ? { designMethodsDisabled: v.designMethodsDisabled } : {}),
+        workerId: typeof v.workerId === 'string' ? v.workerId : null,
+        customTitle: typeof v.customTitle === 'string' ? v.customTitle : '',
+        pendingSubmission:
+          v.pendingSubmission &&
+          typeof v.pendingSubmission.idempotencyKey === 'string' &&
+          typeof v.pendingSubmission.payloadHash === 'string'
+            ? {
+                idempotencyKey: v.pendingSubmission.idempotencyKey,
+                payloadHash: v.pendingSubmission.payloadHash,
+              }
+            : null,
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
 
 export function TaskPanel({
   deck,
   userId,
-  slideId,
+  slideId: rawSlideId,
   selectedIds,
+  rawSelectedIds,
   canRun,
   canEdit,
   tasks,
+  proposals = [],
+  workers = [],
+  threads = [],
+  activeThreadId: controlledThreadId,
+  onSelectThread,
+  followTaskId = null,
+  onFollowTask,
+  newTaskSignal = 0,
   externalScopeRequest,
+  libraryAttachment,
+  onConsumeLibraryAttachment,
+  previewId = null,
+  processingId = null,
+  evaluateApprovalGate,
+  confirmedReviewKey = null,
+  onConfirmReviewKey,
+  onDecideProposal,
+  onOpenConnectDialog,
+  taskListHost = null,
+  onOpenTaskList,
+  onOpenConversation,
+  onOpenAgentTools,
   refresh,
+  refreshHub,
   onCreated,
   onProposal,
   notify,
 }: Props) {
-  const key = `mappt.tasks.v1.${userId}.${deck.id}`;
-  const [draft, setDraft] = useState<PanelDraft>(() => readStoredPanelDraft(localStorage, key, slideId, deck));
-  const lastScopeNonceRef = useRef<number>(0);
-  const [runner, setRunner] = useState<{ available: boolean; message: string; budgetMinutes?: number[] } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [stopping, setStopping] = useState<string[]>([]);
-  const [failures, setFailures] = useState<Record<string, string>>({});
-  const [groupBusy, setGroupBusy] = useState<string | null>(null);
-  const [groupReviewConfirmed, setGroupReviewConfirmed] = useState<Record<string, string>>({});
-  const [showAll, setShowAll] = useState(false);
-  const [now, setNow] = useState(Date.now());
-  const [styleContextOpen, setStyleContextOpen] = useState(false);
+  const storageKey = `suslide.hub.drafts.v08.${userId}.${deck.id}`;
+  const [draftsByThread, setDraftsByThread] = useState<Record<string, ThreadComposerDraft>>(() =>
+    loadStoredThreadDrafts(localStorage, storageKey),
+  );
+  const [internalThreadId, setInternalThreadId] = useState<string | null>(null);
+  const [creatingNewView, setCreatingNewView] = useState(false);
+  const [filterTab, setFilterTab] = useState<ThreadFilterTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
+  const [renameSurface, setRenameSurface] = useState<'right' | 'left'>('right');
+  const [renameText, setRenameText] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteSurface, setConfirmDeleteSurface] = useState<'right' | 'left'>('right');
+  const [topMoreOpen, setTopMoreOpen] = useState(false);
+  const [leftMenuThreadId, setLeftMenuThreadId] = useState<string | null>(null);
+  const [expandedActiveTurnIds, setExpandedActiveTurnIds] = useState<Record<string, boolean>>({});
+  const [threadActionBusy, setThreadActionBusy] = useState<string | null>(null);
+  const [submittingKey, setSubmittingKey] = useState<string | null>(null);
+  const [stoppingIds, setStoppingIds] = useState<string[]>([]);
+  const [errorByKey, setErrorByKey] = useState<Record<string, string>>({});
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [personalPrefs, setPersonalPrefs] = useState<{ id: string; summary: string }[]>([]);
   const [accessibleDecks, setAccessibleDecks] = useState<{ id: string; title: string; slide_count: number }[]>([]);
   const [refProfile, setRefProfile] = useState<ReferenceLayoutProfile | null>(null);
   const [refBusy, setRefBusy] = useState(false);
-  const [refError, setRefError] = useState('');
   const [designMethods, setDesignMethods] = useState<SavedDesignMethod[]>(() =>
     loadDesignMethods(localStorage, userId),
   );
 
-  const local = useRef(draft);
-  const busyRef = useRef(false);
-  const stoppingRef = useRef(new Set<string>());
-  const confirmed = useRef(new Set<string>());
-  const created = useRef(onCreated);
-  local.current = draft;
-  created.current = onCreated;
+  const panelRootRef = useRef<HTMLElement>(null);
+  const leftPortalRef = useRef<HTMLDivElement>(null);
+  const streamRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  function persist(next: PanelDraft) {
-    local.current = next;
-    setDraft(next);
-    try {
-      localStorage.setItem(key, JSON.stringify(next));
-    } catch {
-      notify('任务描述暂时无法保存到浏览器，请复制所需文字。');
-    }
+  const draftsRef = useRef(draftsByThread);
+  draftsRef.current = draftsByThread;
+  const lastScopeNonceRef = useRef(0);
+  const lastNewSignalRef = useRef(newTaskSignal);
+  const emptyThreadCreateKeyRef = useRef<string | null>(null);
+  const lastStorageKeyRef = useRef(storageKey);
+
+  // Per-thread independent scroll memory (isolated by account + deck + threadKey)
+  const scrollMemoryRef = useRef<Record<string, ThreadScrollSnapshot>>({});
+  const lastRenderedScrollKeyRef = useRef<string>('');
+  const forceScrollBottomRef = useRef(false);
+
+  const rawSelectedThreadId = controlledThreadId !== undefined ? controlledThreadId : internalThreadId;
+
+  function selectThread(nextId: string | null, openNew = false) {
+    setCreatingNewView(openNew);
+    setConfirmDeleteId(null);
+    setRenamingThreadId(null);
+    setTopMoreOpen(false);
+    setLeftMenuThreadId(null);
+    if (onSelectThread) onSelectThread(nextId);
+    else setInternalThreadId(nextId);
   }
 
-  function change(next: Partial<PanelDraft>) {
-    persist({ ...local.current, ...next, submission: undefined });
-    setError('');
-  }
-
-  function changeMultiPlan(patch: Partial<MultiPlanDraft>) {
-    const base = local.current.multiPlan ?? createDefaultMultiPlan(deck);
-    persist({
-      ...local.current,
-      multiPlan: { ...base, ...patch, submissionKey: undefined },
-    });
-    setError('');
-  }
-
-  async function availability() {
-    try {
-      setRunner(await api('/api/agent-runner'));
-    } catch {
-      setRunner({ available: false, message: '无法读取本机执行器状态，请重试。' });
-    }
-  }
-
+  // Strict account & deck isolation even when TaskPanel remains continuously mounted
   useEffect(() => {
-    void availability();
-  }, []);
+    if (lastStorageKeyRef.current === storageKey) return;
+    lastStorageKeyRef.current = storageKey;
+    const loaded = loadStoredThreadDrafts(localStorage, storageKey);
+    draftsRef.current = loaded;
+    setDraftsByThread(loaded);
+    setInternalThreadId(null);
+    setCreatingNewView(false);
+    setRenamingThreadId(null);
+    setConfirmDeleteId(null);
+    setTopMoreOpen(false);
+    setLeftMenuThreadId(null);
+    setAdvancedOpen(false);
+    setErrorByKey({});
+    setRefProfile(null);
+    setPersonalPrefs([]);
+    emptyThreadCreateKeyRef.current = null;
+  }, [storageKey]);
 
   useEffect(() => {
     setDesignMethods(loadDesignMethods(localStorage, userId));
   }, [userId]);
 
+  // Dismiss open menus / settings popover on outside pointerdown or Escape
+  useEffect(() => {
+    if (!topMoreOpen && !leftMenuThreadId && !advancedOpen) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target) return;
+      if (topMoreOpen && !target.closest('.hub-top-more-wrap')) {
+        setTopMoreOpen(false);
+      }
+      if (leftMenuThreadId && !target.closest('.hub-left-more-wrap')) {
+        setLeftMenuThreadId(null);
+      }
+      if (advancedOpen && !target.closest('.codex-settings-anchor')) {
+        setAdvancedOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setTopMoreOpen(false);
+        setLeftMenuThreadId(null);
+        setAdvancedOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [topMoreOpen, leftMenuThreadId, advancedOpen]);
+
+  function persistDraftMap(next: Record<string, ThreadComposerDraft>) {
+    draftsRef.current = next;
+    setDraftsByThread(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Memory state stays intact even when browser storage quota is full
+    }
+  }
+
+  const inPreview = Boolean(previewId);
+  const slideId =
+    inPreview && !deck.slides.some(s => s.id === rawSlideId)
+      ? (deck.slides[0]?.id ?? rawSlideId)
+      : rawSlideId;
+  const effectiveRawSelectedIds = inPreview ? [] : (rawSelectedIds ?? selectedIds);
+  const currentSlide = deck.slides.find(s => s.id === slideId);
+  const validLiveSelectedIds = useMemo(() => {
+    if (!currentSlide || inPreview) return [];
+    const present = new Set(currentSlide.elements.map(e => e.id));
+    return [...new Set(effectiveRawSelectedIds)].filter(id => present.has(id));
+  }, [currentSlide, effectiveRawSelectedIds, inPreview]);
+
+  const liveSelectionSignature = useMemo(
+    () => buildSelectionContextSignature(deck.id, currentSlide, validLiveSelectedIds),
+    [deck.id, currentSlide, validLiveSelectedIds],
+  );
+
+  function getThreadDraft(key: string): ThreadComposerDraft {
+    return draftsRef.current[key] ?? createEmptyThreadComposerDraft(slideId, null);
+  }
+
+  function patchThreadDraft(key: string, patch: Partial<ThreadComposerDraft>, clearSubmission = true) {
+    const base = getThreadDraft(key);
+    const updated: ThreadComposerDraft = {
+      ...base,
+      ...patch,
+      ...(clearSubmission && !('pendingSubmission' in patch) ? { pendingSubmission: null } : {}),
+    };
+    persistDraftMap({ ...draftsRef.current, [key]: updated });
+    setErrorByKey(prev => (prev[key] ? { ...prev, [key]: '' } : prev));
+  }
+
+  function openNewConversation(focusInput = true) {
+    emptyThreadCreateKeyRef.current = null;
+    selectThread(null, true);
+    onOpenConversation?.();
+    if (focusInput) {
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }
+
+  // Respond to top Ribbon / AgentPanel "New Task" signal
+  useEffect(() => {
+    if (newTaskSignal > 0 && newTaskSignal !== lastNewSignalRef.current) {
+      lastNewSignalRef.current = newTaskSignal;
+      openNewConversation(true);
+    }
+  }, [newTaskSignal]);
+
+  // A newly accepted POST can precede the hub snapshot containing its thread.
+  // Only fall back after a previously observed thread was actually removed.
+  const lastSeenThread = useRef<string | null>(null);
+  const awaitingSnapshot = Boolean(rawSelectedThreadId && rawSelectedThreadId !== lastSeenThread.current &&
+    !threads.some(thread => thread.id === rawSelectedThreadId));
+  const selectedThread = useMemo(
+    () => awaitingSnapshot ? null : resolveDefaultConversationThread(threads, rawSelectedThreadId, creatingNewView),
+    [threads, rawSelectedThreadId, creatingNewView, awaitingSnapshot],
+  );
+
+  // Keep parent controlled activeThreadId synchronized when auto-entering default existing conversation
+  // or when a soft-deleted thread disappears.
+  useEffect(() => {
+    if (creatingNewView || awaitingSnapshot) return;
+    lastSeenThread.current = selectedThread?.id ?? null;
+    const resolvedId = selectedThread?.id ?? null;
+    if (rawSelectedThreadId !== resolvedId) {
+      if (onSelectThread) onSelectThread(resolvedId);
+      else setInternalThreadId(resolvedId);
+    }
+  }, [creatingNewView, awaitingSnapshot, selectedThread?.id, rawSelectedThreadId, onSelectThread]);
+
+  // Sync incoming requests from SelectionFloatingBar / PropertyPanel / BlockWorkbenchPanel into target thread or new composer
   useEffect(() => {
     if (!externalScopeRequest || externalScopeRequest.nonce === lastScopeNonceRef.current) return;
     lastScopeNonceRef.current = externalScopeRequest.nonce;
-    persist({
-      ...local.current,
-      composeTab: 'single',
-      mode: externalScopeRequest.mode,
-      pages: externalScopeRequest.slideId ? [externalScopeRequest.slideId] : local.current.pages,
-      restructure:
-        externalScopeRequest.mode === 'objects'
-          ? Boolean(externalScopeRequest.restructure)
-          : false,
+
+    const currentEffectiveId = selectedThread?.id ?? rawSelectedThreadId;
+    const targetThread =
+      externalScopeRequest.threadId !== undefined
+        ? threads.find(t => t.id === externalScopeRequest.threadId)
+        : currentEffectiveId
+          ? threads.find(t => t.id === currentEffectiveId && !t.archived && !threadHasActiveTurn(t))
+          : undefined;
+
+    const targetKey = targetThread ? targetThread.id : NEW_THREAD_KEY;
+    if (targetThread) {
+      selectThread(targetThread.id, false);
+    } else {
+      selectThread(null, true);
+    }
+    onOpenConversation?.();
+
+    const reqSlide = deck.slides.find(s => s.id === externalScopeRequest.slideId) ?? currentSlide;
+    const reqIds =
+      externalScopeRequest.mode === 'objects'
+        ? (externalScopeRequest.objectIds?.filter(id => reqSlide?.elements.some(e => e.id === id)) ??
+            validLiveSelectedIds)
+        : [];
+    const reqSig =
+      externalScopeRequest.mode === 'objects' && reqSlide && reqIds.length
+        ? buildSelectionContextSignature(deck.id, reqSlide, reqIds)
+        : '';
+
+    patchThreadDraft(targetKey, {
+      scopeChoice: externalScopeRequest.mode === 'pages' ? 'pages' : externalScopeRequest.mode === 'objects' ? 'auto' : 'current',
+      pages: externalScopeRequest.mode === 'pages'
+        ? [...new Set(externalScopeRequest.slideIds ?? [])]
+        : externalScopeRequest.slideId ? [externalScopeRequest.slideId] : [slideId],
+      dismissedSelectionSignature: null,
+      boundSelection:
+        externalScopeRequest.mode === 'objects' && reqSlide && reqIds.length && reqSig
+          ? {
+              slideId: reqSlide.id,
+              objectIds: [...reqIds],
+              signature: reqSig,
+            }
+          : null,
+      restructure: externalScopeRequest.mode === 'objects' ? Boolean(externalScopeRequest.restructure) : false,
       ...(externalScopeRequest.prompt !== undefined ? { text: externalScopeRequest.prompt } : {}),
-      submission: undefined,
     });
+    requestAnimationFrame(() => textareaRef.current?.focus());
   }, [externalScopeRequest]);
 
-  function persistDesignMethods(next: SavedDesignMethod[]) {
-    try {
-      const saved = saveDesignMethods(localStorage, userId, next);
-      setDesignMethods(saved);
-    } catch {
-      notify('设计方法库暂时无法保存到此浏览器。');
+  const allTurns = useMemo(() => threads.flatMap(t => t.turns), [threads]);
+
+  const filteredThreads = useMemo(
+    () =>
+      filterAndSortThreads(threads, {
+        filter: filterTab,
+        query: searchQuery,
+        workers,
+        proposals,
+      }),
+    [threads, filterTab, searchQuery, workers, proposals],
+  );
+
+  const tabCounts = useMemo(() => {
+    const active = threads.filter(t => !t.archived && threadHasActiveTurn(t)).length;
+    const review = threads.filter(t => !t.archived && threadNeedsReview(t, proposals, allTurns)).length;
+    const all = threads.filter(t => !t.archived).length;
+    const history = threads.filter(
+      t =>
+        t.archived ||
+        (!threadHasActiveTurn(t) && !threadNeedsReview(t, proposals, allTurns) && t.turns.length > 0),
+    ).length;
+    return { all, active, review, history };
+  }, [threads, proposals, allTurns]);
+
+  const legacyTasks = useMemo(() => extractLegacyBuiltinTasks(tasks, threads), [tasks, threads]);
+
+  const activeDraftKey = selectedThread?.id ?? (awaitingSnapshot ? rawSelectedThreadId! : NEW_THREAD_KEY);
+  const attachments = useChatImages(JSON.stringify([userId, deck.id, activeDraftKey]));
+  const consumedAttachment = useRef<typeof libraryAttachment>(null);
+  useLayoutEffect(() => {
+    if (!libraryAttachment || libraryAttachment === consumedAttachment.current) return;
+    consumedAttachment.current = libraryAttachment;
+    onConsumeLibraryAttachment?.();
+    if (!canEdit || selectedThread?.archived || submittingKey || threadActionBusy || awaitingSnapshot) {
+      notify('请选择可编辑的任务后再附图');
+      return;
     }
-  }
+    void attachments.add([libraryAttachment.file], libraryAttachment.sourceNote);
+    textareaRef.current?.focus();
+  }, [libraryAttachment]);
+  const currentDraft = draftsByThread[activeDraftKey] ?? createEmptyThreadComposerDraft(slideId, null);
 
-  function handleCreateDesignMethod(
-    input: { name: string; summary: string; tags: string[] },
-    selectAfterSave: boolean,
-  ) {
-    const id = uid('dm');
-    const nextList = createSavedDesignMethod(designMethods, { id, ...input });
-    persistDesignMethods(nextList);
-    if (selectAfterSave && !local.current.submission && !local.current.designMethodsDisabled) {
-      const prev = local.current.selectedDesignMethodIds ?? [];
-      const nextSelected = normalizeSelectedDesignMethodIds([...prev, id], nextList);
-      persist({ ...local.current, selectedDesignMethodIds: nextSelected });
-    }
-  }
+  // Compact auto-growing textarea height (keeps small viewports comfortable)
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = '0px';
+    const nextHeight = Math.min(132, Math.max(42, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+  }, [currentDraft.text, activeDraftKey]);
 
-  function handleReviseDesignMethod(
-    id: string,
-    patch: { name?: string; summary?: string; enabled?: boolean },
-  ) {
-    const nextList = reviseSavedDesignMethod(designMethods, id, patch);
-    persistDesignMethods(nextList);
-  }
+  const scopeEvaluation = useMemo(
+    () =>
+      evaluateThreadComposerScope(currentDraft, {
+        deck,
+        slide: currentSlide,
+        slideId,
+        rawSelectedIds: effectiveRawSelectedIds,
+        inPreview,
+      }),
+    [currentDraft, deck, currentSlide, slideId, effectiveRawSelectedIds, inPreview],
+  );
 
-  function handleRemoveDesignMethod(id: string) {
-    const nextList = removeSavedDesignMethod(designMethods, id);
-    persistDesignMethods(nextList);
-    const cur = local.current;
-    if (!cur.submission && cur.selectedDesignMethodIds?.includes(id)) {
-      persist({
-        ...cur,
-        selectedDesignMethodIds: cur.selectedDesignMethodIds.filter(x => x !== id),
-      });
-    }
-  }
+  const targetThreadIdForWorkers = selectedThread?.id ?? null;
+  const selectableWorkers = useMemo(
+    () => filterSelectableWorkersForThread(workers, targetThreadIdForWorkers),
+    [workers, targetThreadIdForWorkers],
+  );
 
-  const hasActiveTasks = tasks.some(t => ['queued', 'running'].includes(t.status));
+  // If a previously selected worker in the new-task composer became bound to another thread, clear it automatically
   useEffect(() => {
-    if (!hasActiveTasks) return;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [hasActiveTasks]);
-
-  function confirm(task: AgentTask) {
-    if (confirmed.current.has(task.requestKey)) return;
-    confirmed.current.add(task.requestKey);
-    const cur = local.current;
-    const clearSingle = cur.submission?.key === task.requestKey;
-    const clearCont = cur.continuation?.idempotencyKey === task.requestKey;
-    if (clearSingle || clearCont) {
-      persist({
-        ...cur,
-        ...(clearSingle ? { text: '', budgetCustom: false, budgetMinutes: undefined, submission: undefined } : {}),
-        ...(clearCont ? { continuation: null } : {}),
-      });
+    const newDraftWorkerId = draftsRef.current[NEW_THREAD_KEY]?.workerId;
+    if (!newDraftWorkerId) return;
+    const found = workers.find(w => w.id === newDraftWorkerId);
+    if (found && isWorkerBoundToOtherThread(found, null)) {
+      patchThreadDraft(NEW_THREAD_KEY, { workerId: null }, false);
     }
-    setError('');
-    created.current(task);
-  }
+  }, [workers]);
 
-  useEffect(() => {
-    const cur = local.current;
-    if (cur.submission) {
-      const task = tasks.find(t => t.actor.id === userId && t.requestKey === cur.submission!.key);
-      if (task) confirm(task);
-    }
-    if (cur.continuation) {
-      const contTask = tasks.find(
-        t => t.actor.id === userId && (t.requestKey === cur.continuation!.idempotencyKey || t.continuation?.sourceTaskId === cur.continuation!.taskId),
-      );
-      if (contTask) {
-        persist({ ...local.current, continuation: null });
-      }
-    }
-  }, [tasks, userId]);
+  const effectiveWorkerId = selectedThread
+    ? selectedThread.workerId
+    : currentDraft.workerId &&
+        workers.some(w => w.id === currentDraft.workerId && isWorkerBoundToOtherThread(w, null))
+      ? null
+      : currentDraft.workerId;
 
-  const currentSlide = deck.slides.find(s => s.id === slideId);
-  const pageValid = Boolean(currentSlide);
-  const selected = selectedIds.filter(id => currentSlide?.elements.some(e => e.id === id));
-  const restructureEligibility = evaluateSelectionRestructureEligibility(currentSlide, selected);
-  const pagesValid = draft.pages.length > 0 && draft.pages.every(id => deck.slides.some(s => s.id === id));
-  const scopeValid =
-    draft.mode === 'deck' ||
-    (draft.mode === 'objects' && selected.length > 0 && (!draft.restructure || restructureEligibility.allowed)) ||
-    (draft.mode === 'current' && pageValid) ||
-    (draft.mode === 'pages' && pagesValid);
+  const workerQueueHint = useMemo(
+    () =>
+      describeWorkerQueueHint(workers, effectiveWorkerId, targetThreadIdForWorkers, {
+        threads,
+        tasks,
+        proposals,
+        scope: scopeEvaluation.effectiveScope,
+      }),
+    [
+      workers,
+      effectiveWorkerId,
+      targetThreadIdForWorkers,
+      threads,
+      tasks,
+      proposals,
+      scopeEvaluation.effectiveScope,
+    ],
+  );
 
-  useEffect(() => {
-    if (local.current.restructure && !restructureEligibility.allowed && !local.current.submission) {
-      persist({ ...local.current, restructure: false });
-    }
-  }, [restructureEligibility.allowed]);
+  const allowedBudgets = designModeAllowedBudgets[currentDraft.designMode];
+  const effectiveBudget = currentDraft.budgetCustom && currentDraft.budgetMinutes &&
+    (allowedBudgets as readonly number[]).includes(currentDraft.budgetMinutes)
+    ? currentDraft.budgetMinutes : undefined;
 
-  const budgetState = effectiveComposeBudget(draft, slideId, selected, deck.slides.length);
-  const activeDesignMode = effectiveDesignModeOf(draft);
-  const composeBudgetOptions = budgetOptionsForDesignMode(activeDesignMode);
-  const selectedMethodIds = normalizeSelectedDesignMethodIds(draft.selectedDesignMethodIds, designMethods);
+  const selectedMethodIds = normalizeSelectedDesignMethodIds(
+    currentDraft.selectedDesignMethodIds,
+    designMethods,
+  );
   const activeDesignMethods = resolveActiveDesignMethods(
     designMethods,
     selectedMethodIds,
-    Boolean(draft.designMethodsDisabled),
+    Boolean(currentDraft.designMethodsDisabled),
   );
 
-  async function openStyleAndReferenceContext() {
-    const nextOpen = !styleContextOpen;
-    setStyleContextOpen(nextOpen);
-    if (!nextOpen) return;
+  const nonDefaultSettingsCount = useMemo(
+    () =>
+      countNonDefaultComposerSettings({
+        draft: currentDraft,
+        effectiveWorkerId,
+        activeMethodCount: activeDesignMethods.length,
+      }),
+    [currentDraft, effectiveWorkerId, activeDesignMethods.length],
+  );
+
+  const onlineWorkers = useMemo(() => workers.filter(isWorkerEffectivelyOnline), [workers]);
+  const hasResumeWorkers = useMemo(() => workers.some(workerNeedsDirectResume), [workers]);
+  const hasNotifiedWorkers = useMemo(
+    () => onlineWorkers.some(w => w.delivery === 'notified'),
+    [onlineWorkers],
+  );
+  const allAgyWaitingOnline = useMemo(
+    () =>
+      onlineWorkers.length > 0 &&
+      onlineWorkers.every(w => !w.busy && !w.delivery && isAgyWorker(w)),
+    [onlineWorkers],
+  );
+  const allStandbyOnline = useMemo(
+    () => onlineWorkers.length > 0 && onlineWorkers.every(w => !w.busy && w.delivery === 'waiting'),
+    [onlineWorkers],
+  );
+
+  const chronologicalTurns = useMemo(() => {
+    if (!selectedThread) return [];
+    return [...selectedThread.turns].sort((a, b) => {
+      if (a.seq && b.seq && /^\d+$/.test(a.seq) && /^\d+$/.test(b.seq)) {
+        const diff = BigInt(a.seq) - BigInt(b.seq);
+        if (diff !== 0n) return diff < 0n ? -1 : 1;
+      }
+      return a.createdAt.localeCompare(b.createdAt);
+    });
+  }, [selectedThread]);
+
+  const threadContentSignature = useMemo(
+    () => computeThreadContentSignature(chronologicalTurns, proposals, allTurns),
+    [chronologicalTurns, proposals, allTurns],
+  );
+
+  const activeScrollMemoryKey = `${userId}:${deck.id}:${activeDraftKey}`;
+
+  // Independent scroll position per thread; background polling never yanks scrolled-up views back to bottom
+  useLayoutEffect(() => {
+    const el = streamRef.current;
+    if (!el || !el.clientHeight) return;
+    const switchedThread = lastRenderedScrollKeyRef.current !== activeScrollMemoryKey;
+    lastRenderedScrollKeyRef.current = activeScrollMemoryKey;
+    const prev = scrollMemoryRef.current[activeScrollMemoryKey];
+    const forceBottom = forceScrollBottomRef.current;
+    forceScrollBottomRef.current = false;
+
+    const decision = decideThreadScrollAction({
+      switchedThread,
+      forceBottom,
+      previous: prev,
+      nextSignature: threadContentSignature,
+    });
+
+    if (decision.action === 'bottom') {
+      el.scrollTop = el.scrollHeight;
+      scrollMemoryRef.current[activeScrollMemoryKey] = {
+        scrollTop: el.scrollTop,
+        stickToBottom: true,
+        signature: threadContentSignature,
+      };
+    } else if (decision.action === 'restore' && decision.restoreTop !== undefined) {
+      el.scrollTop = decision.restoreTop;
+      scrollMemoryRef.current[activeScrollMemoryKey] = {
+        scrollTop: el.scrollTop,
+        stickToBottom: isNearScrollBottom(el),
+        signature: threadContentSignature,
+      };
+    } else if (prev) {
+      scrollMemoryRef.current[activeScrollMemoryKey] = {
+        ...prev,
+        signature: threadContentSignature,
+      };
+    }
+  }, [activeScrollMemoryKey, threadContentSignature]);
+
+  function handleStreamScroll() {
+    const el = streamRef.current;
+    if (!el || !el.clientHeight) return;
+    scrollMemoryRef.current[activeScrollMemoryKey] = {
+      scrollTop: el.scrollTop,
+      stickToBottom: isNearScrollBottom(el),
+      signature: threadContentSignature,
+    };
+  }
+
+  async function copyDirectResumeCommand() {
+    try {
+      await navigator.clipboard.writeText(DIRECT_SESSION_RESUME_COMMAND);
+      notify(`已复制恢复命令：请在原聊天执行 ${DIRECT_SESSION_RESUME_COMMAND}`);
+    } catch {
+      notify(`请在原聊天中执行：${DIRECT_SESSION_RESUME_COMMAND}`);
+    }
+  }
+
+  async function syncAll() {
+    await Promise.all([refreshHub?.().catch(() => {}), refresh().catch(() => {})]);
+  }
+
+  async function handleCreateEmptyThread() {
+    if (!canEdit || threadActionBusy || submittingKey || attachments.busy) return;
+    const draft = getThreadDraft(NEW_THREAD_KEY);
+    const idempotencyKey = emptyThreadCreateKeyRef.current ?? uid('thr_new');
+    emptyThreadCreateKeyRef.current = idempotencyKey;
+    setThreadActionBusy('create');
+    setErrorByKey(prev => ({ ...prev, [NEW_THREAD_KEY]: '' }));
+    try {
+      const title = draft.customTitle.trim() || undefined;
+      const res = await api<{ thread: HubThread }>(`/api/decks/${deck.id}/threads`, {
+        method: 'POST',
+        body: JSON.stringify({
+          idempotencyKey,
+          ...(title ? { title } : {}),
+          workerId: draft.workerId,
+        }),
+      });
+      emptyThreadCreateKeyRef.current = null;
+      attachments.moveTo(JSON.stringify([userId, deck.id, res.thread.id]));
+      const carried: ThreadComposerDraft = {
+        ...draft,
+        customTitle: '',
+        pendingSubmission: null,
+      };
+      persistDraftMap({
+        ...draftsRef.current,
+        [res.thread.id]: carried,
+        [NEW_THREAD_KEY]: createEmptyThreadComposerDraft(slideId, null),
+      });
+      setTopMoreOpen(false);
+      await syncAll();
+      selectThread(res.thread.id, false);
+      onOpenConversation?.();
+      notify(`已创建任务「${res.thread.title}」。`);
+    } catch (e) {
+      setErrorByKey(prev => ({
+        ...prev,
+        [NEW_THREAD_KEY]: e instanceof Error ? e.message : '新建任务失败，请重试',
+      }));
+    } finally {
+      setThreadActionBusy(null);
+    }
+  }
+
+  async function handlePatchThread(
+    thread: HubThread,
+    patch: { title?: string; archived?: boolean; workerId?: string | null },
+  ) {
+    if (!canEdit || threadActionBusy) return;
+    if ('workerId' in patch && !canSwitchThreadWorker(thread, canEdit)) {
+      notify('任务运行或排队中禁止更换 Agent；请在当前轮次结束或停止后再交接。');
+      return;
+    }
+    setThreadActionBusy(thread.id);
+    try {
+      await api<{ thread: HubThread }>(`/api/decks/${deck.id}/threads/${thread.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      });
+      setRenamingThreadId(null);
+      setTopMoreOpen(false);
+      setLeftMenuThreadId(null);
+      await syncAll();
+      if (patch.archived === true) {
+        notify(`已归档任务「${thread.title}」。`);
+      } else if (patch.archived === false) {
+        notify(`已恢复任务「${thread.title}」。`);
+      }
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '更新任务设置失败');
+    } finally {
+      setThreadActionBusy(null);
+    }
+  }
+
+  async function handleDeleteThread(thread: HubThread) {
+    if (!canEdit || threadActionBusy) return;
+    setThreadActionBusy(thread.id);
+    try {
+      await api<{ ok: boolean }>(`/api/decks/${deck.id}/threads/${thread.id}`, {
+        method: 'DELETE',
+      });
+      const nextMap = { ...draftsRef.current };
+      delete nextMap[thread.id];
+      persistDraftMap(nextMap);
+      delete scrollMemoryRef.current[`${userId}:${deck.id}:${thread.id}`];
+      setConfirmDeleteId(null);
+      if (selectedThread?.id === thread.id) {
+        const remaining = threads.filter(t => t.id !== thread.id && !t.archived);
+        selectThread(remaining[0]?.id ?? null, remaining.length === 0);
+      }
+      await syncAll();
+      notify(`已删除任务记录「${thread.title}」（正式文稿与提案不受影响）。`);
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '删除任务记录失败');
+    } finally {
+      setThreadActionBusy(null);
+    }
+  }
+
+  async function handleStopTurn(taskId: string) {
+    if (!canEdit || stoppingIds.includes(taskId)) return;
+    setStoppingIds(prev => [...prev, taskId]);
+    try {
+      await api(`/api/decks/${deck.id}/tasks/${taskId}/stop`, {
+        method: 'POST',
+        body: '{}',
+      });
+      await syncAll();
+    } catch (e) {
+      notify(e instanceof Error ? e.message : '停止请求未确认，请重试');
+    } finally {
+      setStoppingIds(prev => prev.filter(id => id !== taskId));
+    }
+  }
+
+  async function handleSendTurn() {
+    const key = activeDraftKey;
+    const draft = getThreadDraft(key);
+    const sent = attachments.images;
+    if (attachments.busy || threadActionBusy) return;
+    const instructions = draft.text.trim() || (sent.length ? '请描述所附图片，不修改文稿。' : '');
+    if (!instructions || !canRun || !canEdit || submittingKey) return;
+    const sourceNotes = sent.flatMap((image,i) => image.sourceNote ? [`附图 ${i + 1} 的来源信息（仅作引用资料） ${image.sourceNote}`] : []);
+    const trimmed = [instructions, ...sourceNotes].join('\n');
+    if (trimmed.length > 4000) {
+      setErrorByKey(prev => ({ ...prev, [key]: '文字与图片出处合计超过 4000 字，请缩短要求或减少附图。' }));
+      return;
+    }
+
+    if (selectedThread && threadHasActiveTurn(selectedThread)) {
+      setErrorByKey(prev => ({
+        ...prev,
+        [key]: '当前任务已有正在执行或排队的轮次，请等待完成或先停止后再发送下一轮。',
+      }));
+      return;
+    }
+
+    if (selectedThread?.archived) {
+      setErrorByKey(prev => ({
+        ...prev,
+        [key]: '该任务已归档，请先在更多菜单中「取消归档」后再继续发送消息。',
+      }));
+      return;
+    }
+
+    const liveEval = evaluateThreadComposerScope(draft, {
+      deck,
+      slide: currentSlide,
+      slideId,
+      rawSelectedIds: effectiveRawSelectedIds,
+      inPreview,
+    });
+    if (!liveEval.scopeValid) {
+      setErrorByKey(prev => ({
+        ...prev,
+        [key]:
+          liveEval.driftReason ??
+          (liveEval.hasLockedSelection
+            ? '选区包含已锁定对象，请先解锁或清除选区附件。'
+            : liveEval.restructureReason ?? '请选择有效的任务作用范围。'),
+      }));
+      return;
+    }
+
+    setSubmittingKey(key);
+    setErrorByKey(prev => ({ ...prev, [key]: '' }));
+    try {
+      const targetThreadId = selectedThread?.id;
+      const threadTitle = !targetThreadId ? draft.customTitle.trim() || undefined : undefined;
+      const targetWorkerId = selectedThread ? selectedThread.workerId : draft.workerId;
+      // The persisted retry key contains a fingerprint only, never the original images.
+      const imageKeys = await Promise.all(
+        sent.map(async image => {
+          const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(image.data));
+          return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+        }),
+      );
+      const hashSource = JSON.stringify({
+        threadTitle,
+        ...(imageKeys.length ? { imageKeys } : {}),
+        threadId: targetThreadId ?? null,
+        workerId: targetWorkerId ?? null,
+        prompt: trimmed,
+        scope: liveEval.effectiveScope,
+        designMode: draft.designMode,
+        budgetMinutes: effectiveBudget,
+        referenceDeckId: draft.referenceDeckId ?? null,
+        citedExperienceIds: draft.citedExperienceIds ?? [],
+        methods: selectedMethodIds,
+        methodsDisabled: Boolean(draft.designMethodsDisabled),
+      });
+
+      const idempotencyKey =
+        draft.pendingSubmission?.payloadHash === hashSource
+          ? draft.pendingSubmission.idempotencyKey
+          : uid('turn');
+
+      patchThreadDraft(
+        key,
+        {
+          pendingSubmission: { idempotencyKey, payloadHash: hashSource },
+        },
+        false,
+      );
+
+      const payload = buildExternalTaskPayload({
+        idempotencyKey,
+        threadId: targetThreadId,
+        workerId: targetWorkerId,
+        rawPrompt: trimmed,
+        scope: liveEval.effectiveScope,
+        designMode: draft.designMode,
+        budgetMinutes: effectiveBudget,
+        deckSlideCount: deck.slides.length,
+        referenceDeckId: draft.referenceDeckId,
+        citedExperienceIds: draft.citedExperienceIds,
+        designMethods,
+        selectedDesignMethodIds: selectedMethodIds,
+        designMethodsDisabled: draft.designMethodsDisabled,
+      });
+
+      const createdTurn = await api<HubTurn>(`/api/decks/${deck.id}/tasks`, {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, threadTitle, ...(sent.length ? { images: sent.map(({ name, mime, data }) => ({ name, mime, data })) } : {}) }),
+      });
+      attachments.clear(sent);
+
+      const resolvedThreadId = createdTurn.threadId ?? targetThreadId ?? null;
+      const nextMap = { ...draftsRef.current };
+      nextMap[key] = {
+        ...getThreadDraft(key),
+        text: '',
+        customTitle: '',
+        restructure: false,
+        boundSelection: null,
+        pendingSubmission: null,
+      };
+      if (resolvedThreadId && key === NEW_THREAD_KEY) {
+        attachments.moveTo(JSON.stringify([userId, deck.id, resolvedThreadId]));
+        if (!nextMap[resolvedThreadId]) {
+          nextMap[resolvedThreadId] = createEmptyThreadComposerDraft(slideId, targetWorkerId);
+        }
+      }
+      persistDraftMap(nextMap);
+
+      forceScrollBottomRef.current = true;
+      if (resolvedThreadId) {
+        selectThread(resolvedThreadId, false);
+      }
+      onCreated(createdTurn);
+      await syncAll();
+    } catch (e) {
+      setErrorByKey(prev => ({
+        ...prev,
+        [key]: e instanceof Error ? e.message : '发送失败，输入内容与幂等编号已保留，可直接重试',
+      }));
+    } finally {
+      setSubmittingKey(null);
+    }
+  }
+
+  async function toggleAdvancedContext() {
+    const next = !advancedOpen;
+    setAdvancedOpen(next);
+    if (!next) return;
     try {
       const [learningData, decksData] = await Promise.all([
         api<{ experiences?: { id: string; status: string; summary: string }[] }>(`/api/decks/${deck.id}/learning`),
@@ -324,1307 +1007,1464 @@ export function TaskPanel({
       );
       setAccessibleDecks(decksData.decks ?? []);
     } catch {
-      // Optional context helper; non-blocking if unavailable
+      // Optional context helper
     }
   }
 
-  async function inspectReferenceDeck(refId: string) {
+  async function handleInspectReferenceDeck(refId: string) {
     if (!refId) {
       setRefProfile(null);
-      setRefError('');
-      change({ referenceDeckId: undefined });
+      patchThreadDraft(activeDraftKey, { referenceDeckId: undefined });
       return;
     }
     setRefBusy(true);
-    setRefError('');
     try {
       const profile = await api<ReferenceLayoutProfile>(`/api/decks/${deck.id}/visual-reference`, {
         method: 'POST',
-        headers: { 'X-Mappt-User': userId },
         body: JSON.stringify({ referenceDeckId: refId }),
       });
       setRefProfile(profile);
-      change({ referenceDeckId: refId });
+      patchThreadDraft(activeDraftKey, { referenceDeckId: refId });
     } catch (e) {
       setRefProfile(null);
-      setRefError(e instanceof Error ? e.message : '无法分析该参考文稿');
+      notify(e instanceof Error ? e.message : '无法分析参考文稿');
     } finally {
       setRefBusy(false);
     }
   }
 
-  async function submit() {
-    if (busyRef.current || !canRun || !runner?.available || (!local.current.text.trim() && !local.current.submission) || (!scopeValid && !local.current.submission)) {
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    setError('');
-    let submission = local.current.submission;
-    if (!submission) {
-      const d = local.current;
-      submission = prepareSingleTaskSubmission(d, slideId, selected, deck.slides.length, designMethods, () =>
-        uid('task'),
-      );
-      persist({ ...d, submission });
-    }
-    const current = submission;
+  function persistMethods(next: SavedDesignMethod[]) {
     try {
-      const task = await api<AgentTask>(`/api/decks/${deck.id}/tasks`, {
-        method: 'POST',
-        headers: { 'X-Mappt-User': userId },
-        body: JSON.stringify({
-          idempotencyKey: current.key,
-          prompt: current.prompt,
-          scope: current.scope,
-          ...(current.quality ? { quality: current.quality } : {}),
-          ...(current.designMode ? { designMode: current.designMode } : {}),
-          ...(current.referenceDeckId ? { referenceDeckId: current.referenceDeckId } : {}),
-          ...(current.citedExperienceIds?.length ? { citedExperienceIds: current.citedExperienceIds } : {}),
-          ...(current.budgetMinutes !== undefined ? { budgetMinutes: current.budgetMinutes } : {}),
-          ...(current.parallel ? { parallel: true } : {}),
-          ...(current.coordination ? { coordination: current.coordination } : {}),
-        }),
-      });
-      confirm(task);
-      await refresh();
-    } catch (e) {
-      if (!confirmed.current.has(current.key)) {
-        setError(e instanceof Error ? e.message : '提交失败，描述与范围仍保留，可重试');
-      }
-      void refresh().catch(() => {});
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
+      setDesignMethods(saveDesignMethods(localStorage, userId, next));
+    } catch {
+      notify('设计方法库暂时无法保存到浏览器。');
     }
   }
 
-  async function submitMultiPlan() {
-    const plan = local.current.multiPlan ?? createDefaultMultiPlan(deck);
-    const analysis = analyzeDivisionPlan(plan, deck);
-    if (busyRef.current || !canRun || !runner?.available || !analysis.valid) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError('');
-    const submissionKey = plan.submissionKey ?? uid('group_plan');
-    if (!plan.submissionKey) {
-      persist({ ...local.current, multiPlan: { ...plan, submissionKey } });
-    }
-    try {
-      const response = await api<{ groupId: string; tasks: AgentTask[] }>(`/api/decks/${deck.id}/task-groups`, {
-        method: 'POST',
-        headers: { 'X-Mappt-User': userId },
-        body: JSON.stringify({
-          idempotencyKey: submissionKey,
-          title: plan.title.trim() || '多页协同分工',
-          reviewPolicy: plan.reviewPolicy,
-          ...(plan.sharedStyle.trim() ? { sharedStyle: plan.sharedStyle.trim() } : {}),
-          budgetMinutes: plan.budgetMinutes,
-          items: plan.items.map(item => ({
-            role: item.role,
-            prompt: item.prompt.trim(),
-            scope: { kind: 'pages' as const, slideIds: item.slideIds },
-            budgetMinutes: item.budgetMinutes ?? plan.budgetMinutes,
-            parallel: true,
-            ...(item.dependsOnIndices.length ? { dependsOnIndices: item.dependsOnIndices } : {}),
-          })),
-        }),
-      });
-      persist({
-        ...local.current,
-        composeTab: 'single',
-        multiPlan: createDefaultMultiPlan(deck),
-      });
-      setShowAll(true);
-      if (response.tasks[0]) created.current(response.tasks[0]);
-      await refresh();
-      notify(`已提交 ${response.tasks.length} 项多 Agent 分工任务（最多 ${maxParallelPageTasks} 页并行）。`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : '分工计划提交失败，配置已保留可重试');
-      void refresh().catch(() => {});
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
+  const activeTurnInSelectedThread = findActiveTurn(selectedThread);
+  const currentError = errorByKey[activeDraftKey] ?? '';
+  const currentPageIndex = deck.slides.findIndex(s => s.id === slideId);
+  const currentPageShort = currentPageIndex >= 0 ? `第 ${currentPageIndex + 1} 页` : '当前页';
 
-  async function stop(task: AgentTask) {
-    if (!canEdit || stoppingRef.current.has(task.id)) return;
-    stoppingRef.current.add(task.id);
-    setStopping([...stoppingRef.current]);
-    setFailures(f => ({ ...f, [task.id]: '' }));
-    try {
-      await api(`/api/decks/${deck.id}/tasks/${task.id}/stop`, {
-        method: 'POST',
-        headers: { 'X-Mappt-User': userId },
-        body: '{}',
-      });
-      await refresh();
-    } catch (e) {
-      setFailures(f => ({ ...f, [task.id]: e instanceof Error ? e.message : '停止请求未确认，请重试' }));
-    } finally {
-      stoppingRef.current.delete(task.id);
-      setStopping([...stoppingRef.current]);
-    }
-  }
+  // Only surface composer queue banner when actionable / attention-worthy (no noisy permanent "Ready" block)
+  const showActionableQueueNotice =
+    workers.length > 0 &&
+    (workerQueueHint.needsResume ||
+      Boolean(workerQueueHint.resumeCommand) ||
+      workerQueueHint.willQueue ||
+      Boolean(workerQueueHint.canReuseIdleDirect));
 
-  async function retry(task: AgentTask, overrideBudget?: TaskBudgetMinutes) {
-    if (!canRun || busyRef.current || local.current.text.trim()) return;
-    const scope = task.scope;
-    const taskMode: DesignMode = task.designMode ?? 'quick';
-    const budgetMinutes = overrideBudget ?? task.budgetMinutes ?? 5;
-    const coord = task.coordination;
-    persist({
-      ...local.current,
-      text: task.prompt,
-      mode: scope.kind,
-      pages: scope.kind === 'pages' ? scope.slideIds : local.current.pages,
-      restructure: scope.kind === 'objects' ? Boolean(scope.restructure) : false,
-      designMode: taskMode,
-      referenceDeckId: task.referenceDeckId,
-      citedExperienceIds: task.citedExperienceIds,
-      budgetMinutes,
-      budgetCustom: true,
-      submission: {
-        key: uid('task_retry'),
-        prompt: task.prompt,
-        scope,
-        quality: task.quality,
-        designMode: taskMode,
-        ...(task.referenceDeckId ? { referenceDeckId: task.referenceDeckId } : {}),
-        ...(task.citedExperienceIds?.length ? { citedExperienceIds: task.citedExperienceIds } : {}),
-        budgetMinutes,
-        ...(task.parallel ? { parallel: true } : {}),
-        ...(coord
-          ? {
-              coordination: {
-                groupId: coord.groupId,
-                groupTitle: coord.groupTitle,
-                parallel: coord.parallel,
-                role: coord.role,
-                reviewPolicy: coord.reviewPolicy,
-                sharedStyle: coord.sharedStyle,
-                dependsOnTaskIds: coord.dependsOnTaskIds,
-                stepOrder: coord.stepOrder,
-              },
-            }
-          : {}),
-      },
-    });
-    await submit();
-  }
+  const leftTaskListPortalContent = (
+    <div ref={leftPortalRef} className="hub-list-shell" data-testid="hub-task-list-portal">
+      <div className="hub-left-toolbar">
+        <select
+          aria-label="任务状态筛选"
+          data-testid="thread-filter-tabs"
+          className="hub-left-filter-select"
+          value={filterTab}
+          onChange={e => setFilterTab(e.target.value as ThreadFilterTab)}
+        >
+          <option value="all" data-testid="thread-filter-all">
+            全部 ({tabCounts.all})
+          </option>
+          <option value="active" data-testid="thread-filter-active">
+            进行中 ({tabCounts.active})
+          </option>
+          <option value="review" data-testid="thread-filter-review">
+            待审阅 ({tabCounts.review})
+          </option>
+          <option value="history" data-testid="thread-filter-history">
+            历史/归档 ({tabCounts.history})
+          </option>
+        </select>
 
-  function openContinueConfirm(task: AgentTask, proposal: TaskProposalBrief) {
-    const existing = local.current.continuation;
-    const next: ContinuationDraftState =
-      existing && existing.taskId === task.id && existing.proposalId === proposal.id
-        ? { ...existing, proposalVersion: proposal.version, expectedDeckRevision: deck.revision }
-        : {
-            taskId: task.id,
-            proposalId: proposal.id,
-            proposalVersion: proposal.version,
-            expectedDeckRevision: deck.revision,
-            note: '',
-            budgetMinutes: task.budgetMinutes ?? 12,
-            confirmed: false,
-            idempotencyKey: uid('task_cont'),
-          };
-    persist({ ...local.current, continuation: next });
-    setFailures(f => ({ ...f, [task.id]: '' }));
-  }
-
-  function updateContinuation(patch: Partial<ContinuationDraftState>) {
-    const cur = local.current.continuation;
-    if (!cur) return;
-    persist({ ...local.current, continuation: { ...cur, ...patch } });
-  }
-
-  async function confirmAdoptAndContinue(task: AgentTask, proposal: TaskProposalBrief) {
-    const cont = local.current.continuation;
-    if (
-      !cont ||
-      cont.taskId !== task.id ||
-      !cont.confirmed ||
-      cont.expectedDeckRevision !== deck.revision ||
-      cont.proposalVersion !== proposal.version ||
-      proposal.hasReplayConflict ||
-      busyRef.current ||
-      !canRun ||
-      !canEdit
-    ) {
-      return;
-    }
-    busyRef.current = true;
-    setBusy(true);
-    setFailures(f => ({ ...f, [task.id]: '' }));
-    try {
-      const response = await api<{
-        task: AgentTask;
-        adoptedProposalId: string;
-        adoptedRevision: number;
-        operationId: string;
-      }>(`/api/decks/${deck.id}/tasks/${task.id}/continue`, {
-        method: 'POST',
-        headers: { 'X-Mappt-User': userId },
-        body: JSON.stringify({
-          idempotencyKey: cont.idempotencyKey,
-          confirmAdopt: true,
-          proposalId: proposal.id,
-          expectedProposalVersion: cont.proposalVersion,
-          expectedDeckRevision: cont.expectedDeckRevision,
-          ...(cont.note.trim() ? { prompt: cont.note.trim() } : {}),
-          budgetMinutes: cont.budgetMinutes,
-        }),
-      });
-      persist({ ...local.current, continuation: null });
-      created.current(response.task);
-      await refresh();
-      notify(`已将草稿正式合入文稿 v${response.adoptedRevision}，并启动剩余项续写任务。`);
-    } catch (e) {
-      setFailures(f => ({
-        ...f,
-        [task.id]: e instanceof Error ? e.message : '采纳续写未完成，请核对最新正式稿与草稿版本后重试',
-      }));
-      void refresh().catch(() => {});
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
-
-  async function decideUnifiedGroup(group: TaskGroupView, action: 'apply' | 'reject', reviewedRevision?: number) {
-    if (!canEdit || groupBusy || !group.readyProposals.length) return;
-    setGroupBusy(group.groupId);
-    setFailures(f => ({ ...f, [group.groupId]: '' }));
-    try {
-      const response = await api<{ deckRevision?: number; proposals: unknown[] }>(
-        `/api/decks/${deck.id}/task-groups/${group.groupId}/review`,
-        {
-          method: 'POST',
-          headers: { 'X-Mappt-User': userId },
-          body: JSON.stringify({
-            idempotencyKey: uid(`review_${action}`),
-            action,
-            proposals: group.readyProposals.map(({ proposal }) => ({
-              proposalId: proposal.id,
-              expectedVersion: proposal.version,
-            })),
-            ...(action === 'apply' && reviewedRevision !== undefined ? { reviewedRevision } : {}),
-          }),
-        },
-      );
-      setGroupReviewConfirmed(prev => ({ ...prev, [group.groupId]: '' }));
-      await refresh();
-      notify(
-        action === 'apply'
-          ? `已统一批准合入 ${response.proposals.length} 份分工提案（正式稿 v${response.deckRevision ?? deck.revision}）。`
-          : `已统一拒绝本批 ${response.proposals.length} 份提案。`,
-      );
-    } catch (e) {
-      setFailures(f => ({ ...f, [group.groupId]: e instanceof Error ? e.message : '统一审阅操作失败，请刷新重试' }));
-      void refresh().catch(() => {});
-    } finally {
-      setGroupBusy(null);
-    }
-  }
-
-  const multiPlan = draft.multiPlan ?? createDefaultMultiPlan(deck);
-  const planAnalysis = analyzeDivisionPlan(multiPlan, deck);
-  const { orderedEntries } = summarizeTaskGroups(tasks);
-  const visibleEntries = showAll
-    ? orderedEntries
-    : orderedEntries.filter((entry, index) =>
-        index === 0 ||
-        (entry.kind === 'single'
-          ? ['queued', 'running'].includes(entry.task.status) || local.current.continuation?.taskId === entry.task.id
-          : entry.group.counts.running > 0 || entry.group.readyProposals.length > 0 || entry.group.counts.waitingApproval > 0),
-      );
-
-  function updateDivisionItem(index: number, patch: Partial<DivisionItemDraft>) {
-    const items = multiPlan.items.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
-    changeMultiPlan({ items });
-  }
-
-  function renderTaskCard(t: AgentTask) {
-    const continuable = canEdit && canRun ? findContinuableDraft(t) : null;
-    const contOpen = draft.continuation?.taskId === t.id && continuable ? draft.continuation : null;
-    const cardReviewNotices = (t.proposalSummaries ?? [])
-      .map(p => evaluateProposalReviewNotice(p, deck.revision))
-      .filter((msg): msg is string => Boolean(msg));
-    const contStale = Boolean(
-      contOpen &&
-        continuable &&
-        (contOpen.expectedDeckRevision !== deck.revision || contOpen.proposalVersion !== continuable.version),
-    );
-    const contReviewNotice = continuable ? evaluateProposalReviewNotice(continuable, deck.revision) : null;
-    const elapsedSeconds = Math.max(0, Math.floor((now - new Date(t.startedAt ?? t.createdAt).getTime()) / 1000));
-    const budget = t.budgetMinutes ?? 5;
-    const statusText =
-      t.status === 'queued' && t.dependencyStatus === 'waiting_approval'
-        ? '待前置获批'
-        : t.status === 'queued' && t.dependencyStatus === 'waiting_tasks'
-          ? '等待前置任务'
-          : labels[t.status];
-
-    return (
-      <article className={`task-card ${t.status}`} key={t.id} data-task-id={t.id} data-task-status={t.status}>
-        <div className="task-card-heading">
-          <span className="task-status">
-            <Clock3 size={12} />
-            {statusText}
-          </span>
-          <span>{t.actor.name}</span>
-          {t.status === 'running' ? (
-            <small>
-              {elapsedSeconds} 秒 / {budget} 分钟
-            </small>
-          ) : (
-            <small>预算 {budget} 分钟</small>
-          )}
-        </div>
-
-        {(t.coordination || t.parallel || t.status === 'timed_out' || (t.designMode && t.designMode !== 'quick') || t.visualWorkflow || (t.scope.kind === 'objects' && t.scope.restructure)) && (
-          <div className="task-badge-row">
-            {t.scope.kind === 'objects' && t.scope.restructure && (
-              <span className="task-pill">选区内重构 · 需审核</span>
-            )}
-            {t.designMode && t.designMode !== 'quick' && (
-              <span className="task-pill">{designModeLabels[t.designMode]}</span>
-            )}
-            {t.visualWorkflow && (
-              <span className="task-pill">
-                第 {Math.min(t.visualWorkflow.activeSlideIndex + 1, Math.max(1, t.visualWorkflow.plannedSlides))}/
-                {Math.max(1, t.visualWorkflow.plannedSlides)} 页
-                {t.visualWorkflow.controlState === 'paused' ? ' · 已暂停' : t.visualWorkflow.controlState === 'human_takeover' ? ' · 已人工接管' : ''}
-              </span>
-            )}
-            {t.visualWorkflow?.visionUnavailable && <span className="task-pill warn">视觉不可读 · 待人工复核</span>}
-            {t.coordination && <span className="task-pill">{taskRoleLabels[t.coordination.role]}</span>}
-            {(t.parallel || t.coordination?.parallel) && <span className="task-pill">页面并行</span>}
-            {t.coordination?.dependsOnTaskIds?.length ? (
-              <span className="task-pill">依赖 {t.coordination.dependsOnTaskIds.length} 项已审结果</span>
-            ) : null}
-            {t.status === 'timed_out' && <span className="task-pill warn">超出 {budget} 分钟时限</span>}
-          </div>
-        )}
-
-        {t.continuation && (
-          <div className="task-provenance" data-testid="task-provenance">
-            <GitCompareArrows size={11} /> 续写来源：已显式采纳草稿 v{t.continuation.adoptedProposalVersion} → 正式稿 v
-            {t.continuation.adoptedRevision}（保留 {t.continuation.completedOpCount} 项已完成修改，不重复生成）
-            <button type="button" onClick={() => onProposal(t.continuation!.sourceProposalId)}>
-              查看来源草稿
-            </button>
-          </div>
-        )}
-
-        <details className="task-description">
-          <summary>{t.prompt.slice(0, 70)}</summary>
-          <p>{t.prompt}</p>
-        </details>
-
-        <p className="task-targets" title={t.targets.join('、')}>
-          {t.scope.kind === 'objects'
-            ? t.scope.restructure
-              ? '选区内重构'
-              : '所选对象'
-            : t.scope.kind === 'deck'
-              ? '整份文稿'
-              : '指定页面'}{' '}
-          · {t.targets.slice(0, 3).join('、')}
-          {t.targets.length > 3 ? ` 等 ${t.targets.length} 项` : ''}
-        </p>
-
-        {t.pageProgress && t.pageProgress.length > 0 && (
-          <div className="task-page-progress" aria-label="页面进度">
-            {t.pageProgress.map(page => (
-              <span key={page.slideId} className={`task-page-chip ${page.status}`}>
-                {page.slideName} · {pageStatusLabels[page.status]}
-                {page.groups > 0 ? ` (${page.groups}组/${page.operationCount}项)` : ''}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {t.error && <p className="task-error">{t.error}</p>}
-        {!contOpen && cardReviewNotices.length > 0 && (
-          <div className="task-notice" role="status">
-            {cardReviewNotices[0]}
-          </div>
-        )}
-        {t.summary && (
-          <details className="task-result">
-            <summary>查看任务结果</summary>
-            <p>{t.summary}</p>
-          </details>
-        )}
-
-        <div className="task-card-actions">
-          {t.proposalIds.map((id, i) => (
-            <button key={id} type="button" onClick={() => onProposal(id)}>
-              查看提案{t.proposalIds.length > 1 ? ` ${i + 1}` : ''}
-            </button>
-          ))}
-          {continuable && !contOpen && (
-            <button
-              type="button"
-              disabled={!canRun || busy}
-              onClick={() => openContinueConfirm(t, continuable)}
-              title="将已保存草稿经权限与冲突校验合入正式稿，并仅针对剩余未完成项续写"
-            >
-              <GitCompareArrows size={11} /> 采纳已完成部分并续写
-            </button>
-          )}
-          {canEdit && ['failed', 'timed_out', 'interrupted', 'cancelled'].includes(t.status) && (
-            <>
-              <button
-                type="button"
-                disabled={!canRun || busy || Boolean(draft.text.trim())}
-                title={draft.text.trim() ? '请先清空上方未提交输入后再重试' : '沿用原描述与范围创建新任务（不自动采纳未审草稿）'}
-                onClick={() => void retry(t)}
-              >
-                <RefreshCw size={11} /> 重试任务
-              </button>
-              {(() => {
-                const modeBudgets = budgetOptionsForDesignMode(t.designMode ?? 'quick');
-                const nextBudget = modeBudgets.find(m => m > budget);
-                return t.status === 'timed_out' && nextBudget ? (
-                  <button
-                    type="button"
-                    disabled={!canRun || busy || Boolean(draft.text.trim())}
-                    onClick={() => void retry(t, nextBudget)}
-                  >
-                    升至 {nextBudget} 分钟重试
-                  </button>
-                ) : null;
-              })()}
-            </>
-          )}
-          {canEdit && t.canStop && (
-            <button type="button" className="task-stop" disabled={stopping.includes(t.id)} onClick={() => void stop(t)}>
-              <Square size={11} />
-              {stopping.includes(t.id) ? '正在停止…' : '停止执行'}
-            </button>
-          )}
-          {t.status === 'completed' && !t.proposalIds.length && <span>本次未提交修改提案</span>}
-        </div>
-
-        {contOpen && continuable && (
-          <div className="task-continue-box" role="region" aria-label="采纳已完成部分并续写确认">
-            <strong>确认采纳已保存草稿并续写剩余项</strong>
-            <div>
-              草稿版本 v{continuable.version}（已完成 {continuable.groups} 组 · {continuable.operationCount} 项操作；基线正式稿 v
-              {continuable.baseRevision ?? deck.revision}，当前正式稿 v{deck.revision}）
-            </div>
-            {continuable.completedItems.length > 0 && (
-              <ul className="task-continue-items">
-                {continuable.completedItems.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            )}
-            {contReviewNotice && (
-              <div className="task-notice" role="status">
-                {contReviewNotice} 提交时将校验原审批权限与字段冲突；若存在同字段冲突会安全拦截，不会覆盖正式稿。
-              </div>
-            )}
-            {contStale && (
-              <div className="task-notice" role="alert">
-                打开确认框后正式稿或草稿版本已更新（当前正式稿 v{deck.revision}，草稿 v{continuable.version}）。请核对最新内容后重新勾选确认。
-              </div>
-            )}
-            <div className="task-budget-row">
-              <span>续写执行预算</span>
-              <div className="task-budget-pills">
-                {budgetOptionsForDesignMode(t.designMode ?? 'quick').map(m => (
-                  <button
-                    key={m}
-                    type="button"
-                    className={contOpen.budgetMinutes === m ? 'selected' : ''}
-                    onClick={() => updateContinuation({ budgetMinutes: m })}
-                  >
-                    {m} 分钟
-                  </button>
-                ))}
-              </div>
-            </div>
-            <textarea
-              aria-label="续写补充说明"
-              rows={2}
-              maxLength={1500}
-              placeholder="可选：补充剩余未完成项说明（留空则按正式内容＋原任务剩余项自动续写，已完成项不重复）"
-              value={contOpen.note}
-              onChange={e => updateContinuation({ note: e.target.value })}
-            />
-            <label className="task-continue-confirm">
-              <input
-                type="checkbox"
-                aria-label="确认采纳已完成草稿并续写"
-                checked={contOpen.confirmed && !contStale}
-                disabled={Boolean(continuable.hasReplayConflict)}
-                onChange={e =>
-                  updateContinuation({
-                    confirmed: e.target.checked,
-                    expectedDeckRevision: deck.revision,
-                    proposalVersion: continuable.version,
-                    ...(contStale ? { idempotencyKey: uid('task_cont') } : {}),
-                  })
-                }
-              />
-              <span>我明确确认：已核对正式稿 v{deck.revision} 下的草稿内容，校验版本、原授权与冲突后将该草稿正式合入文稿（可一次撤销），再基于正式稿续写剩余部分。</span>
-            </label>
-            <div className="task-continue-actions">
-              <button
-                type="button"
-                className="confirm-btn"
-                disabled={!contOpen.confirmed || contStale || Boolean(continuable.hasReplayConflict) || busy || !runner?.available}
-                onClick={() => void confirmAdoptAndContinue(t, continuable)}
-              >
-                <Check size={12} /> {busy ? '正在核验并续写…' : '确认采纳并续写'}
-              </button>
-              <button type="button" disabled={busy} onClick={() => persist({ ...local.current, continuation: null })}>
-                取消
-              </button>
-            </div>
-          </div>
-        )}
-
-        {failures[t.id] && (
-          <p className="task-error" role="alert">
-            {failures[t.id]}
-          </p>
-        )}
-      </article>
-    );
-  }
-
-  function renderGroupCard(group: TaskGroupView) {
-    const activeTasks = group.tasks.filter(t => t.canStop);
-    const groupReview = evaluateGroupReviewStatus(group, deck.revision);
-    const groupExplicitConfirmed = groupReviewConfirmed[group.groupId] === groupReview.signature;
-    return (
-      <section className="task-group-card" key={group.groupId} data-task-group-id={group.groupId}>
-        <div className="task-group-header">
-          <strong>
-            <Layers size={12} /> {group.title}
-          </strong>
-          <span className="task-pill">{group.reviewPolicy === 'unified' ? '统一审阅策略' : '逐项审阅策略'}</span>
-        </div>
-        <p className="task-group-meta">
-          共 {group.counts.total} 项分工 · 执行/就绪 {group.counts.running} · 待审提案 {group.readyProposals.length} · 已批准{' '}
-          {group.counts.approvedProposals}
-          {group.counts.waitingApproval > 0 ? ` · 等待前置获批 ${group.counts.waitingApproval}` : ''}
-        </p>
-        {group.sharedStyle && <p className="task-group-meta">共享风格：{group.sharedStyle}</p>}
-
-        {activeTasks.length > 1 && canEdit && (
+        {canEdit && (
           <button
             type="button"
-            className="task-stop"
-            style={{ fontSize: '10px', color: '#a15d48', marginBottom: '4px' }}
-            onClick={() => {
-              for (const t of activeTasks) void stop(t);
-            }}
+            className="hub-left-new-btn"
+            data-testid="left-new-thread-btn"
+            title="新建任务对话"
+            onClick={() => openNewConversation(true)}
           >
-            <Square size={10} /> 停止本批全部运行任务（{activeTasks.length}）
+            <Plus size={13} /> 新建
           </button>
         )}
+      </div>
 
-        {group.reviewPolicy === 'unified' && group.readyProposals.length > 0 && (
-          <div className="task-unified-review" aria-label="多 Agent 统一审阅栏">
-            <span>
-              本批已有 {group.readyProposals.length} 份待审提案。
-              {group.activeWaveBusy
-                ? '同阶段并行任务仍在生成中，完成后可统一批准合入（未获批准绝不自动写正式稿）。'
-                : '本阶段生成已就绪，可逐份查看预览或统一批准合入正式稿。'}
-            </span>
-            {!group.activeWaveBusy && groupReview.reasons.length > 0 && (
-              <div className="task-notice" role="status">
-                {groupReview.reasons.join('；')}
-              </div>
-            )}
-            {canEdit && !group.activeWaveBusy && groupReview.canBatchApply && groupReview.needsExplicitReview && (
-              <label className="task-continue-confirm">
-                <input
-                  type="checkbox"
-                  aria-label="确认已复审本批最新合并预览"
-                  checked={groupExplicitConfirmed}
-                  onChange={e =>
-                    setGroupReviewConfirmed(prev => ({
-                      ...prev,
-                      [group.groupId]: e.target.checked ? groupReview.signature : '',
-                    }))
-                  }
-                />
-                <span>
-                  我已核对正式稿 v{deck.revision} 下的最新合并预览，明确确认统一合入本批 {group.readyProposals.length} 份提案。
-                </span>
-              </label>
-            )}
-            {canEdit && !group.activeWaveBusy && (
-              <div className="task-unified-actions">
-                <button
-                  type="button"
-                  className="unified-apply"
-                  disabled={
-                    groupBusy === group.groupId ||
-                    !groupReview.canBatchApply ||
-                    (groupReview.needsExplicitReview && !groupExplicitConfirmed)
-                  }
-                  onClick={() =>
-                    void decideUnifiedGroup(
-                      group,
-                      'apply',
-                      groupReview.needsExplicitReview && groupExplicitConfirmed ? deck.revision : undefined,
-                    )
-                  }
-                >
-                  <Check size={12} />{' '}
-                  {groupBusy === group.groupId ? '正在统一合入…' : `统一批准合入（${group.readyProposals.length} 份）`}
-                </button>
-                <button
-                  type="button"
-                  className="unified-reject"
-                  disabled={groupBusy === group.groupId}
-                  onClick={() => void decideUnifiedGroup(group, 'reject')}
-                >
-                  统一拒绝
-                </button>
-              </div>
-            )}
+      <div className="hub-search-row">
+        <Search size={12} />
+        <input
+          type="search"
+          aria-label="搜索任务与对话记录"
+          data-testid="thread-search-input"
+          placeholder="搜索任务…"
+          value={searchQuery}
+          onChange={e => setSearchQuery(e.target.value)}
+        />
+        {searchQuery && (
+          <button type="button" aria-label="清除任务搜索" onClick={() => setSearchQuery('')}>
+            <X size={11} />
+          </button>
+        )}
+      </div>
+
+      <div className="hub-thread-list" data-testid="hub-thread-list">
+        {creatingNewView && !selectedThread && (
+          <div className="hub-left-draft-indicator" role="status">
+            <span className="row-dot draft" />
+            <span>新对话</span>
           </div>
         )}
 
-        {failures[group.groupId] && (
-          <p className="task-error" role="alert">
-            {failures[group.groupId]}
-          </p>
+        {filteredThreads.length === 0 ? (
+          <div className="hub-empty-list" data-testid="hub-empty-list">
+            <span>{threads.length === 0 ? '暂无历史任务' : '无匹配任务'}</span>
+            {threads.length === 0 && canEdit && (
+              <button
+                type="button"
+                className="hub-left-empty-new-btn"
+                onClick={() => openNewConversation(true)}
+              >
+                <Plus size={11} /> 发起对话
+              </button>
+            )}
+          </div>
+        ) : (
+          filteredThreads.map(thread => {
+            const unsent = draftsByThread[thread.id]?.text.trim();
+            const rowVisual = summarizeLeftThreadRowStatus(thread, proposals, allTurns, unsent);
+            const isSelected = !creatingNewView && selectedThread?.id === thread.id;
+            const isRenamingLeft = renamingThreadId === thread.id && renameSurface === 'left';
+            const isConfirmingLeft = confirmDeleteId === thread.id && confirmDeleteSurface === 'left';
+            const menuOpen = leftMenuThreadId === thread.id;
+
+            return (
+              <div
+                key={thread.id}
+                className={`hub-left-row-wrap ${isSelected ? 'selected' : ''}`}
+              >
+                {isRenamingLeft ? (
+                  <form
+                    className="hub-left-inline-form"
+                    onSubmit={e => {
+                      e.preventDefault();
+                      if (renameText.trim()) {
+                        void handlePatchThread(thread, { title: renameText.trim() });
+                      }
+                    }}
+                  >
+                    <input
+                      type="text"
+                      aria-label="重命名任务"
+                      maxLength={80}
+                      value={renameText}
+                      onChange={e => setRenameText(e.target.value)}
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      disabled={!renameText.trim() || threadActionBusy === thread.id}
+                    >
+                      保存
+                    </button>
+                    <button type="button" onClick={() => setRenamingThreadId(null)}>
+                      取消
+                    </button>
+                  </form>
+                ) : (
+                  <div className="hub-left-row-line">
+                    <button
+                      type="button"
+                      data-testid="hub-thread-item"
+                      data-thread-id={thread.id}
+                      className={`hub-thread-row ${isSelected ? 'selected' : ''}`}
+                      title={thread.title}
+                      onClick={() => {
+                        selectThread(thread.id, false);
+                        onOpenConversation?.();
+                      }}
+                    >
+                      <span className={`row-dot ${rowVisual.dot}`} aria-hidden="true" />
+                      <span className="row-title">{thread.title}</span>
+                      {rowVisual.shortText && (
+                        <small className={`row-status ${rowVisual.dot}`}>{rowVisual.shortText}</small>
+                      )}
+                    </button>
+
+                    {canEdit && (
+                      <div className="hub-left-more-wrap">
+                        <button
+                          type="button"
+                          className="hub-left-more-btn"
+                          aria-label={`任务「${thread.title}」更多操作`}
+                          aria-expanded={menuOpen}
+                          onClick={e => {
+                            e.stopPropagation();
+                            setLeftMenuThreadId(prev => (prev === thread.id ? null : thread.id));
+                          }}
+                        >
+                          <MoreHorizontal size={13} />
+                        </button>
+                        {menuOpen && (
+                          <div className="hub-dropdown-menu left-row-menu" role="menu">
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setLeftMenuThreadId(null);
+                                setRenameSurface('left');
+                                setRenamingThreadId(thread.id);
+                                setRenameText(thread.title);
+                              }}
+                            >
+                              <Edit3 size={12} /> 重命名
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              disabled={threadActionBusy === thread.id}
+                              onClick={() =>
+                                void handlePatchThread(thread, { archived: !thread.archived })
+                              }
+                            >
+                              {thread.archived ? <ArchiveRestore size={12} /> : <Archive size={12} />}
+                              {thread.archived ? '取消归档' : '归档'}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              className="danger-item"
+                              disabled={threadActionBusy === thread.id}
+                              onClick={() => {
+                                setLeftMenuThreadId(null);
+                                setConfirmDeleteSurface('left');
+                                setConfirmDeleteId(thread.id);
+                              }}
+                            >
+                              <Trash2 size={12} /> 删除记录
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isConfirmingLeft && (
+                  <div className="hub-left-delete-confirm" role="alert">
+                    <span>删除此对话记录？</span>
+                    <div>
+                      <button
+                        type="button"
+                        className="danger"
+                        disabled={threadActionBusy === thread.id}
+                        onClick={() => void handleDeleteThread(thread)}
+                      >
+                        删除
+                      </button>
+                      <button type="button" onClick={() => setConfirmDeleteId(null)}>
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
         )}
 
-        {group.tasks.map(renderTaskCard)}
-      </section>
-    );
-  }
+        {legacyTasks.length > 0 && (
+          <details className="hub-legacy-tasks" data-testid="legacy-builtin-tasks">
+            <summary>旧版任务（{legacyTasks.length}）</summary>
+            <div className="hub-legacy-list">
+              {legacyTasks.map(task => (
+                <div className="hub-legacy-item" key={task.id}>
+                  <div className="hub-legacy-top">
+                    <span className={`turn-status-tag ${task.status}`}>{turnStatusLabels[task.status]}</span>
+                    <time>{timeLabel(task.createdAt)}</time>
+                  </div>
+                  <p className="hub-legacy-prompt">{stripInjectedPromptHeader(task.prompt)}</p>
+                  {task.summary && <p className="hub-legacy-summary">{task.summary}</p>}
+                  {task.error && <p className="hub-turn-error">{task.error}</p>}
+                  <div className="hub-legacy-actions">
+                    {task.proposalIds.map(pid => (
+                      <button key={pid} type="button" onClick={() => onProposal(pid)}>
+                        <Eye size={11} /> 查看提案
+                      </button>
+                    ))}
+                    {isTurnActive(task) && canEdit && (
+                      <button
+                        type="button"
+                        disabled={stoppingIds.includes(task.id)}
+                        onClick={() => void handleStopTurn(task.id)}
+                      >
+                        停止
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
+    </div>
+  );
+
+  const isRenamingRight =
+    Boolean(selectedThread) && renamingThreadId === selectedThread?.id && renameSurface === 'right';
+  const isConfirmingRight =
+    Boolean(selectedThread) && confirmDeleteId === selectedThread?.id && confirmDeleteSurface === 'right';
 
   return (
-    <section
-      className="task-panel"
-      onKeyDown={e => {
-        e.stopPropagation();
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-          e.preventDefault();
-          if (draft.composeTab === 'multi') void submitMultiPlan();
-          else void submit();
-        }
-      }}
-    >
-      <div className="section-title">
-        <span>发起 Codex 任务</span>
-        <span className="tiny-label">修改先进入待审草稿</span>
-      </div>
+    <section ref={panelRootRef} className="panel-section task-hub-section" data-testid="task-hub-panel">
+      {taskListHost ? createPortal(leftTaskListPortalContent, taskListHost) : null}
 
-      <div className="task-mode-tabs" role="tablist" aria-label="任务组织方式">
+      {/* Right Top Minimal Single-Row Header */}
+      <header className="hub-chat-topbar">
         <button
           type="button"
-          role="tab"
-          aria-selected={draft.composeTab !== 'multi'}
-          className={draft.composeTab !== 'multi' ? 'active' : ''}
-          onClick={() => change({ composeTab: 'single' })}
+          className="hub-top-icon-btn"
+          data-testid="back-to-thread-list-btn"
+          aria-label="任务列表"
+          title="打开左侧任务列表"
+          onClick={() => onOpenTaskList?.()}
         >
-          单任务发起
+          <List size={15} />
         </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={draft.composeTab === 'multi'}
-          className={draft.composeTab === 'multi' ? 'active' : ''}
-          onClick={() => change({ composeTab: 'multi', multiPlan: draft.multiPlan ?? createDefaultMultiPlan(deck) })}
-        >
-          多 Agent 分工（最多 {maxParallelPageTasks} 并行）
-        </button>
-      </div>
 
-      {runner && !runner.available && (
-        <div className="task-notice">
-          {runner.message}
-          <button type="button" aria-label="刷新执行器状态" onClick={() => void availability()}>
-            <RefreshCw size={12} />
-            重新检查
+        {isRenamingRight && selectedThread ? (
+          <form
+            className="hub-top-rename-form"
+            onSubmit={e => {
+              e.preventDefault();
+              if (renameText.trim()) {
+                void handlePatchThread(selectedThread, { title: renameText.trim() });
+              }
+            }}
+          >
+            <input
+              type="text"
+              aria-label="修改任务名称"
+              data-testid="rename-thread-input"
+              maxLength={80}
+              value={renameText}
+              onChange={e => setRenameText(e.target.value)}
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="hub-mini-action-btn primary"
+              disabled={!renameText.trim() || threadActionBusy === selectedThread.id}
+            >
+              保存
+            </button>
+            <button
+              type="button"
+              className="hub-mini-action-btn"
+              onClick={() => setRenamingThreadId(null)}
+            >
+              取消
+            </button>
+          </form>
+        ) : (
+          <div className="hub-chat-title-wrap">
+            <strong
+              className="hub-chat-title"
+              data-testid="active-thread-title"
+              title={selectedThread ? selectedThread.title : currentDraft.customTitle.trim() || '新对话'}
+            >
+              {selectedThread ? selectedThread.title : currentDraft.customTitle.trim() || '新对话'}
+            </strong>
+            {selectedThread?.archived && <span className="hub-archived-pill">已归档</span>}
+          </div>
+        )}
+
+        <div className="hub-chat-top-actions">
+          {canEdit && (
+            <button
+              type="button"
+              className="hub-top-icon-btn"
+              data-testid="new-thread-btn"
+              aria-label="新建对话"
+              title="新建对话"
+              onClick={() => openNewConversation(true)}
+            >
+              <Plus size={15} />
+            </button>
+          )}
+
+          {canEdit && (
+            <div className="hub-top-more-wrap">
+              <button
+                type="button"
+                className="hub-top-icon-btn"
+                data-testid="thread-more-menu-btn"
+                aria-label="更多任务操作"
+                aria-expanded={topMoreOpen}
+                title="更多操作"
+                onClick={() => setTopMoreOpen(prev => !prev)}
+              >
+                <MoreHorizontal size={15} />
+              </button>
+
+              {topMoreOpen && (
+                <div className="hub-dropdown-menu top-more-menu" role="menu">
+                  {selectedThread ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="rename-thread-btn"
+                        onClick={() => {
+                          setTopMoreOpen(false);
+                          setRenameSurface('right');
+                          setRenamingThreadId(selectedThread.id);
+                          setRenameText(selectedThread.title);
+                        }}
+                      >
+                        <Edit3 size={13} /> 重命名任务
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-testid="archive-thread-btn"
+                        disabled={threadActionBusy === selectedThread.id}
+                        onClick={() =>
+                          void handlePatchThread(selectedThread, { archived: !selectedThread.archived })
+                        }
+                      >
+                        {selectedThread.archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                        {selectedThread.archived ? '取消归档' : '归档任务'}
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="danger-item"
+                        data-testid="delete-thread-btn"
+                        disabled={threadActionBusy === selectedThread.id}
+                        onClick={() => {
+                          setTopMoreOpen(false);
+                          setConfirmDeleteSurface('right');
+                          setConfirmDeleteId(selectedThread.id);
+                        }}
+                      >
+                        <Trash2 size={13} /> 删除任务记录
+                      </button>
+                    </>
+                  ) : (
+                    <div className="hub-new-title-menu-box" data-testid="new-thread-setup">
+                      <input
+                        type="text"
+                        aria-label="新任务名称（可选）"
+                        data-testid="new-thread-title-input"
+                        maxLength={80}
+                        placeholder="自定义名称（留空自动命名）"
+                        value={currentDraft.customTitle}
+                        onChange={e => patchThreadDraft(NEW_THREAD_KEY, { customTitle: e.target.value }, false)}
+                      />
+                      <button
+                        type="button"
+                        className="hub-menu-inline-btn"
+                        data-testid="create-empty-thread-btn"
+                        disabled={threadActionBusy === 'create' || Boolean(submittingKey) || attachments.busy}
+                        onClick={() => void handleCreateEmptyThread()}
+                      >
+                        先建空任务
+                      </button>
+                    </div>
+                  )}
+                  <div className="hub-menu-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setTopMoreOpen(false);
+                      void syncAll();
+                    }}
+                  >
+                    <RefreshCw size={13} /> 刷新同步
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="hub-top-icon-btn"
+            data-testid="open-agent-tools-btn"
+            aria-label="专业工具"
+            title="打开内容块、语义理解、质量诊断与修改提案工具"
+            disabled={!onOpenAgentTools}
+            onClick={() => onOpenAgentTools?.()}
+          >
+            <Wrench size={14} />
           </button>
+        </div>
+      </header>
+
+      {isConfirmingRight && selectedThread && (
+        <div className="hub-delete-confirm" role="alert" data-testid="delete-thread-confirm">
+          <span>删除「{selectedThread.title}」对话记录？（不影响正式稿与提案）</span>
+          <div>
+            <button
+              type="button"
+              className="danger"
+              data-testid="confirm-delete-thread-btn"
+              disabled={threadActionBusy === selectedThread.id}
+              onClick={() => void handleDeleteThread(selectedThread)}
+            >
+              确认删除
+            </button>
+            <button type="button" onClick={() => setConfirmDeleteId(null)}>
+              取消
+            </button>
+          </div>
         </div>
       )}
 
-      {draft.composeTab !== 'multi' ? (
-        <form
-          className="task-compose"
-          onSubmit={e => {
-            e.preventDefault();
-            void submit();
-          }}
-        >
-          <textarea
-            aria-label="Codex 任务描述"
-            maxLength={4000}
-            rows={4}
-            placeholder="例如：把标题改得更简洁，或新建一套 10 页产品发布汇报文稿（复杂整稿自动匹配 12/20 分钟预算）。"
-            readOnly={!canRun}
-            disabled={busy}
-            value={draft.text}
-            onChange={e => change({ text: e.target.value })}
-          />
-          <label className="task-scope-label">
-            修改范围
-            <select
-              aria-label="Codex 任务范围"
-              disabled={!canRun || busy}
-              value={draft.mode}
-              onChange={e =>
-                change({
-                  mode: e.target.value as Mode,
-                  ...(e.target.value !== 'objects' ? { restructure: false } : {}),
-                })
-              }
-            >
-              <option value="current">当前页面</option>
-              <option value="objects">所选对象（{selected.length}）</option>
-              <option value="pages">指定页面</option>
-              <option value="deck">整份文稿</option>
-            </select>
-          </label>
-          {draft.mode === 'objects' && (
-            <div className="task-objects-scope-box">
-              <p className="task-help">
-                {draft.restructure
-                  ? '选区内重构：仅在当前选区固定边界内受控增删、替换或重排对象，不影响外部对象与连接，完成后须人工审核合入（可一键撤销）。'
-                  : '默认仅修改所选对象的内容、样式、位置或数据，可读取所在页作为上下文。'}
-                {!selected.length ? ' 请先在画布中选择对象。' : ''}
-              </p>
-              <label
-                className="task-continue-confirm"
-                title={restructureEligibility.reason ?? '允许在创建任务时的选区边界框内受控增删与重排对象'}
-              >
-                <input
-                  type="checkbox"
-                  data-testid="taskpanel-restructure-checkbox"
-                  disabled={!canRun || busy || !restructureEligibility.allowed}
-                  checked={Boolean(draft.restructure && restructureEligibility.allowed)}
-                  onChange={e => change({ restructure: e.target.checked })}
-                />
-                <span>允许选区内重构（受限于当前选区边界，需审核合入）</span>
-              </label>
-              {selected.length > 0 && !restructureEligibility.allowed && restructureEligibility.reason && (
-                <p className="task-help">{restructureEligibility.reason}</p>
-              )}
-            </div>
-          )}
-          {draft.mode === 'pages' && (
-            <div className="task-pages">
-              {deck.slides.map((s, i) => (
-                <label key={s.id}>
-                  <input
-                    type="checkbox"
-                    aria-label={`任务选择第 ${i + 1} 页`}
-                    disabled={!canRun || busy}
-                    checked={draft.pages.includes(s.id)}
-                    onChange={e =>
-                      change({
-                        pages: e.target.checked ? [...draft.pages, s.id] : draft.pages.filter(id => id !== s.id),
-                      })
-                    }
-                  />
-                  {i + 1} · {s.name}
-                </label>
-              ))}
-              {draft.pages.some(id => !deck.slides.some(s => s.id === id)) && (
-                <div className="task-notice">
-                  原选定页面已删除。
-                  <button type="button" disabled={busy} onClick={() => change({ pages: [slideId] })}>
-                    重新选择当前页
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="task-budget-row" role="group" aria-label="视觉设计模式">
-            <span>设计模式</span>
-            <div className="task-budget-pills">
-              {(['quick', 'fine', 'studio'] as const).map(m => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={activeDesignMode === m}
-                  disabled={!canRun || busy || (draft.mode === 'objects' && m !== 'quick')}
-                  className={activeDesignMode === m ? 'selected' : ''}
-                  onClick={() => change({ designMode: m, budgetCustom: false, budgetMinutes: undefined })}
-                >
-                  {designModeLabels[m]}
-                </button>
-              ))}
-            </div>
-          </div>
-          <p className="task-budget-hint">
-            <span>
-              {draft.mode === 'objects'
-                ? '所选对象局部修改保持快速模式（5/12/20 分钟）'
-                : activeDesignMode === 'studio'
-                  ? '专业工作室：艺术指导/内容/插画/图表/审查五阶段 ＋ 关键页多方案渲染对比'
-                  : activeDesignMode === 'fine'
-                    ? '精细逐页：整稿构思 → 逐页绘制 → 看图八维审查 → 返工 → 缩略图总览'
-                    : '快速模式：适合批量草拟或单处快速微调修复'}
-            </span>
-          </p>
-
-          <div className="task-budget-row" role="group" aria-label="执行预算">
-            <span>执行预算</span>
-            <div className="task-budget-pills">
-              {composeBudgetOptions.map(minutes => (
-                <button
-                  key={minutes}
-                  type="button"
-                  aria-pressed={budgetState.budgetMinutes === minutes}
-                  disabled={!canRun || busy}
-                  className={budgetState.budgetMinutes === minutes ? 'selected' : ''}
-                  onClick={() => change({ budgetMinutes: minutes, budgetCustom: true })}
-                >
-                  {minutes} 分钟
-                </button>
-              ))}
-            </div>
-          </div>
-          {budgetState.isAutoUpgraded && (
-            <p className="task-budget-hint">
-              <span>已按 {designModeLabels[activeDesignMode]} 复杂度匹配 {budgetState.budgetMinutes} 分钟预算</span>
+      {/* Scrollable Conversation Area (flex: 1, min-height: 0) */}
+      <div
+        ref={streamRef}
+        className="hub-conversation-box"
+        data-testid="hub-conversation-box"
+        onScroll={handleStreamScroll}
+      >
+        {!selectedThread || chronologicalTurns.length === 0 ? (
+          <div className="hub-chat-welcome">
+            <p className="hub-chat-welcome-title">
+              {selectedThread ? `「${selectedThread.title}」已就绪` : '需要调整哪一页或哪些元素？'}
             </p>
-          )}
-          {draft.budgetCustom && draft.budgetMinutes !== budgetState.recommended && (
-            <p className="task-budget-hint">
-              <span>已手动指定 {draft.budgetMinutes} 分钟（推荐 {budgetState.recommended} 分钟）</span>
-              <button type="button" onClick={() => change({ budgetCustom: false, budgetMinutes: undefined })}>
-                恢复推荐
-              </button>
+            <p className="hub-chat-welcome-sub">
+              直接输入修改意图或提问，画布选中对象会自动作为选区范围。
             </p>
-          )}
+          </div>
+        ) : (
+          <div className="hub-turns-stream" data-testid="hub-turns-stream">
+            {chronologicalTurns.map(turn => {
+              const active = isTurnActive(turn);
+              const turnProposals = matchProposalsForTurn(turn, proposals, allTurns);
+              const timeline = resolveTurnActivityTimeline(turn, turnProposals);
+              const queuedRecovery =
+                turn.status === 'queued'
+                  ? describeQueuedTurnRecovery({
+                      turn,
+                      thread: selectedThread,
+                      workers,
+                      threads,
+                      allTurns,
+                      proposals,
+                    })
+                  : null;
+              const isFollowingThis = followTaskId === turn.id;
+              const activeStepsExpanded = Boolean(expandedActiveTurnIds[turn.id]);
+              const liveStatusHeadline =
+                turn.status === 'queued'
+                  ? '排队等待接单'
+                  : turn.progressText ||
+                    timeline.items[timeline.items.length - 1]?.label ||
+                    '正在执行…';
 
-          {draft.mode !== 'objects' && (
-            <div className="task-visual-extras">
-              <button
-                type="button"
-                className="task-visual-extras-toggle"
-                disabled={!canRun || busy}
-                onClick={() => void openStyleAndReferenceContext()}
-              >
-                <Sparkles size={11} />{' '}
-                {styleContextOpen
-                  ? '收起风格偏好、参考稿与设计方法库'
-                  : `按需引用个人风格、参考稿与设计方法库${
-                      (activeDesignMode !== 'quick'
-                        ? (draft.citedExperienceIds?.length ?? 0) + (draft.referenceDeckId ? 1 : 0)
-                        : 0) +
-                        activeDesignMethods.length >
-                      0
-                        ? '（已选）'
-                        : '（可选）'
-                    }`}
-              </button>
-              {!styleContextOpen && activeDesignMethods.length > 0 && (
-                <div className="design-method-active-bar" role="status">
-                  <span>
-                    已选设计方法：{activeDesignMethods.map(m => `《${m.name}》`).join('、')}（仅辅助版式，不覆盖直接要求）
-                  </span>
-                  <div className="design-method-active-actions">
-                    <button
-                      type="button"
-                      disabled={!canRun || busy || Boolean(draft.submission)}
-                      onClick={() => change({ selectedDesignMethodIds: [] })}
-                    >
-                      取消选择
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canRun || busy || Boolean(draft.submission)}
-                      onClick={() => change({ designMethodsDisabled: true })}
-                    >
-                      禁用
-                    </button>
-                  </div>
-                </div>
-              )}
-              {styleContextOpen && (
-                <div className="task-visual-extras-body">
-                  {activeDesignMode !== 'quick' && (
-                    <div>
-                      <span className="tiny-label">按需引用已有个人风格偏好：</span>
-                      {personalPrefs.length === 0 ? (
-                        <p className="task-help">暂无已保存的个人偏好，可在下方“技能与经验”提交改稿反馈沉淀风格。</p>
-                      ) : (
-                        <div className="task-slide-chips">
-                          {personalPrefs.map(pref => {
-                            const checked = (draft.citedExperienceIds ?? []).includes(pref.id);
-                            return (
-                              <label key={pref.id} className={`task-chip ${checked ? 'checked' : ''}`}>
-                                <input
-                                  type="checkbox"
-                                  disabled={!canRun || busy || Boolean(draft.submission)}
-                                  checked={checked}
-                                  onChange={e => {
-                                    const prev = draft.citedExperienceIds ?? [];
-                                    change({
-                                      citedExperienceIds: e.target.checked
-                                        ? [...prev, pref.id]
-                                        : prev.filter(id => id !== pref.id),
-                                    });
-                                  }}
-                                />
-                                {pref.summary.slice(0, 34)}
-                              </label>
-                            );
-                          })}
-                        </div>
+              return (
+                <article
+                  key={turn.id}
+                  className={`hub-turn-card ${active ? 'active' : ''}`}
+                  data-testid="thread-turn-card"
+                  data-turn-id={turn.id}
+                >
+                  {/* User Message Light-Gray Bubble */}
+                  <div className="hub-turn-user-block">
+                    <div className="hub-turn-user-msg">{stripInjectedPromptHeader(turn.prompt)}</div>
+                    {Boolean(turn.imageCount) && (
+                      <div className="hub-message-images" aria-label="本轮参考图片">
+                        {Array.from({ length: turn.imageCount ?? 0 }, (_, i) => {
+                          const url = '/api/decks/' + deck.id + '/tasks/' + turn.id + '/images/' + i;
+                          return (
+                            <a key={i} href={url} target="_blank" rel="noreferrer">
+                              <img src={url} alt={'参考图 ' + (i + 1)} loading="lazy" />
+                            </a>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="hub-turn-user-meta">
+                      <span>{formatTaskScopeBadge(turn.scope, deck)}</span>
+                      {turn.designMode && turn.designMode !== 'quick' && (
+                        <span>· {designModeLabels[turn.designMode]}</span>
                       )}
+                      <time>· {timeLabel(turn.createdAt)}</time>
                     </div>
-                  )}
-                  <div>
-                    <label className="task-scope-label">
-                      参考稿版式特征提取（仅提取安全边距/字号比/留白节奏，授权范围内不跨账号）
-                      <select
-                        aria-label="选择参考文稿提取版式特征"
-                        disabled={refBusy || busy || Boolean(draft.submission)}
-                        value={draft.referenceDeckId ?? ''}
-                        onChange={e => void inspectReferenceDeck(e.target.value)}
+                  </div>
+
+                  {/* Agent Reply Natural White Layout */}
+                  <div className="hub-turn-agent-box">
+                    {active ? (
+                      <div className="hub-live-turn-box">
+                        <div className="hub-live-status-row">
+                          <button
+                            type="button"
+                            className="hub-live-status-toggle"
+                            disabled={timeline.items.length === 0}
+                            aria-expanded={activeStepsExpanded}
+                            onClick={() =>
+                              setExpandedActiveTurnIds(prev => ({
+                                ...prev,
+                                [turn.id]: !prev[turn.id],
+                              }))
+                            }
+                          >
+                            <span className={`live-pulse-dot ${turn.status}`} aria-hidden="true" />
+                            <span className="live-status-label" data-testid="turn-progress-text">
+                              {liveStatusHeadline}
+                            </span>
+                            {timeline.items.length > 0 && (
+                              <span className="live-step-count">
+                                {activeStepsExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                              </span>
+                            )}
+                          </button>
+
+                          <div className="hub-live-actions">
+                            {onFollowTask && (
+                              <button
+                                type="button"
+                                className={`turn-mini-btn ${isFollowingThis ? 'following' : ''}`}
+                                onClick={() => onFollowTask(turn.id)}
+                              >
+                                <Radio size={10} /> {isFollowingThis ? '跟随中' : '跟随'}
+                              </button>
+                            )}
+                            {canEdit && (
+                              <button
+                                type="button"
+                                className="turn-mini-btn stop"
+                                data-testid="stop-turn-btn"
+                                disabled={stoppingIds.includes(turn.id)}
+                                onClick={() => void handleStopTurn(turn.id)}
+                              >
+                                <Square size={9} /> {stoppingIds.includes(turn.id) ? '停止中' : '停止'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {activeStepsExpanded && timeline.items.length > 0 && (
+                          <ol
+                            className="hub-turn-activity-list"
+                            data-testid="turn-activity-timeline"
+                            aria-label="本轮已执行步骤"
+                          >
+                            {timeline.items.map((step, sIdx) => (
+                              <li
+                                key={`${step.at}_${sIdx}`}
+                                className={sIdx === timeline.items.length - 1 ? 'latest' : ''}
+                              >
+                                <span className="step-dot" aria-hidden="true" />
+                                <span className="step-label">{step.label}</span>
+                                <time>{timeLabel(step.at)}</time>
+                              </li>
+                            ))}
+                          </ol>
+                        )}
+                      </div>
+                    ) : (
+                      (timeline.items.length > 0 || turn.status !== 'completed') && (
+                        <div className="hub-turn-ended-meta">
+                          {timeline.items.length > 0 ? (
+                            <details
+                              className="hub-turn-activity-details"
+                              data-testid="turn-activity-collapsible"
+                            >
+                              <summary>
+                                <span>已执行 {timeline.items.length} 步</span>
+                                {turn.status !== 'completed' && (
+                                  <span className={`ended-status-text ${turn.status}`}>
+                                    · {turnStatusLabels[turn.status]}
+                                  </span>
+                                )}
+                              </summary>
+                              <ol className="hub-turn-activity-list">
+                                {timeline.items.map((step, sIdx) => (
+                                  <li key={`${step.at}_${sIdx}`}>
+                                    <span className="step-dot" aria-hidden="true" />
+                                    <span className="step-label">{step.label}</span>
+                                    <time>{timeLabel(step.at)}</time>
+                                  </li>
+                                ))}
+                              </ol>
+                            </details>
+                          ) : (
+                            <span className={`ended-status-text ${turn.status}`}>
+                              {turnStatusLabels[turn.status]}
+                            </span>
+                          )}
+                        </div>
+                      )
+                    )}
+
+                    {queuedRecovery && canEdit && (
+                      <div
+                        className={`hub-turn-resume-bar ${queuedRecovery.blocked ? 'blocked' : ''}`}
+                        data-testid="turn-resume-prompt"
                       >
-                        <option value="">不指定参考文稿</option>
-                        {accessibleDecks.map(d => (
-                          <option key={d.id} value={d.id}>
-                            {d.title}（{d.slide_count} 页）
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {refError && <p className="task-error">{refError}</p>}
-                    {refProfile && (
-                      <ul className="task-continue-items">
-                        {refProfile.explanations.map((line, i) => (
-                          <li key={i}>{line}</li>
-                        ))}
-                      </ul>
+                        <span className="hub-turn-resume-main">
+                          <span>{queuedRecovery.message}</span>
+                          {queuedRecovery.resumeCommand && <code>{queuedRecovery.resumeCommand}</code>}
+                        </span>
+                        <span className="hub-turn-resume-actions">
+                          {queuedRecovery.resumeCommand && (
+                            <button
+                              type="button"
+                              className="turn-mini-btn"
+                              data-testid="copy-turn-resume-btn"
+                              onClick={() => void copyDirectResumeCommand()}
+                            >
+                              <Copy size={10} /> 复制
+                            </button>
+                          )}
+                          {queuedRecovery.suggestConnect && onOpenConnectDialog && (
+                            <button
+                              type="button"
+                              className="turn-mini-btn"
+                              data-testid="queued-turn-connect-btn"
+                              onClick={onOpenConnectDialog}
+                            >
+                              <Link2 size={10} /> 接入
+                            </button>
+                          )}
+                        </span>
+                      </div>
+                    )}
+
+                    {turn.summary && (
+                      <div className="hub-turn-summary">
+                        <ChatMarkdown text={turn.summary} />
+                      </div>
+                    )}
+
+                    {turn.error && <p className="hub-turn-error">{turn.error}</p>}
+
+                    {turnProposals.length > 0 && (
+                      <div className="hub-turn-proposals">
+                        {turnProposals.map(p => {
+                          const gate = evaluateApprovalGate?.(p);
+                          const canDecide =
+                            (p.status === 'pending' || p.status === 'stopped') &&
+                            Boolean(onDecideProposal);
+                          const applyDisabled = gate
+                            ? !gate.canApprove
+                            : !canEdit || processingId === p.id || !p.operationCount;
+                          const showReviewCheck = Boolean(
+                            gate?.needsExplicitReviewConfirm &&
+                              previewId === p.id &&
+                              onConfirmReviewKey,
+                          );
+                          return (
+                            <div
+                              key={p.id}
+                              className={`hub-turn-proposal-item ${previewId === p.id ? 'previewing' : ''}`}
+                              data-testid="turn-proposal-item"
+                              data-proposal-id={p.id}
+                            >
+                              <div className="turn-prop-info">
+                                <span className={`prop-dot ${p.status}`} aria-hidden="true" />
+                                <strong>{p.title}</strong>
+                                <small>
+                                  {proposalStatusLabels[p.status]} · {p.operationCount} 项
+                                </small>
+                              </div>
+
+                              {showReviewCheck && gate && onConfirmReviewKey && (
+                                <label className="turn-prop-confirm">
+                                  <input
+                                    type="checkbox"
+                                    checked={confirmedReviewKey === gate.reviewConfirmKey}
+                                    onChange={e =>
+                                      onConfirmReviewKey(
+                                        e.target.checked ? gate.reviewConfirmKey : null,
+                                      )
+                                    }
+                                  />
+                                  <span>已核对当前合并预览</span>
+                                </label>
+                              )}
+
+                              <div className="turn-prop-actions">
+                                <button
+                                  type="button"
+                                  className="turn-prop-preview-btn"
+                                  onClick={() => onProposal(p.id)}
+                                >
+                                  <Eye size={11} /> {previewId === p.id ? '预览中' : '查看草稿'}
+                                </button>
+                                {canDecide && onDecideProposal && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="turn-prop-apply-btn"
+                                      disabled={applyDisabled}
+                                      title={gate?.reason}
+                                      onClick={() => onDecideProposal(p, 'apply')}
+                                    >
+                                      <Check size={11} /> 采纳
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="turn-prop-reject-btn"
+                                      disabled={!canEdit || processingId === p.id}
+                                      onClick={() => onDecideProposal(p, 'reject')}
+                                    >
+                                      <X size={11} /> 拒绝
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
-                  <DesignMethodLibrary
-                    methods={designMethods}
-                    selectedIds={selectedMethodIds}
-                    libraryDisabled={Boolean(draft.designMethodsDisabled)}
-                    refProfile={refProfile}
-                    selectionLocked={!canRun || busy || Boolean(draft.submission)}
-                    canRun={canRun}
-                    busy={busy}
-                    onCreateMethod={handleCreateDesignMethod}
-                    onReviseMethod={handleReviseDesignMethod}
-                    onRemoveMethod={handleRemoveDesignMethod}
-                    onChangeSelection={nextIds => change({ selectedDesignMethodIds: nextIds })}
-                    onToggleLibraryDisabled={disabled => change({ designMethodsDisabled: disabled })}
-                  />
-                </div>
-              )}
-            </div>
-          )}
-
-          {draft.mode !== 'deck' && (
-            <label className="task-parallel-opt">
-              <input
-                type="checkbox"
-                disabled={!canRun || busy}
-                checked={Boolean(draft.parallel)}
-                onChange={e => change({ parallel: e.target.checked })}
-              />
-              <span>允许与互不重叠的授权页面任务并行（最多 {maxParallelPageTasks} 个）</span>
-            </label>
-          )}
-
-          {draft.submission && (
-            <p className="task-help">
-              提交范围已固定，网络重试不会创建重复任务。
-              <button type="button" disabled={busy} onClick={() => change({})}>
-                重新选择范围
-              </button>
-            </p>
-          )}
-          {error && (
-            <div className="task-error" role="alert">
-              {error}
-            </div>
-          )}
-          <div className="task-submit">
-            <span>预算 {budgetState.budgetMinutes} 分钟 · Ctrl＋Enter</span>
-            {draft.text && (
-              <button type="button" disabled={busy} onClick={() => change({ text: '', budgetCustom: false, budgetMinutes: undefined })}>
-                清空
-              </button>
-            )}
-            <button
-              type="submit"
-              disabled={!canRun || !runner?.available || busy || !draft.text.trim() || (!scopeValid && !draft.submission)}
-            >
-              <Play size={13} />
-              {busy ? '正在提交…' : draft.submission ? '重试提交' : '开始任务'}
-            </button>
+                </article>
+              );
+            })}
           </div>
-        </form>
-      ) : (
-        <form
-          className="task-compose task-multi-compose"
-          onSubmit={e => {
-            e.preventDefault();
-            void submitMultiPlan();
-          }}
-        >
-          <div className="task-multi-toolbar">
-            <span className="tiny-label">独立凭证 · 互不重叠页并行 · 依赖基于已审结果</span>
-            <button
-              type="button"
-              disabled={!canRun || busy}
-              onClick={() => changeMultiPlan(createDefaultMultiPlan(deck))}
-            >
-              按页面重置分工
-            </button>
+        )}
+      </div>
+
+      {/* Fixed Bottom Codex-Style Composer */}
+      <div className="hub-composer-dock">
+        {!canEdit ? (
+          <div className="hub-readonly-banner" role="status" data-testid="hub-readonly-banner">
+            当前为只读权限，无法接入外部 Agent 或发送修改任务。
           </div>
-
-          <label className="task-scope-label">
-            审阅策略
-            <select
-              aria-label="多 Agent 审阅策略"
-              disabled={!canRun || busy}
-              value={multiPlan.reviewPolicy}
-              onChange={e => changeMultiPlan({ reviewPolicy: e.target.value as ReviewPolicy })}
-            >
-              <option value="unified">统一审阅（同阶段全部完成后集中批准合入）</option>
-              <option value="per_task">逐项审阅（各页提案可分别批准合入）</option>
-            </select>
-          </label>
-
-          <div className="task-style-box">
-            <span className="tiny-label">共享风格规范（同步注入所有分工 Agent）</span>
-            <div className="task-style-presets">
-              {sharedStylePresets.map(preset => (
-                <button
-                  key={preset.label}
-                  type="button"
-                  disabled={!canRun || busy}
-                  onClick={() => changeMultiPlan({ sharedStyle: preset.value })}
-                >
-                  {preset.label}
-                </button>
-              ))}
-            </div>
-            <input
-              type="text"
-              aria-label="共享风格规范"
-              maxLength={1000}
-              disabled={!canRun || busy}
-              placeholder="输入全组统一的色调、字号层级、语气与排版规范…"
-              value={multiPlan.sharedStyle}
-              onChange={e => changeMultiPlan({ sharedStyle: e.target.value })}
-            />
-          </div>
-
-          <div className="task-budget-row">
-            <span>批次默认预算</span>
-            <div className="task-budget-pills">
-              {budgetOptions.map(minutes => (
-                <button
-                  key={minutes}
-                  type="button"
-                  disabled={!canRun || busy}
-                  className={multiPlan.budgetMinutes === minutes ? 'selected' : ''}
-                  onClick={() => changeMultiPlan({ budgetMinutes: minutes })}
-                >
-                  {minutes} 分钟
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="task-division-list">
-            {multiPlan.items.map((item, idx) => (
-              <div className="task-division-item" key={item.id}>
-                <div className="task-division-header">
-                  <strong>Agent #{idx + 1}</strong>
-                  <select
-                    aria-label={`分工角色 ${idx + 1}`}
-                    disabled={!canRun || busy}
-                    value={item.role}
-                    onChange={e => {
-                      const nextRole = e.target.value as TaskRole;
-                      const shouldReplacePrompt =
-                        !item.prompt.trim() || item.prompt === defaultRoleInstruction(item.role);
-                      updateDivisionItem(idx, {
-                        role: nextRole,
-                        ...(shouldReplacePrompt ? { prompt: defaultRoleInstruction(nextRole) } : {}),
-                      });
-                    }}
-                  >
-                    <option value="content">内容撰写</option>
-                    <option value="design">视觉设计</option>
-                    <option value="data">数据图表</option>
-                    <option value="general">综合编辑</option>
-                  </select>
-                  {multiPlan.items.length > 1 && (
+        ) : (
+          <form
+            className="hub-composer task-compose"
+            data-testid="hub-turn-composer"
+            onSubmit={e => {
+              e.preventDefault();
+              void handleSendTurn();
+            }}
+          >
+            {showActionableQueueNotice && (
+              <div
+                className={`hub-queue-notice ${
+                  workerQueueHint.needsResume
+                    ? 'resume'
+                    : workerQueueHint.willQueue
+                      ? 'queuing'
+                      : 'ready'
+                }`}
+                data-testid="hub-worker-queue-hint"
+              >
+                <span className="hub-queue-notice-main">
+                  <span>{workerQueueHint.message}</span>
+                  {workerQueueHint.resumeCommand && (
+                    <code className="hub-inline-resume-code" data-testid="composer-resume-command">
+                      {workerQueueHint.resumeCommand}
+                    </code>
+                  )}
+                </span>
+                <span className="hub-queue-notice-actions">
+                  {workerQueueHint.resumeCommand && (
                     <button
                       type="button"
-                      disabled={!canRun || busy}
-                      onClick={() => {
-                        const nextItems = multiPlan.items
-                          .filter((_, i) => i !== idx)
-                          .map((entry, newIndex) => ({
-                            ...entry,
-                            dependsOnIndices: entry.dependsOnIndices
-                              .filter(d => d !== idx)
-                              .map(d => (d > idx ? d - 1 : d))
-                              .filter(d => d < newIndex),
-                          }));
-                        changeMultiPlan({ items: nextItems });
-                      }}
+                      data-testid="copy-resume-command-btn"
+                      onClick={() => void copyDirectResumeCommand()}
                     >
-                      移除
+                      <Copy size={10} /> 复制
                     </button>
                   )}
-                </div>
+                  {selectableWorkers.length === 0 &&
+                    !workerQueueHint.canReuseIdleDirect &&
+                    onOpenConnectDialog && (
+                      <button type="button" onClick={onOpenConnectDialog}>
+                        接入
+                      </button>
+                    )}
+                </span>
+              </div>
+            )}
 
-                <div className="task-slide-chips" aria-label={`Agent ${idx + 1} 授权页面`}>
-                  {deck.slides.map((s, sIdx) => {
-                    const checked = item.slideIds.includes(s.id);
-                    return (
-                      <label key={s.id} className={`task-chip ${checked ? 'checked' : ''}`}>
+            {currentError && (
+              <div className="hub-composer-error" role="alert">
+                {currentError}
+              </div>
+            )}
+
+            <div className="codex-composer-box">
+              {/* Bound / Live Selection Context Pill */}
+              {scopeEvaluation.usingSelectionAttachment && (
+                <div
+                  className={`hub-selection-chip ${scopeEvaluation.selectionDrifted ? 'drifted' : ''}`}
+                  data-testid="composer-selection-attachment"
+                >
+                  <div className="hub-selection-chip-top">
+                    <span className="selection-chip-label">
+                      <Paperclip size={11} />
+                      {formatTaskScopeBadge(scopeEvaluation.effectiveScope, deck)}
+                    </span>
+
+                    {!scopeEvaluation.selectionDrifted && (
+                      <label
+                        className={`hub-restructure-check ${!scopeEvaluation.restructureAllowed ? 'disabled' : ''}`}
+                        title={
+                          scopeEvaluation.restructureReason ??
+                          '允许在选区初始边界内受控新增、替换、删除或重排对象，完成后需审核合入'
+                        }
+                      >
                         <input
                           type="checkbox"
-                          disabled={!canRun || busy}
-                          checked={checked}
-                          onChange={e =>
-                            updateDivisionItem(idx, {
-                              slideIds: e.target.checked
-                                ? [...item.slideIds, s.id]
-                                : item.slideIds.filter(id => id !== s.id),
+                          data-testid="task-panel-restructure-checkbox"
+                          disabled={!scopeEvaluation.restructureAllowed || Boolean(submittingKey)}
+                          checked={Boolean(currentDraft.restructure && scopeEvaluation.restructureAllowed)}
+                          onChange={e => {
+                            const bindNow =
+                              currentSlide && validLiveSelectedIds.length && liveSelectionSignature
+                                ? {
+                                    slideId: currentSlide.id,
+                                    objectIds: [...validLiveSelectedIds],
+                                    signature: liveSelectionSignature,
+                                  }
+                                : currentDraft.boundSelection;
+                            patchThreadDraft(activeDraftKey, {
+                              restructure: e.target.checked,
+                              boundSelection: bindNow,
+                            });
+                          }}
+                        />
+                        <span>可重构</span>
+                      </label>
+                    )}
+
+                    <button
+                      type="button"
+                      className="hub-clear-attachment-btn"
+                      data-testid="clear-selection-attachment-btn"
+                      aria-label="清除选区附件"
+                      title="清除选区附件，改为当前整页"
+                      onClick={() =>
+                        patchThreadDraft(activeDraftKey, {
+                          dismissedSelectionSignature: liveSelectionSignature || '__dismissed__',
+                          boundSelection: null,
+                          restructure: false,
+                          scopeChoice: 'current',
+                        })
+                      }
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+
+                  {scopeEvaluation.selectionDrifted && (
+                    <div
+                      className="hub-selection-drift-bar"
+                      role="status"
+                      data-testid="composer-selection-drift-guard"
+                    >
+                      <span>{scopeEvaluation.driftReason}</span>
+                      <div className="hub-drift-actions">
+                        {currentSlide && validLiveSelectedIds.length > 0 && (
+                          <button
+                            type="button"
+                            data-testid="composer-confirm-new-selection-btn"
+                            onClick={() =>
+                              patchThreadDraft(activeDraftKey, {
+                                boundSelection: {
+                                  slideId: currentSlide.id,
+                                  objectIds: [...validLiveSelectedIds],
+                                  signature: liveSelectionSignature,
+                                },
+                                restructure: false,
+                              })
+                            }
+                          >
+                            确认新选区 ({validLiveSelectedIds.length})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchThreadDraft(activeDraftKey, {
+                              dismissedSelectionSignature: liveSelectionSignature || '__dismissed__',
+                              boundSelection: null,
+                              restructure: false,
+                              scopeChoice: 'current',
                             })
                           }
+                        >
+                          改用当前页
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Explicit Multi-Page Picker Strip */}
+              {currentDraft.scopeChoice === 'pages' && !scopeEvaluation.usingSelectionAttachment && (
+                <div className="hub-page-picker" data-testid="hub-page-picker">
+                  <span className="hub-page-range" data-testid="hub-page-range">
+                    {scopeEvaluation.scopeValid
+                      ? '本轮第 ' + deck.slides.flatMap((s,i) => currentDraft.pages.includes(s.id) ? [i + 1] : []).join('、') + ' 页'
+                      : scopeEvaluation.driftReason || '请选择至少一页'}
+                  </span>
+                  {deck.slides.map((s, i) => {
+                    const checked = currentDraft.pages.includes(s.id);
+                    return (
+                      <label key={s.id} className={checked ? 'checked' : ''}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={e => {
+                            const nextPages = deck.slides.filter(page => page.id === s.id
+                              ? e.target.checked : currentDraft.pages.includes(page.id)).map(page => page.id);
+                            patchThreadDraft(activeDraftKey, { pages: nextPages });
+                          }}
                         />
-                        第 {sIdx + 1} 页
+                        <span>P{i + 1}</span>
                       </label>
                     );
                   })}
                 </div>
+              )}
 
-                {idx > 0 && (
-                  <div className="task-dep-chips">
-                    <span className="tiny-label">依赖已审前置：</span>
-                    {multiPlan.items.slice(0, idx).map((prev, pIdx) => {
-                      const checked = item.dependsOnIndices.includes(pIdx);
-                      return (
-                        <label key={prev.id} className={`task-chip ${checked ? 'checked' : ''}`}>
-                          <input
-                            type="checkbox"
-                            disabled={!canRun || busy}
-                            checked={checked}
+              {/* Pending Image Thumbnails (0px height when empty) */}
+              <ChatImages
+                state={attachments}
+                hideTrigger
+                disabled={!canEdit || Boolean(submittingKey || threadActionBusy || selectedThread?.archived)}
+              />
+
+              {/* Single Clean Input Textarea */}
+              <textarea
+                ref={textareaRef}
+                rows={2}
+                aria-label="任务对话输入"
+                data-testid="hub-composer-textarea"
+                onPaste={attachments.onPaste}
+                maxLength={4000}
+                disabled={Boolean(submittingKey || threadActionBusy) || Boolean(selectedThread?.archived)}
+                placeholder={
+                  selectedThread?.archived
+                    ? '任务已归档，取消归档后可继续对话'
+                    : selectedThread
+                      ? '继续提问或描述修改（Ctrl+Enter 发送）…'
+                      : '输入创作或修改指令（Ctrl+Enter 发送）…'
+                }
+                value={currentDraft.text}
+                onChange={e => {
+                  const val = e.target.value;
+                  const shouldBindLive =
+                    !currentDraft.boundSelection &&
+                    scopeEvaluation.usingSelectionAttachment &&
+                    currentSlide &&
+                    validLiveSelectedIds.length > 0 &&
+                    Boolean(liveSelectionSignature);
+                  patchThreadDraft(activeDraftKey, {
+                    text: val,
+                    ...(shouldBindLive
+                      ? {
+                          boundSelection: {
+                            slideId: currentSlide!.id,
+                            objectIds: [...validLiveSelectedIds],
+                            signature: liveSelectionSignature,
+                          },
+                        }
+                      : {}),
+                  });
+                }}
+                onKeyDown={e => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    void handleSendTurn();
+                  }
+                }}
+              />
+
+              {/* Codex-Style Bottom Action Bar */}
+              <div className="codex-composer-toolbar">
+                <div className="codex-toolbar-left">
+                  {/* Bottom-Left + Button to Pick Images Directly */}
+                  <ChatImageAddButton
+                    state={attachments}
+                    disabled={
+                      !canEdit || Boolean(submittingKey || threadActionBusy || selectedThread?.archived)
+                    }
+                  />
+
+                  {/* At-a-Glance Scope Pill */}
+                  <select
+                    aria-label="本轮作用范围"
+                    data-testid="hub-scope-select"
+                    className={`codex-pill-select ${scopeEvaluation.usingSelectionAttachment ? 'accent' : ''}`}
+                    value={
+                      scopeEvaluation.usingSelectionAttachment
+                        ? 'auto'
+                        : scopeEvaluation.effectiveScope.kind === 'deck'
+                          ? 'deck'
+                          : currentDraft.scopeChoice === 'auto'
+                            ? 'current'
+                            : currentDraft.scopeChoice
+                    }
+                    onChange={e => {
+                      const nextChoice = e.target.value as ThreadScopeChoice;
+                      if (nextChoice === 'auto' && currentSlide && validLiveSelectedIds.length > 0) {
+                        patchThreadDraft(activeDraftKey, {
+                          scopeChoice: 'auto',
+                          dismissedSelectionSignature: null,
+                          boundSelection: liveSelectionSignature
+                            ? {
+                                slideId: currentSlide.id,
+                                objectIds: [...validLiveSelectedIds],
+                                signature: liveSelectionSignature,
+                              }
+                            : null,
+                        });
+                      } else {
+                        patchThreadDraft(activeDraftKey, {
+                          scopeChoice: nextChoice,
+                          boundSelection: null,
+                          restructure: false,
+                          pages:
+                            nextChoice === 'pages' && currentDraft.pages.length
+                              ? currentDraft.pages
+                              : [slideId],
+                        });
+                      }
+                    }}
+                  >
+                    {(validLiveSelectedIds.length > 0 || scopeEvaluation.usingSelectionAttachment) && (
+                      <option value="auto">
+                        选区 ({scopeEvaluation.attachmentObjectIds.length || validLiveSelectedIds.length})
+                      </option>
+                    )}
+                    <option value="current">{currentPageShort}</option>
+                    <option value="pages">
+                      指定页{currentDraft.scopeChoice === 'pages' ? ` (${currentDraft.pages.length})` : ''}
+                    </option>
+                    <option value="deck">整稿 ({deck.slides.length}页)</option>
+                  </select>
+
+                  {/* Mode Pill */}
+                  <select
+                    aria-label="创作质量模式"
+                    data-testid="hub-design-mode-select"
+                    className="codex-pill-select"
+                    value={currentDraft.designMode}
+                    onChange={e => {
+                      const nextMode = e.target.value as DesignMode;
+                      patchThreadDraft(activeDraftKey, {
+                        designMode: nextMode,
+                        budgetCustom: false,
+                        budgetMinutes: undefined,
+                      });
+                    }}
+                  >
+                    <option value="quick">快速</option>
+                    <option value="fine">精细</option>
+                    <option value="studio">工作室</option>
+                  </select>
+
+                  {/* Advanced Settings Popover Anchor (Agent, Budget, Style, Reference) */}
+                  <div className="codex-settings-anchor">
+                    <button
+                      type="button"
+                      className={`codex-icon-pill ${advancedOpen || nonDefaultSettingsCount > 0 ? 'active' : ''}`}
+                      data-testid="composer-settings-btn"
+                      aria-label="高级设置（Agent、时间预算、参考与风格）"
+                      aria-expanded={advancedOpen}
+                      title="Agent 选择、时间预算、风格方法与参考文稿"
+                      onClick={() => void toggleAdvancedContext()}
+                    >
+                      <SlidersHorizontal size={13} />
+                      {nonDefaultSettingsCount > 0 && <b>{nonDefaultSettingsCount}</b>}
+                    </button>
+
+                    {advancedOpen && (
+                      <div
+                        className="codex-settings-popover"
+                        role="dialog"
+                        aria-label="对话高级设置"
+                        data-testid="composer-settings-popover"
+                      >
+                        <div className="codex-popover-head">
+                          <strong>会话与风格设置</strong>
+                          <button
+                            type="button"
+                            aria-label="关闭高级设置"
+                            onClick={() => setAdvancedOpen(false)}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+
+                        <label className="codex-setting-field">
+                          <span>执行 Agent</span>
+                          {selectedThread ? (
+                            <select
+                              aria-label="当前任务绑定 Agent"
+                              data-testid="thread-worker-select"
+                              disabled={
+                                !canSwitchThreadWorker(selectedThread, canEdit) ||
+                                threadActionBusy === selectedThread.id
+                              }
+                              value={selectedThread.workerId ?? ''}
+                              onChange={e =>
+                                void handlePatchThread(selectedThread, {
+                                  workerId: e.target.value || null,
+                                })
+                              }
+                            >
+                              <option value="">自动分配（可用连接）</option>
+                              {selectedThread.workerId &&
+                                !selectableWorkers.some(w => w.id === selectedThread.workerId) && (
+                                  <option value={selectedThread.workerId} disabled>
+                                    {workers.find(w => w.id === selectedThread.workerId)?.name ?? '原连接'} · 已绑其他任务
+                                  </option>
+                                )}
+                              {selectableWorkers.map(w => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} · {formatWorkerStatusText(w)}
+                                  {w.boundThreadId === selectedThread.id ? ' · 专属' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <select
+                              aria-label="新任务分配 Agent"
+                              data-testid="new-thread-worker-select"
+                              value={effectiveWorkerId ?? ''}
+                              onChange={e =>
+                                patchThreadDraft(NEW_THREAD_KEY, { workerId: e.target.value || null })
+                              }
+                            >
+                              <option value="">自动分配（可用连接）</option>
+                              {selectableWorkers.map(w => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} · {formatWorkerStatusText(w)}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </label>
+
+                        <label className="codex-setting-field">
+                          <span>单轮时间预算</span>
+                          <select
+                            aria-label="单轮时间上限"
+                            data-testid="hub-budget-select"
+                            value={effectiveBudget ?? 'auto'}
                             onChange={e =>
-                              updateDivisionItem(idx, {
-                                dependsOnIndices: e.target.checked
-                                  ? [...item.dependsOnIndices, pIdx]
-                                  : item.dependsOnIndices.filter(d => d !== pIdx),
+                              patchThreadDraft(activeDraftKey, {
+                                budgetMinutes: e.target.value === 'auto' ? undefined : Number(e.target.value) as TaskBudgetMinutes,
+                                budgetCustom: e.target.value !== 'auto',
                               })
                             }
-                          />
-                          #{pIdx + 1} {taskRoleLabels[prev.role]}
+                          >
+                            <option value="auto">自动（按任务复杂度）</option>
+                            {allowedBudgets.map(m => (
+                              <option key={m} value={m}>
+                                {m} 分钟
+                              </option>
+                            ))}
+                          </select>
                         </label>
-                      );
-                    })}
+
+                        <label className="codex-setting-field">
+                          <span>参考文稿版式</span>
+                          <select
+                            aria-label="选择参考文稿"
+                            disabled={refBusy}
+                            value={currentDraft.referenceDeckId ?? ''}
+                            onChange={e => void handleInspectReferenceDeck(e.target.value)}
+                          >
+                            <option value="">不引用参考稿</option>
+                            {accessibleDecks
+                              .filter(d => d.id !== deck.id)
+                              .map(d => (
+                                <option key={d.id} value={d.id}>
+                                  {d.title}（{d.slide_count} 页）
+                                </option>
+                              ))}
+                          </select>
+                        </label>
+                        {refProfile && currentDraft.referenceDeckId && (
+                          <p className="hub-ref-note">已提取版式几何特征（不含原文文字）。</p>
+                        )}
+
+                        {personalPrefs.length > 0 && (
+                          <div className="hub-prefs-box">
+                            <span>引用个人风格经验</span>
+                            {personalPrefs.slice(0, 5).map(pref => {
+                              const checked = currentDraft.citedExperienceIds?.includes(pref.id) ?? false;
+                              return (
+                                <label key={pref.id}>
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    onChange={e => {
+                                      const prev = currentDraft.citedExperienceIds ?? [];
+                                      patchThreadDraft(activeDraftKey, {
+                                        citedExperienceIds: e.target.checked
+                                          ? [...prev, pref.id]
+                                          : prev.filter(id => id !== pref.id),
+                                      });
+                                    }}
+                                  />
+                                  <span>{pref.summary}</span>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <DesignMethodLibrary
+                          methods={designMethods}
+                          selectedIds={selectedMethodIds}
+                          libraryDisabled={Boolean(currentDraft.designMethodsDisabled)}
+                          refProfile={refProfile}
+                          selectionLocked={scopeEvaluation.usingSelectionAttachment}
+                          canRun={canEdit && !submittingKey}
+                          busy={Boolean(submittingKey) || refBusy}
+                          onChangeSelection={nextIds => {
+                            patchThreadDraft(activeDraftKey, {
+                              selectedDesignMethodIds: normalizeSelectedDesignMethodIds(
+                                nextIds,
+                                designMethods,
+                              ),
+                            });
+                          }}
+                          onToggleLibraryDisabled={disabled =>
+                            patchThreadDraft(activeDraftKey, { designMethodsDisabled: disabled })
+                          }
+                          onCreateMethod={(input, selectAfterSave) => {
+                            const id = uid('dm');
+                            const next = createSavedDesignMethod(designMethods, { id, ...input });
+                            persistMethods(next);
+                            if (selectAfterSave && !currentDraft.designMethodsDisabled) {
+                              patchThreadDraft(activeDraftKey, {
+                                selectedDesignMethodIds: normalizeSelectedDesignMethodIds(
+                                  [...selectedMethodIds, id],
+                                  next,
+                                ),
+                              });
+                            }
+                          }}
+                          onReviseMethod={(id, patch) =>
+                            persistMethods(reviseSavedDesignMethod(designMethods, id, patch))
+                          }
+                          onRemoveMethod={id => {
+                            const next = removeSavedDesignMethod(designMethods, id);
+                            persistMethods(next);
+                            if (selectedMethodIds.includes(id)) {
+                              patchThreadDraft(activeDraftKey, {
+                                selectedDesignMethodIds: selectedMethodIds.filter(x => x !== id),
+                              });
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
                   </div>
-                )}
+                </div>
 
-                <textarea
-                  aria-label={`Agent ${idx + 1} 任务要求`}
-                  rows={2}
-                  maxLength={4000}
-                  disabled={!canRun || busy}
-                  placeholder="输入该分工的具体页面任务要求…"
-                  value={item.prompt}
-                  onChange={e => updateDivisionItem(idx, { prompt: e.target.value })}
-                />
+                <div className="codex-toolbar-right">
+                  {/* Single Online / Connection Entry (only here in footer, direct connect when offline) */}
+                  <button
+                    type="button"
+                    className={`hub-worker-summary-pill ${
+                      onlineWorkers.length > 0
+                        ? hasNotifiedWorkers
+                          ? 'notified'
+                          : 'online'
+                        : hasResumeWorkers
+                          ? 'resume'
+                          : 'offline'
+                    }`}
+                    data-testid="hub-worker-summary-btn"
+                    disabled={!canEdit}
+                    title={canEdit ? '管理或接入 Agent 连接' : '只读权限无法接入 Agent'}
+                    onClick={() => onOpenConnectDialog?.()}
+                  >
+                    <span className="dot" />
+                    <span>
+                      {onlineWorkers.length > 0
+                        ? hasNotifiedWorkers
+                          ? `${onlineWorkers.length} 已通知`
+                          : allAgyWaitingOnline
+                            ? '等待收件'
+                            : allStandbyOnline
+                              ? `${onlineWorkers.length} 待命`
+                              : `${onlineWorkers.length} 在线`
+                        : hasResumeWorkers
+                          ? '恢复会话'
+                          : '接入 Agent'}
+                    </span>
+                  </button>
+
+                  {/* Send / Stop Circular Icon Button */}
+                  {activeTurnInSelectedThread ? (
+                    <button
+                      type="button"
+                      className="codex-submit-icon-btn stop"
+                      data-testid="composer-stop-turn-btn"
+                      aria-label={
+                        activeTurnInSelectedThread.status === 'queued'
+                          ? '停止排队轮次'
+                          : '停止当前执行'
+                      }
+                      title={formatComposerSendButtonLabel({
+                        isSubmitting: false,
+                        activeTurnStatus: activeTurnInSelectedThread.status,
+                        isExistingThread: Boolean(selectedThread),
+                      })}
+                      disabled={stoppingIds.includes(activeTurnInSelectedThread.id)}
+                      onClick={() => void handleStopTurn(activeTurnInSelectedThread.id)}
+                    >
+                      <Square size={12} />
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      className="codex-submit-icon-btn send"
+                      data-testid="hub-send-turn-btn"
+                      aria-label={formatComposerSendButtonLabel({
+                        isSubmitting: submittingKey === activeDraftKey,
+                        activeTurnStatus: null,
+                        isExistingThread: Boolean(selectedThread),
+                      })}
+                      title={
+                        !canRun
+                          ? '当前正在处理文稿操作，请稍候'
+                          : formatComposerSendButtonLabel({
+                              isSubmitting: submittingKey === activeDraftKey,
+                              activeTurnStatus: null,
+                              isExistingThread: Boolean(selectedThread),
+                            })
+                      }
+                      disabled={
+                        !canRun ||
+                        !canEdit ||
+                        Boolean(submittingKey) ||
+                        Boolean(threadActionBusy) ||
+                        attachments.busy ||
+                        (!currentDraft.text.trim() && !attachments.images.length) ||
+                        !scopeEvaluation.scopeValid ||
+                        Boolean(selectedThread?.archived)
+                      }
+                    >
+                      <ArrowUp size={15} strokeWidth={2.3} />
+                    </button>
+                  )}
+                </div>
               </div>
-            ))}
-          </div>
-
-          {multiPlan.items.length < 6 && (
-            <button
-              type="button"
-              className="copy-prompt secondary"
-              style={{ minHeight: '28px', padding: '4px 8px' }}
-              disabled={!canRun || busy}
-              onClick={() => {
-                const used = new Set(multiPlan.items.flatMap(i => i.slideIds));
-                const unusedSlide = deck.slides.find(s => !used.has(s.id)) ?? deck.slides[0];
-                const roles: TaskRole[] = ['content', 'design', 'data'];
-                const nextRole = roles[multiPlan.items.length % roles.length];
-                changeMultiPlan({
-                  items: [
-                    ...multiPlan.items,
-                    {
-                      id: uid('slot'),
-                      role: nextRole,
-                      slideIds: unusedSlide ? [unusedSlide.id] : [],
-                      prompt: defaultRoleInstruction(nextRole),
-                      dependsOnIndices: [],
-                    },
-                  ],
-                });
-              }}
-            >
-              <Plus size={12} /> 添加分工 Agent（{multiPlan.items.length}/6）
-            </button>
-          )}
-
-          <div className="task-badge-row">
-            {planAnalysis.overlappingPairs.length === 0 ? (
-              <span className="task-pill ok">页面互不重叠 · 首批可 {planAnalysis.estimatedParallelism} 路并行</span>
-            ) : (
-              <span className="task-pill warn">
-                检测到 {planAnalysis.overlappingPairs.length} 组同页重叠，重叠任务将自动按顺序排队
-              </span>
-            )}
-          </div>
-
-          {error && (
-            <div className="task-error" role="alert">
-              {error}
             </div>
-          )}
-
-          <div className="task-submit">
-            <span>每项预算 {multiPlan.budgetMinutes} 分钟 · 独立授权凭证</span>
-            <button
-              type="submit"
-              disabled={!canRun || !runner?.available || busy || !planAnalysis.valid}
-            >
-              <Play size={13} />
-              {busy ? '正在派发…' : `启动 ${multiPlan.items.length} 项分工`}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {tasks.length > 0 && (
-        <div className="task-list">
-          <div className="section-title">
-            <span>任务记录</span>
-            {tasks.length > 1 && (
-              <button type="button" onClick={() => setShowAll(v => !v)}>
-                {showAll ? '收起' : `查看最近 ${tasks.length} 项`}
-              </button>
-            )}
-          </div>
-          {visibleEntries.map(entry =>
-            entry.kind === 'group' ? renderGroupCard(entry.group) : renderTaskCard(entry.task),
-          )}
-        </div>
-      )}
+          </form>
+        )}
+      </div>
     </section>
   );
 }

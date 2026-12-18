@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, Eye, Link2, Plus, RefreshCw, ShieldAlert, Sparkles } from 'lucide-react';
 import type { Deck } from '@suslide/document';
 import type { AiImageCapability, AssetProvenance, DeckAssetCatalogItem } from '../../api/src/asset-library.ts';
-import { api } from './api.ts';
+import { api, assetImage } from './api.ts';
 import { imageUpload } from './clipboard.ts';
 import {
   downloadWikimediaCommonsImageFile,
-  formatAgentAssetPromptSnippet,
+  type MergedDeckAssetView,
   mergeDeckAssetsForPanel,
   searchWikimediaCommons,
   WIKIMEDIA_COMMONS_API_URL,
@@ -14,7 +14,14 @@ import {
 } from './wikimediaCommons.ts';
 import './AssetPanel.css';
 
+export type LibraryAsset = {id: string; name: string; width: number; height: number};
+export type LibraryAttachment = { file: File; sourceNote: string };
+
 type Props = {
+  onInsertAsset?: (asset: LibraryAsset) => Promise<boolean>;
+  onAttachAsset?: (asset: LibraryAttachment) => void;
+  onOpenDesignResources?: () => void;
+  canInsert: boolean;
   deck: Deck;
   canEdit: boolean;
   onLocate: (slideId: string, objectIds: string[]) => void;
@@ -23,8 +30,40 @@ type Props = {
 
 type TabKey = 'deck' | 'wikimedia' | 'ai';
 
-export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
-  const [expanded, setExpanded] = useState(false);
+export function AssetPanel({ deck, canEdit, onLocate, notify, onAttachAsset, onInsertAsset, canInsert, onOpenDesignResources }: Props) {
+  const [expanded, setExpanded] = useState(true);
+  const [usingImage, setUsingImage] = useState(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  async function applyLibraryImage(item: MergedDeckAssetView, action: 'insert' | 'attach') {
+    if (usingImage || !canEdit || !item.isReusableOriginal) return;
+    setCatalogError('');
+    setUsingImage(true);
+    try {
+      if (action === 'insert' && onInsertAsset && canInsert) {
+        const image = await assetImage(item.assetId);
+        if (mounted.current && await onInsertAsset({
+          id: item.assetId, name: item.name, width: image.naturalWidth, height: image.naturalHeight,
+        })) notify('图片已插入，可用撤销恢复。');
+      } else if (action === 'attach' && onAttachAsset) {
+        const response = await fetch('/api/assets/' + encodeURIComponent(item.assetId), {
+          credentials: 'same-origin', redirect: 'error',
+        });
+        if (!response.ok) throw new Error('当前账号无法读取这张图片。');
+        const blob = await response.blob();
+        const file = new File([blob], item.name.slice(0, 190) || '图片', {type: blob.type});
+        const sourceNote = [item.attributionOrSource, item.author, item.sourceUrl, item.license, item.licenseUrl,
+          item.usageBoundary, item.originKind === 'ai' ? 'AI 生成示意图，非实拍' : '']
+          .filter((part, index, all) => part && all.indexOf(part) === index).join(' · ');
+        if (mounted.current) onAttachAsset({file, sourceNote});
+      }
+    } catch (e) {
+      if (mounted.current) setCatalogError(e instanceof Error ? e.message : '图片加载失败，请重试。');
+    } finally { if (mounted.current) setUsingImage(false); }
+  }
   const [tab, setTab] = useState<TabKey>('deck');
   const [serverAssets, setServerAssets] = useState<DeckAssetCatalogItem[]>([]);
   const [aiCap, setAiCap] = useState<AiImageCapability | null>(null);
@@ -116,10 +155,10 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
       await api(`/api/decks/${deck.id}/assets/provenance`, {
         method: 'POST',
         body: JSON.stringify({ assetId: created.id, provenance }),
-      }).catch(() => {});
+      });
       setUploadSourceNote('');
       await loadCatalog();
-      notify(`已上传受权素材 ${created.id}，可复制给 Agent 使用`);
+      notify(`图片已存入素材库，可直接插入或附到对话`);
     } catch (e) {
       setCatalogError(e instanceof Error ? e.message : '图片上传失败');
     } finally {
@@ -178,7 +217,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
       });
       await loadCatalog();
       setTab('deck');
-      notify(`已导入开放许可图片（${created.id}），请同步保留作者与许可出处`);
+      notify(`图片已导入，请保留作者与许可出处`);
     } catch (e) {
       setCommonsError(e instanceof Error ? e.message : '下载或导入所选图片失败');
     } finally {
@@ -191,7 +230,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
     setAiGenerating(true);
     setAiError('');
     try {
-      const res = await api<{ asset: { id: string; name: string } }>(`/api/decks/${deck.id}/assets/ai-generate`, {
+      await api<{ asset: { id: string; name: string } }>(`/api/decks/${deck.id}/assets/ai-generate`, {
         method: 'POST',
         body: JSON.stringify({
           prompt: aiPrompt.trim(),
@@ -204,7 +243,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
       setAiConfirmOpen(false);
       await loadCatalog();
       setTab('deck');
-      notify(`已生成并存入受权 AI 插图（${res.asset.id}），使用时请保留 AI 生成说明`);
+      notify(`已生成插图，使用时请保留 AI 生成说明`);
     } catch (e) {
       setAiError(e instanceof Error ? e.message : 'AI 插图生成失败');
     } finally {
@@ -215,18 +254,23 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
   const aiEnabled = Boolean(canEdit && aiCap?.enabled);
 
   return (
+    <>
+    {onOpenDesignResources && <button type="button" data-testid="library-design-resources" className="asset-btn asset-design-entry" disabled={!canInsert} onClick={onOpenDesignResources}>
+      <Plus size={14} /> 插入图标与科研图示
+    </button>}
     <details
+      open={expanded}
       className="asset-panel"
       data-testid="asset-panel"
       onToggle={e => setExpanded(e.currentTarget.open)}
     >
       <summary>
-        <span>素材</span>
+        <span>图片</span>
         <span className="asset-summary-badge">{reusableCount} 张可复用原图</span>
       </summary>
       {expanded && (
         <div className="asset-body">
-          <p>收集当前文稿可复用原图与来源，复制受权 assetId 供 Agent 排版引用，或按需获取开放许可图片。</p>
+
 
           <div className="asset-tabs" role="tablist" aria-label="素材来源分类">
             <button
@@ -236,7 +280,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
               className={tab === 'deck' ? 'active' : ''}
               onClick={() => setTab('deck')}
             >
-              本稿素材 ({mergedAssets.length})
+              本稿 ({mergedAssets.length})
             </button>
             <button
               type="button"
@@ -245,7 +289,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
               className={tab === 'wikimedia' ? 'active' : ''}
               onClick={() => setTab('wikimedia')}
             >
-              开放许可图库
+              开放图库
             </button>
             <button
               type="button"
@@ -254,7 +298,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
               className={tab === 'ai' ? 'active' : ''}
               onClick={() => setTab('ai')}
             >
-              AI 专属插图
+              AI 插图
             </button>
           </div>
 
@@ -306,7 +350,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
 
               {!mergedAssets.length ? (
                 <div className="asset-boundary">
-                  当前文稿尚无图片素材。上传本地 PNG/JPEG 或从开放许可图库选用后，即可复制受权 <code>assetId</code> 交给 Agent 使用（禁止编造未授权 ID）。
+                  可上传 PNG 或 JPEG，也可从开放图库选图。
                 </div>
               ) : (
                 <div className="asset-list">
@@ -326,7 +370,7 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
                           >
                             {item.originLabel}
                           </span>
-                          <code className="asset-id-code">{item.assetId}</code>
+
                         </div>
                       </div>
 
@@ -363,25 +407,18 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
                       )}
 
                       <div className="asset-actions">
-                        <button
-                          type="button"
-                          className="asset-btn"
-                          onClick={() => void copyText(item.assetId, `已复制受权 assetId：${item.assetId}`)}
-                        >
-                          <Copy size={11} /> 复制 assetId
-                        </button>
-                        <button
-                          type="button"
-                          className="asset-btn"
-                          onClick={() =>
-                            void copyText(
-                              formatAgentAssetPromptSnippet(item),
-                              '已复制含 assetId 与出处的 Agent 引用指令',
-                            )
-                          }
-                        >
-                          <Sparkles size={11} /> 复制给 Agent（含出处）
-                        </button>
+                        {item.isReusableOriginal && onInsertAsset && (
+                          <button type="button" data-testid="asset-insert-slide" className="asset-btn primary"
+                            disabled={!canInsert || usingImage} onClick={() => void applyLibraryImage(item, 'insert')}>
+                            <Plus size={12} /> 插入当前页
+                          </button>
+                        )}
+                        {item.isReusableOriginal && onAttachAsset && (
+                          <button type="button" data-testid="asset-attach-chat" className="asset-btn"
+                            disabled={!canEdit || usingImage} onClick={() => void applyLibraryImage(item, 'attach')}>
+                            <Sparkles size={12} /> 附到对话
+                          </button>
+                        )}
                         {item.attributionOrSource && (
                           <button
                             type="button"
@@ -614,5 +651,6 @@ export function AssetPanel({ deck, canEdit, onLocate, notify }: Props) {
         </div>
       )}
     </details>
+    </>
   );
 }

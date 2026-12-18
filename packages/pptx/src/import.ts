@@ -8,11 +8,12 @@ import { isAlternateContent, resolveAlternateContent } from './officeMath.ts';
 import { readOfficeEntry, xmlChild as child, xmlChildren as children, xmlDescendant as descendant, xmlElements } from './officeXml.ts';
 import { loadPptx, ns, parseXml, readXml, relationshipPath, relationships, resolvePart, serializeXml } from './archive.ts';
 import { pptxPageLayout } from './pageAspect.ts';
+import { nativeThemeIssue } from './nativeTheme.ts';
 import { maxTiffBytes, tiffToPng } from './tiff.ts';
 
 export type SourceObject = { shapeId: string; path: number[]; objectIds: string[]; parent: number[]; fallback: boolean; hasLinks?: boolean; hasFormula?: boolean; alternateContent?: boolean; unreliableAlternateTransform?: boolean };
-export type SourceSlide = { slideId: string; part: string; objects: SourceObject[]; hasTiming?: boolean };
-export type PptxSource = { presentationPart: string; width: number; height: number; slides: SourceSlide[]; baseline: Deck; warnings: string[] };
+export type SourceSlide = { slideId: string; part: string; objects: SourceObject[]; hasTiming?: boolean; timingTargetShapeId?: string; hasSlideNumber?: boolean; hasFooter?: boolean; hasLogo?: boolean };
+export type PptxSource = { timingVersion?: 1 | 2; themeIssue?: string; presentationPart: string; width: number; height: number; slides: SourceSlide[]; baseline: Deck; warnings: string[] };
 export type ImportedAsset = { id: string; name: string; mime: string; data: Buffer };
 export type FilePreviewRequest = OfficeFallback & { slideIndex: number; shapeId: string };
 export type PptxImportOptions = { deckId: string; title: string; sourceId: string; name?: string;
@@ -21,6 +22,95 @@ const uid = (prefix: string) => prefix + '_' + randomUUID().replaceAll('-', '').
 const shapes = (node: Element) => xmlElements(node).filter(e => !['nvGrpSpPr','grpSpPr','extLst'].includes(e.localName));
 const nativeId = (node: Element) => descendant(node, 'cNvPr')?.getAttribute('id') ?? '';
 const ph = (node: Element) => descendant(node, 'ph');
+
+// Some Office producers emit a skeleton timing tree even on static pages.
+// Recognise only the empty hierarchy. Unknown elements, attributes, build data,
+// and any actual child timeline keep the original conservative edit restrictions.
+export function hasActiveTiming(slide: Document): boolean {
+  const empty = (node: Element): boolean => {
+    if (node.namespaceURI !== ns.p || node.textContent?.trim()) return false;
+    const attrs = Array.from(node.attributes).filter(a => a.name !== 'xmlns' && a.prefix !== 'xmlns');
+    const items = xmlElements(node);
+    if (node.localName === 'cTn') {
+      const defaults: Record<string,string> = { nodeType: 'tmRoot', dur: 'indefinite', restart: 'never' };
+      return node.getAttribute('nodeType') === 'tmRoot'
+        && attrs.every(a => a.name === 'id' ? /^\d+$/.test(a.value) : defaults[a.name] === a.value)
+        && items.every(e => e.localName === 'childTnLst' && empty(e));
+    }
+    if (attrs.length) return false;
+    switch (node.localName) {
+      case 'timing': return items.every(e => (e.localName === 'tnLst' || e.localName === 'bldLst') && empty(e));
+      case 'tnLst': return items.length <= 1 && items.every(e => e.localName === 'par' && empty(e));
+      case 'par': return items.length === 1 && items[0].localName === 'cTn' && empty(items[0]);
+      case 'bldLst': case 'childTnLst': return items.length === 0;
+      default: return false;
+    }
+  };
+  return Array.from(slide.getElementsByTagNameNS(ns.p, 'timing')).some(t => !empty(t));
+}
+
+// Only prove independence for one simple behaviour targeting one top-level
+// native shape. Triggers, build lists, unknown extensions and mixed timelines
+// must keep the page-wide protection, even if one spTgt can be read.
+function singleTimingTarget(doc: Document, objects: SourceObject[]): string | undefined {
+  const timings = doc.getElementsByTagNameNS(ns.p,'timing');
+  if (timings.length !== 1 || timings[0].parentNode !== doc.documentElement) return;
+  const allowed: Record<string,string[]> = {
+    timing: [], tnLst: [], par: [], childTnLst: [], cTn: ['id','dur','fill','restart','nodeType'],
+    anim: ['calcmode','valueType','from','to','by'], animEffect: ['transition','filter'], set: [],
+    cBhvr: [], tgtEl: [], spTgt: ['spid'], attrNameLst: [], attrName: [], to: [], strVal: ['val'],
+  };
+  const nodes = [timings[0], ...Array.from(timings[0].getElementsByTagNameNS('*','*'))];
+  for (const node of nodes) {
+    if (node.namespaceURI !== ns.p || !Object.hasOwn(allowed,node.localName)) return;
+    if (Array.from(node.attributes).some(a => a.name !== 'xmlns' && a.prefix !== 'xmlns' && !allowed[node.localName].includes(a.name))) return;
+  }
+  const targets = nodes.filter(e => e.localName === 'spTgt');
+  if (targets.length !== 1 || xmlElements(targets[0]).length || nodes.filter(n=>n.localName==='tgtEl').length !== 1) return;
+  const id = targets[0].getAttribute('spid');
+  if (!id || !/^[1-9]\d*$/.test(id)) return;
+  const effect = nodes.filter(e=>['anim','animEffect','set'].includes(e.localName));
+  if (effect.length !== 1 || nodes.filter(e=>e.localName==='cBhvr').length !== 1) return;
+  const behaviour = child(effect[0],'cBhvr');
+  if (child(child(behaviour,'tgtEl'),'spTgt') !== targets[0] || !child(behaviour,'cTn')) return;
+  const tree = child(child(child(timings[0],'tnLst'),'par'),'cTn');
+  if (!tree || effect[0].parentNode !== child(tree,'childTnLst') || nodes.filter(n=>n.localName==='cTn').length !== 2) return;
+  const target = objects.find(o=>o.shapeId===id);
+  if (!target || target.path.length!==1 || target.objectIds.length!==1 || target.fallback || target.alternateContent || target.hasFormula) return;
+  const matches = Array.from(doc.getElementsByTagNameNS(ns.p,'cNvPr')).filter(n=>n.getAttribute('id') === id);
+  const shape = matches[0]?.parentNode?.parentNode as Element | undefined;
+  if (matches.length!==1 || !shape || !['sp','pic'].includes(shape.localName) || shape.parentNode!==descendant(doc,'spTree')) return;
+  return id;
+}
+
+function nativeDecorations(doc: Document) {
+  const placeholders = Array.from(doc.getElementsByTagNameNS(ns.p,'ph')).map(e => e.getAttribute('type'));
+  const names = Array.from(doc.getElementsByTagNameNS(ns.p,'cNvPr')).map(e => e.getAttribute('name') ?? '');
+  const hasSlideNumber = placeholders.includes('sldNum') ||
+    Array.from(doc.getElementsByTagNameNS(ns.a,'fld')).some(f => f.getAttribute('type')?.toLowerCase() === 'slidenum');
+  return {
+    ...(hasSlideNumber ? {hasSlideNumber:true} : {}),
+    ...(placeholders.includes('ftr') || names.some(n => n.startsWith('mappt_footer_')) ? {hasFooter:true} : {}),
+    ...(names.some(n => n.startsWith('mappt_logo_')) ? {hasLogo:true} : {}),
+  };
+}
+
+const timingWarning = (index: number) => `第 ${index + 1} 页的动画保留在原文件中；编辑器显示静态内容`;
+
+/** Recheck legacy "timing node exists" flags against the original, without reimporting the deck. */
+export async function refreshSourceTiming(source: PptxSource, original: Buffer): Promise<PptxSource> {
+  if (source.timingVersion === 2) return source;
+  const zip = await JSZip.loadAsync(original);
+  const slides = source.slides.slice(), stale = new Set<string>();
+  for (const [index, slide] of slides.entries()) {
+    const doc = await readXml(zip,slide.part);
+    const hasTiming = hasActiveTiming(doc);
+    slides[index] = { ...slide, hasTiming, timingTargetShapeId: hasTiming ? singleTimingTarget(doc,slide.objects) : undefined, ...nativeDecorations(doc) };
+    if (slide.hasTiming && !hasTiming) stale.add(timingWarning(index));
+  }
+  const themeIssue = await nativeThemeIssue(zip, source.presentationPart);
+  return { ...source, timingVersion: 2, ...(themeIssue ? {themeIssue} : {}), slides, warnings: source.warnings.filter(w => !stale.has(w)) };
+}
 
 function mergeXml(document: Document, nodes: (Element | undefined)[]): Element | undefined {
   let merged: Element | undefined;
@@ -283,6 +373,7 @@ export async function importPptx(data: Uint8Array, options: PptxImportOptions) {
   const slideRefs = children(descendant(presentation,'sldIdLst'),'sldId'), rels = await relationships(zip,presentationPart);
   const tableStyles = await related(presentationPart,'tableStyles');
   if (!slideRefs.length || slideRefs.length > 100) throw new DocumentError(422,'PPTX_SLIDE_LIMIT','请选择 1～100 页的演示文稿');
+  let themeIssue = await nativeThemeIssue(zip, presentationPart);
   const declaredStart = presentation.documentElement.getAttribute('firstSlideNum');
   const sourceStart = declaredStart === null ? 1 : declaredStart.trim() ? Number(declaredStart) : NaN;
   const firstSlideNumber = Number.isInteger(sourceStart) && sourceStart >= -2147483648 && sourceStart <= 2147483647 ? sourceStart : undefined;
@@ -307,9 +398,12 @@ export async function importPptx(data: Uint8Array, options: PptxImportOptions) {
     if (!relationship) throw new DocumentError(422,'INVALID_PPTX_RELATION','页面关系缺失');
     const part = resolvePart(presentationPart,relationship.target), doc = await readXml(zip,part);
     const layout = await related(part,'slideLayout'), master = layout && await related(layout.part,'slideMaster'), theme = master && await related(master.part,'theme');
+    if (!theme || !master || !rels.some(r => !r.external && r.type.endsWith('/slideMaster') && resolvePart(presentationPart,r.target) === master.part)) {
+      themeIssue = '原稿母版主题关系不完整，请使用标准导出';
+    }
     const sharedTextStyles = inheritSlide(doc,layout?.doc,master?.doc,presentation), objects: SourceObject[] = [];
-    const hasTiming=Boolean(child(doc.documentElement,'timing'));
-    if(hasTiming)warnings.push(`第 ${index+1} 页的动画保留在原文件中；编辑器显示静态内容`);
+    const hasTiming = hasActiveTiming(doc);
+    if (hasTiming) warnings.push(timingWarning(index));
     const masterTree=descendant(master?.doc,'spTree');
     if(masterTree&&shapes(masterTree).some(s=>!ph(s))&&doc.documentElement.getAttribute('showMasterSp')!=='0')warnings.push(`第 ${index+1} 页的母版装饰保留在原文件，编辑器暂不显示这些装饰`);
     const backgroundNode=child(descendant(doc,'cSld'),'bg')??child(descendant(layout?.doc,'cSld'),'bg')??child(descendant(master?.doc,'cSld'),'bg');
@@ -442,12 +536,13 @@ export async function importPptx(data: Uint8Array, options: PptxImportOptions) {
     slides.push(page);
     const mapped=objects.filter(o=>o.objectIds.every(id=>parsed.elements.some(e=>e.id===id)));
     if(mapped.some(o=>!/^\d+$/.test(o.shapeId))||new Set(mapped.map(o=>o.shapeId)).size!==mapped.length)throw new DocumentError(422,'PPTX_OBJECT_ID','页面包含缺失或重复的原生对象 ID，无法可靠建立编辑映射');
-    sourceSlides.push({slideId,part,hasTiming,objects:mapped});
+    sourceSlides.push({slideId,part,hasTiming,objects:mapped,...nativeDecorations(doc),
+      timingTargetShapeId: hasTiming ? singleTimingTarget(doc,mapped) : undefined});
   }
   const deck: Deck = { ...empty, slides, ...(firstSlideNumber !== undefined && firstSlideNumber !== 1 ? {firstSlideNumber} : {}) };
   refreshSlideNumberFields(deck);
   deck.pptxSource={id:options.sourceId,name:options.name??options.title+'.pptx'};
   validateDeck(deck);
-  const source: PptxSource = {presentationPart,width,height,slides:sourceSlides,baseline:structuredClone(deck),warnings};
+  const source: PptxSource = {timingVersion:2,...(themeIssue ? {themeIssue} : {}),presentationPart,width,height,slides:sourceSlides,baseline:structuredClone(deck),warnings};
   return {deck,assets,source};
 }
