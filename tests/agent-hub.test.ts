@@ -1895,6 +1895,52 @@ async function connectDirectTicketWorker(
   };
 }
 
+test('直连回复丢失后可重试同一结果，不重复写事件或影响下一轮，撤销后仍拒绝', async () => {
+  const user = await registerUser('回复重试');
+  const deck = (await http(user, 'POST', '/api/decks', { title: '回复重试', workspaceId: user.workspaceId })).data as Deck;
+  const worker = await connectDirectTicketWorker(deck.id, user, { cli: 'agy' });
+  const link = { deckId: deck.id, instanceId: 'inst_retry' };
+  const claim = async (threadId?: string) => {
+    const task = (await http(user, 'POST', `/api/decks/${deck.id}/tasks`, {
+      idempotencyKey: uid(), execution: 'external', threadId, prompt: '仅分析标题',
+      scope: { kind: 'pages', slideIds: [deck.slides[0].id] },
+    })).data as AgentTask;
+    const { job } = await agentLink(worker.token, { ...link, action: 'poll' });
+    assert.equal(job.taskId, task.id);
+    return { threadId: task.threadId, taskId: task.id, leaseId: job.leaseId };
+  };
+  const snapshot = async (taskId: string) => (await db.query(
+    `SELECT record, (SELECT count(*) FROM events WHERE deck_id=$1 AND kind='task.changed' AND data->>'taskId'=$2) AS changes
+     FROM agent_tasks WHERE deck_id=$1 AND id=$2`, [deck.id, taskId],
+  )).rows[0];
+  const first = await claim();
+  const done = { ...link, taskId: first.taskId, leaseId: first.leaseId, action: 'complete', summary: '保留现有标题' };
+  await agentLink(worker.token, done);
+  const saved = await snapshot(first.taskId);
+  const second = await claim(first.threadId);
+  assert.deepEqual(await agentLink(worker.token, done), { ok: true });
+  await agentLink(worker.token, { ...done, summary: '不同内容' }, 409);
+  await agentLink(worker.token, { ...done, action: 'fail', message: '不同操作' }, 409);
+  await agentLink(worker.token, { ...done, instanceId: 'other' }, 403);
+  await agentLink(worker.token, { ...done, taskId: second.taskId }, 403);
+  await agentLink(worker.token, { ...done, leaseId: second.leaseId }, 403);
+  assert.deepEqual(await snapshot(first.taskId), saved);
+  const next = { ...link, taskId: second.taskId, leaseId: second.leaseId };
+  await agentLink(worker.token, { ...next, action: 'heartbeat' });
+  const failure = { ...next, action: 'fail', message: '缺少材料' };
+  await agentLink(worker.token, failure);
+  const failed = await snapshot(second.taskId);
+  assert.deepEqual(await agentLink(worker.token, failure), { ok: true });
+  await agentLink(worker.token, { ...failure, message: '不同错误' }, 409);
+  await agentLink(worker.token, { ...failure, summary: '添加摘要' }, 409);
+  assert.deepEqual(await snapshot(second.taskId), failed);
+
+  const other = await connectDirectTicketWorker(deck.id, user);
+  await agentLink(other.token, done, 403);
+  await http(user, 'POST', `/api/decks/${deck.id}/agents/${worker.workerId}/revoke`, {});
+  await agentLink(worker.token, done, 401);
+});
+
 test('6. v0.9 一次性配对票据鉴权与防并发重放、禁止旧 inspect/approve 跨会话绕开、单次 claim、关闭重开不串、Worker 改名与直连单线程固定隔离', async () => {
   const ownerUsername = 'v09_owner_' + uid().slice(0, 12);
   const ownerPassword = 'Test-' + uid();

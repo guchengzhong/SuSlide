@@ -61,8 +61,15 @@ DATABASE_URL=postgresql://USERNAME:PASSWORD@127.0.0.1:5432/suslide
 ### 打开第一份 PPT
 
 1. 打开 **[localhost:5173](http://localhost:5173)**，注册账号，或用 `.local/owner-login.txt` 里的 `local-owner` 账号和密码登录。
-2. 选择 **文件 → 导入 PPT（.pptx）**，打开仓库中的 [examples/city-cycling.pptx](examples/city-cycling.pptx)。这份六页示例使用模拟数据。
+2. 把仓库里的 [examples/city-cycling.pptx](examples/city-cycling.pptx) **直接拖进编辑器**。出现“松开即可导入 PPTX”时松手，示例会作为新文稿打开，原稿保持不变。也可用 **文件 → 导入 PPT（.pptx）**。每次支持一份 25 MB 以内的 `.pptx`，旧版 `.ppt` 请先另存为 `.pptx`。
 3. 双击封面标题改字。选中左侧缩略图，按 `Enter` 新建空白页，按 `Ctrl+D` 复制，按 `Ctrl+Z` 撤销。按 `?` 查看快捷键。
+
+<details>
+<summary>查看拖放导入示例</summary>
+
+![从文件管理器拖入六页骑行报告，界面提示松开后新建文稿](docs/images/pptx-drop.png)
+
+</details>
 
 <details>
 <summary>排查启动问题与保护本机配置</summary>
@@ -114,14 +121,9 @@ agy login --status
 <summary>没有出现确认按钮，或已接入但收不到回复？</summary>
 
 - **等待接入**　先检查 agy 是否正在等你授权执行命令。若票据过期，点击“刷新命令”并重新复制。
-- **连接目录不可访问**　若出现 `mkdir ~/.config/suslide-connect` 相关错误，可在项目根目录用以下命令启动 agy，再重新配对。此目录位于已被 Git 忽略的 `.local/` 下，含敏感连接信息，请勿分享。
-
-  ```bash
-  SUSLIDE_CONNECT_DIR="$PWD/.local/suslide-connect" agy
-  ```
-
+- **连接目录**　新建的 agy 直连默认使用仓库内的 `.local/suslide-connect/`。需要在同一项目里接单和回复。显式的 `SUSLIDE_CONNECT_DIR` 设置仍然有效。该目录含私有凭据，请勿分享。
 - **停等 · 请执行 next**　让原来的 agy 聊天执行 `node scripts/direct-session.mjs next`，保持会话开启。
-- **回复失败**　“已接入”只表示配对成功。若看到 `fetch failed`，请检查服务是否仍在运行，以及 agy 是否有权限访问本机 API。在 agy 的执行环境中运行 `curl -fsS http://127.0.0.1:3001/health`，应返回 `"ok":true`。已超时的任务需要重新发起。详见[连接与恢复说明](docs/REFERENCE.md#在网页用本机-agent-改稿)。
+- **回复未确认**　先查看网页任务状态。如果 agy 无法送达最终文字，已配对的本轮心跳进程会尝试补交。若仍未确认，请检查终端能否访问 `http://127.0.0.1:3001/health`，按提示允许本次命令访问本机服务。在预算内重试原来的 `reply` 命令，避免重新执行改稿操作。已经超时的任务需重新发起。[连接与恢复说明](docs/REFERENCE.md#在网页用本机-agent-改稿)
 
 </details>
 

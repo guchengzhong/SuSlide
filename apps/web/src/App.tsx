@@ -13,6 +13,7 @@ import { useAutoApprove } from './useAutoApprove.ts';
 import { isProposalNeedsReview } from './proposalState.ts';
 import { GhostOverlay } from './GhostOverlay.tsx';
 import { PptxImportDialog, pptxDialogKey } from './PptxImportDialog.tsx';
+import { PptxDropZone } from './PptxDropZone.tsx';
 import { exportChoiceDialog, exportDownloadUrl, resolveExportFailure, type ExportChoice, type ExportFormat, type ExportMode } from './exportPreflight.ts';
 import { buildClipboardSemanticsForSelection, buildPasteSemanticsOperation, clipboardFormats, imageUpload, nativeTextTarget, previewSignature, readObjects, readSystemClipboard, snapshotClipboard, validateObjectClipboard, type ObjectClipboard, type PasteData } from './clipboard.ts';
 import { CanvasMenu } from './CanvasMenu.tsx';
@@ -2906,7 +2907,15 @@ export function App({ session, onLogout, refreshSession }: { session: Session; o
       lastPointerZone.current = 'other';
       canvasCycleArmedRef.current = false;
     }
-  }} onDragOver={event=>{if(event.dataTransfer.types.includes('Files')){event.preventDefault();event.dataTransfer.dropEffect=canCreateDocument?'copy':'none'}}} onDrop={event=>{if(!event.dataTransfer.files.length)return;event.preventDefault();const files=Array.from(event.dataTransfer.files);if(files.length!==1||!/\.pptx$/i.test(files[0].name)){notify('请拖入一份 PPTX 文件');return}importPresentation(files[0])}}>
+  }}>
+    <PptxDropZone
+      blocked={!canCreateDocument ? '当前工作空间没有新建文稿权限'
+        : presenting || presenter || previewId ? '请先返回正式稿'
+        : loading || processing || importJob || currentPending.length ? '请等待当前操作完成'
+        : hasFormalEditingActivity ? '请先结束当前编辑' : ''}
+      onImport={importPresentation}
+      notify={notify}
+    />
     <header className="app-header">
       <button className="brand" aria-label="SuSlide 工作区" title="SuSlide · 速 Slide · 智能演示" onClick={() => setMenuOpen(!menuOpen)}><span className="brand-mark"><img src="/suslide.svg" alt="" width="25" height="25" /></span><strong>SuSlide</strong><ChevronDown size={13} /></button>
       <div className="header-divider" />

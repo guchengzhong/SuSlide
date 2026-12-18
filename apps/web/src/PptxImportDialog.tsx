@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { FileText, LoaderCircle, RefreshCw } from 'lucide-react';
 import type { Deck } from '@suslide/document';
 import { api, ApiError } from './api.ts';
-import { maxPptxFileBytes, pptxMime } from '../../../packages/pptx/src/fileFormat.ts';
+import { pptxFileError } from './pptxDrop.ts';
+import { pptxMime } from '../../../packages/pptx/src/fileFormat.ts';
 import { uid } from './useWorkspace.ts';
 
 type Result={deck:Deck;warnings:string[];previewObjects?:number;placeholderObjects?:number};
@@ -46,7 +47,8 @@ export function PptxImportDialog({file,workspaceId,userId,onImported,onClose,bin
   useEffect(()=>{
     const controller=new AbortController();setError('');dialog.current?.focus();
     void(async()=>{
-      if(!/\.pptx$/i.test(file.name)||file.size>maxPptxFileBytes)throw new Error('请选择 25 MB 以内的 PPTX 文件');
+      const problem = pptxFileError([file]);
+      if (problem) throw new Error(problem);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]);
       const result = await upload(file, workspaceId, userId, key.current, signal, binary);
       if(!controller.signal.aborted)await handlers.current.onImported(result);

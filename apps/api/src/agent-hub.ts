@@ -2400,11 +2400,24 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       const tRow = (
         await db.query<TaskRow>('SELECT *, seq::text FROM agent_tasks WHERE id=$1 FOR UPDATE', [body.taskId])
       ).rows[0];
+      const terminalLeaseStatus = body.action === 'complete' ? 'completed' : 'failed';
+      const summary = cleanText(body.summary, 4000) || (body.action === 'complete' ? '外部 Agent 已完成本轮任务。' : undefined);
+      const message = cleanText(body.message, 4000) || '外部 Agent 未能完成本次任务。';
       if (lease.status !== 'active' || !tRow || tRow.record.status !== 'running') {
+        // A lost HTTP response can cause the same worker to retry a committed result.
+        // Only acknowledge that result. Never clear a newer active lease or emit another event.
+        if (
+          lease.status === terminalLeaseStatus && lease.end_reason === terminalLeaseStatus &&
+          tRow?.created_by === ownerUser.id && tRow.record.workerId === worker.id &&
+          tRow.record.status === terminalLeaseStatus && tRow.record.summary === summary &&
+          (body.action === 'complete'
+            ? body.message === undefined
+            : tRow.record.errorCode === 'EXTERNAL_AGENT_FAILED' && tRow.record.error === message) &&
+          (body.progressText === undefined || (tRow.record.progressText ?? '') === cleanText(body.progressText, 500))
+        ) return { ok: true };
         throw new DocumentError(409, 'LEASE_INACTIVE', '租约已失效或任务已结束，拒绝迟到回调');
       }
 
-      const terminalLeaseStatus = body.action === 'complete' ? 'completed' : 'failed';
       await db.query(
         'UPDATE agent_task_leases SET status=$2, ended_at=$3::timestamptz, end_reason=$2 WHERE lease_id=$1',
         [lease.lease_id, terminalLeaseStatus, nowIso],
@@ -2426,22 +2439,14 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
         body.action === 'complete' ? '任务已结束，未完成的草稿保留供审阅' : '任务执行失败，已完成部分保留供审阅',
       );
 
-      const cleanedSummary = cleanText(body.summary, 4000);
-      const cleanedMessage = cleanText(body.message, 4000);
-      const nextStatus = body.action === 'complete' ? ('completed' as const) : ('failed' as const);
       const nextRecord: StoredTask = {
         ...tRow.record,
-        status: nextStatus,
+        status: terminalLeaseStatus,
         version: tRow.record.version + 1,
         updatedAt: nowIso,
         finishedAt: nowIso,
-        ...(body.action === 'complete'
-          ? { summary: cleanedSummary || '外部 Agent 已完成本轮任务。' }
-          : {
-              errorCode: 'EXTERNAL_AGENT_FAILED',
-              error: cleanedMessage || '外部 Agent 未能完成本次任务。',
-              ...(cleanedSummary ? { summary: cleanedSummary } : {}),
-            }),
+        ...(summary ? { summary } : {}),
+        ...(body.action === 'fail' ? { errorCode: 'EXTERNAL_AGENT_FAILED', error: message } : {}),
         ...(body.progressText !== undefined
           ? cleanText(body.progressText, 500)
             ? { progressText: cleanText(body.progressText, 500) }
@@ -2456,7 +2461,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       }
       await appendEvent(db, body.deckId, 'task.changed', nextRecord.actor, {
         taskId: tRow.id,
-        status: nextStatus,
+        status: terminalLeaseStatus,
         version: nextRecord.version,
       });
 

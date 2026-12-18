@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { detectCallerSession } from './direct-session.mjs';
+import { detectCallerSession, resolveSessionDir } from './direct-session.mjs';
 import { buildOpenCodeMessageId, FIXED_WAKE_MESSAGE, resolveWakeCommand } from './direct-standby.mjs';
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -309,6 +309,12 @@ async function startFakeSuSlideServer(t) {
       }
 
       if (body.action === 'complete' || body.action === 'fail') {
+        if (state.failFinish) return send(503, { message: 'temporary unavailable' });
+        if (state.dropFinishes > 0) {
+          state.dropFinishes--;
+          res.destroy();
+          return;
+        }
         if (
           !state.activeLease ||
           state.activeLease.leaseId !== body.leaseId ||
@@ -1474,4 +1480,63 @@ test('v0.10.1 AGY 默认前台持续等候：无假自动唤醒、超出旧短�
   assert.equal(joinAfterDisc.code, 0, joinAfterDisc.stderr);
   assert.equal(fs.readdirSync(directDir).filter(f => f.endsWith('.lock')).length, 0);
   assert.equal(readWakeLogs(wakeLogFile).length, 0, '全流程零额外唤醒调用');
+});
+
+test('AGY 默认使用项目私有目录，保留显式目录和已有绑定，拒绝符号链接', t => {
+  const root = makeTempDir(t, 'suslide-project-');
+  const caller = { cli: 'agy', sessionKey: 'first' };
+  const env = { HOME: path.join(root, 'home') };
+  const direct = resolveSessionDir(caller, env, root);
+  assert.equal(direct, path.join(root, '.local/suslide-connect/direct'));
+  assert.equal(fs.statSync(direct).mode & 0o777, 0o700);
+  assert.equal(fs.existsSync(env.HOME), false);
+  const explicit = path.join(root, 'explicit');
+  assert.equal(resolveSessionDir(caller, { ...env, SUSLIDE_CONNECT_DIR: explicit }, root), path.join(explicit, 'direct'));
+  const legacy = path.join(env.HOME, '.config/suslide-connect/direct');
+  fs.mkdirSync(legacy, { recursive: true });
+  fs.writeFileSync(path.join(legacy, 'session-first.json'), '{}');
+  assert.equal(resolveSessionDir(caller, env, root), legacy);
+  fs.writeFileSync(path.join(direct, 'session-first.json'), '{}');
+  assert.equal(resolveSessionDir(caller, env, root), direct);
+  const alias = makeTempDir(t, 'suslide-alias-');
+  fs.symlinkSync(root, path.join(alias, '.local'));
+  assert.throws(() => resolveSessionDir({ ...caller, sessionKey: 'other' }, env, alias), /符号链接/);
+});
+
+test('交付遇到 503 时心跳和轮次继续保留，AGY 本轮心跳进程可在发送连接中断后确认交付', async t => {
+  const base = makeTempDir(t, 'suslide-retry-');
+  const proc = makeTempDir(t, 'suslide-proc-');
+  writeFakeProc(proc, [
+    { pid: process.pid, ppid: 9901, name: 'node', startTicks: '8002' },
+    { pid: 9901, ppid: 1, name: 'agy', startTicks: '8001' },
+  ]);
+  const env = { SUSLIDE_CONNECT_DIR: base, SUSLIDE_PROC_ROOT: proc, SUSLIDE_DIRECT_HEARTBEAT_MS: '100', SUSLIDE_DIRECT_WAIT_MS:'900' };
+  const { origin, state } = await startFakeSuSlideServer(t);
+  state.queuedJobs.push({ taskId:'task_retry', leaseId:'lease_retry', token:'private_turn_token_retry', prompt:'只读封面', budgetMinutes:5 });
+  const join = await runNode(CONNECT_SCRIPT, ['--deck','deck_retry','--join','retry_test_ticket_1234567890123456','--url',origin], {env});
+  assert.equal(join.code, 0, join.stderr);
+  const code = join.stdout.match(/轮次:\s*(r-[0-9a-f]+)/)[1];
+  const dir = path.join(base, 'direct');
+  const turnFile = path.join(dir, fs.readdirSync(dir).find(name => name.endsWith('.turn.json')));
+  const turn = JSON.parse(fs.readFileSync(turnFile));
+  const args = ['reply', '--turn', code, '封面为城市骑行观察报告'];
+  state.failFinish = true;
+  const first = await runNode(DIRECT_SCRIPT, args, {env});
+  assert.equal(first.code, 1);
+  assert.match(first.stderr, /未确认/);
+  assert.ok(fs.existsSync(turn.promptFile));
+  const beats = () => state.agentLinkCalls.filter(c => c.body.action === 'heartbeat').length;
+  const before = beats();
+  assert.ok(await waitForCondition(() => beats() > before, 1500));
+  state.failFinish = false;
+  state.dropFinishes = 3;
+  const retry = await runNode(DIRECT_SCRIPT, args, {env});
+  assert.equal(retry.code, 0, retry.stderr);
+  assert.match(retry.stdout, /已交付网页/);
+  assert.equal(state.activeLease, null);
+  assert.equal(fs.existsSync(turn.turnDir), false);
+  assert.equal(fs.existsSync(turnFile), false);
+  const finishes = state.agentLinkCalls.filter(c => c.body.action === 'complete');
+  assert.equal(finishes.length, 7);
+  assert.ok(finishes.every(c => c.body.leaseId === 'lease_retry' && c.body.summary === args[3]));
 });
