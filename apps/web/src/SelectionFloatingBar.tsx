@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpRight, LayoutGrid, Play, Sparkles, Wand2, X } from 'lucide-react';
 import type { Deck, Slide } from '@suslide/document';
 import type { TaskScope } from '../../api/src/tasks.ts';
-import { api } from './api.ts';
+import { api, submitHubTurn } from './api.ts';
 import { uid } from './useWorkspace.ts';
 import { buildSelectionExternalTaskPayload, type HubTurn } from './agentHubModel.ts';
 import type { ExternalTaskScopeRequest } from './TaskPanel.tsx';
@@ -350,19 +350,13 @@ export function SelectionFloatingBar({
         return;
       }
 
-      const task = await api<HubTurn>(`/api/decks/${frozenContext.frozenDeckId}/tasks`, {
-        method: 'POST',
-        headers: { 'X-Mappt-User': userId },
-        body: JSON.stringify(
-          buildSelectionExternalTaskPayload({
-            idempotencyKey,
-            threadId: targetThreadId,
-            workerId: targetWorkerId,
-            prompt: trimmed,
-            scope,
-          }),
-        ),
-      });
+      const task = await submitHubTurn(frozenContext.frozenDeckId, buildSelectionExternalTaskPayload({
+        idempotencyKey,
+        threadId: targetThreadId,
+        workerId: targetWorkerId,
+        prompt: trimmed,
+        scope,
+      }), userId);
       closeCompose();
       onTaskCreated(task);
       await refreshTasks();

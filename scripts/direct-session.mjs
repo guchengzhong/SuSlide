@@ -167,10 +167,11 @@ export function resolveSessionDir(caller, env = process.env, root = path.resolve
     try { fs.mkdirSync(dir, { mode: 0o700 }); }
     catch (err) { if (err.code !== 'EEXIST') throw err; }
     const stat = fs.lstatSync(dir);
-    if (!stat.isDirectory() || stat.uid !== process.getuid() || (stat.mode & 0o022)) {
+    // Windows enforces directory ownership with ACLs, not Unix uid/mode bits.
+    if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) {
       throw new Error('SuSlide 连接目录必须由当前用户持有，且不能是符号链接或允许其他用户写入。');
     }
-    if (dir !== local && (stat.mode & 0o077)) fs.chmodSync(dir, 0o700);
+    if (process.platform !== 'win32' && dir !== local && (stat.mode & 0o077)) fs.chmodSync(dir, 0o700);
   }
   return direct;
 }
@@ -580,6 +581,7 @@ function spawnTurnKeeper(directDir, profileId, turnCode, env = process.env) {
   const cleanEnv = Object.fromEntries(Object.entries(childEnv).filter(([, v]) => v !== undefined));
   const child = spawn(process.execPath, [SELF_PATH, '__keeper', profileId, turnCode], {
     detached: true,
+    windowsHide: true,
     stdio: 'ignore',
     shell: false,
     env: cleanEnv,
@@ -632,7 +634,9 @@ function materializeClaimedTurn(directDir, cfg, files, job, secretsToRedact, env
 
   const budgetMinutes = Math.max(1, Math.min(120, Number(job.budgetMinutes) || 5));
   const now = Date.now();
-  const deadlineAt = new Date(now + budgetMinutes * 60_000).toISOString();
+  // A requeued job keeps its original budget, even after a keeper is lost.
+  const serverDeadline = Date.parse(job.deadlineAt);
+  const deadlineAt = new Date(Number.isFinite(serverDeadline) ? serverDeadline : now + budgetMinutes * 60_000).toISOString();
 
   const turnRecord = {
     turnCode,
@@ -723,28 +727,37 @@ function formatTurnInstructions(cfg, turnRecord, promptText, { recovered = false
   return lines.join('\n');
 }
 
-async function inspectExistingActiveTurn(directDir, caller, profileId, files, cfg, turn) {
+async function inspectExistingActiveTurn(directDir, caller, profileId, files, cfg, turn, requireAck = false) {
   if (!turn) return null;
   if (turn.ended || !turn.turnToken || !turn.leaseId) {
     cleanupTurnLocalState(files, turn);
     return null;
   }
   try {
-    const state = await sendAgentLink(
-      cfg,
-      'heartbeat',
-      {
-        instanceId: turn.instanceId,
-        taskId: turn.taskId,
-        leaseId: turn.leaseId,
-      },
-      { timeoutMs: 6_000 },
-    );
+    // Retrying an authenticated heartbeat is safe. Do not replay the MCP
+    // operation itself: a dropped response could hide a successful edit.
+    let state;
+    const delays = requireAck ? [400, 1200] : [];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        state = await sendAgentLink(cfg, 'heartbeat', {
+          instanceId: turn.instanceId, taskId: turn.taskId, leaseId: turn.leaseId,
+        }, { timeoutMs: requireAck ? 3_000 : 6_000 });
+        break;
+      } catch (err) {
+        const transient = !err.status || err.status === 408 || err.status === 429 || err.status >= 500;
+        if (!transient || attempt >= delays.length || Date.now() + delays[attempt] >= Date.parse(turn.deadlineAt)) throw err;
+        await wait(delays[attempt]);
+      }
+    }
     if (state?.stop) {
       cleanupTurnLocalState(files, turn);
       return null;
     }
-    if (!turn.keeperPid || !isPidAlive(turn.keeperPid)) {
+    if (requireAck && state?.ok !== true) throw new Error('未收到有效的心跳确认，未执行文稿操作。');
+    const latest = readJsonOrNull(files.turnFile);
+    if (!latest || latest.ended || latest.turnCode !== turn.turnCode) return null;
+    if (!latest.keeperPid || !isPidAlive(latest.keeperPid)) {
       const nextPid = spawnTurnKeeper(directDir, profileId, turn.turnCode);
       if (nextPid) {
         turn.keeperPid = nextPid;
@@ -761,7 +774,8 @@ async function inspectExistingActiveTurn(directDir, caller, profileId, files, cf
       cleanupTurnLocalState(files, turn);
       return null;
     }
-    // Transient network blip while lease might still be valid: keep turn recoverable
+    // A transient error must not clear the original lease.
+    if (requireAck) throw err;
     return turn;
   }
 }
@@ -1547,8 +1561,17 @@ async function handleToolCommand({ directDir, caller, profile, turnCode, toolNam
   }
 
   const secrets = [cfg.token, turn.turnToken, turn.leaseId];
+  // Some terminal hosts reap detached processes when a shell command exits.
+  // Revalidate before the first tool in each command and during long blocks.
+  // A failed lease check must never be followed by an optimistic write.
+  let renewedAt = 0;
   const call = async (name, args) => {
     if (!ALLOWED_TOOLS.has(name) && name !== 'tools/list') throw new Error('工具未开放');
+    if (Date.now() - renewedAt >= 10_000) {
+      const fresh = await inspectExistingActiveTurn(directDir, caller, profileId, files, cfg, turn, true);
+      if (!fresh) throw new Error('本轮已停止或超时，未执行文稿操作。');
+      renewedAt = Date.now();
+    }
     return requestTurnTool({ directDir, caller, profileId, files, cfg, turn, toolName:name, parsedArgs:args });
   };
   if (block) {
@@ -1905,7 +1928,7 @@ async function runLeaseKeeper(profileId, turnCode, env = process.env) {
   const directDir = resolveDirectDir(env);
   const files = profileFiles(directDir, profileId);
   const intervalMs = resolveHeartbeatIntervalMs(env);
-  let consecutiveFailures = 0;
+  let unavailableSince;
 
   const markTurnEndedAndCleanup = (turn, reason, wipeWorker = false, resultDigest) => {
     if (turn?.turnDir) safeRmDir(turn.turnDir, path.dirname(files.turnFile));
@@ -1980,7 +2003,7 @@ async function runLeaseKeeper(profileId, turnCode, env = process.env) {
         },
         { timeoutMs: Math.min(7_000, Math.max(1_000, intervalMs * 2)) },
       );
-      consecutiveFailures = 0;
+      unavailableSince = undefined;
       if (res?.stop) {
         markTurnEndedAndCleanup(turn, 'STOPPED', false);
         return;
@@ -1994,8 +2017,10 @@ async function runLeaseKeeper(profileId, turnCode, env = process.env) {
         markTurnEndedAndCleanup(turn, 'STOPPED', false);
         return;
       }
-      consecutiveFailures++;
-      if (consecutiveFailures >= 4) {
+      unavailableSince ??= Date.now();
+      // Retain the receipt and attachments across a brief local API restart.
+      // Explicit stop/revocation and the original deadline still win immediately.
+      if (Date.now() - unavailableSince >= 120_000) {
         markTurnEndedAndCleanup(turn, 'LOST_CONNECTION', false);
         return;
       }

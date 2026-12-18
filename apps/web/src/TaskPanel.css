@@ -870,48 +870,6 @@
   font-size: 10.5px;
 }
 
-.hub-turn-resume-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 9px;
-  border-radius: 8px;
-  background: #fff8f1;
-  border: 1px solid #f0d7bd;
-  font-size: 11.5px;
-  line-height: 1.45;
-  color: #8c4b16;
-}
-
-.hub-turn-resume-main {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-}
-
-.hub-turn-resume-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.hub-turn-resume-bar code,
-.hub-inline-resume-code {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: #23252f;
-  color: #c2f5cb;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 11px;
-  user-select: all;
-}
-
 .hub-turn-error {
   margin: 0;
   padding: 6px 9px;
@@ -1067,57 +1025,6 @@
   gap: 6px;
 }
 
-.hub-queue-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 5px 9px;
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 1.45;
-  background: #f6f7fa;
-  color: #555c6c;
-}
-
-.hub-queue-notice.ready {
-  background: #f2f8f4;
-  color: #266b41;
-}
-
-.hub-queue-notice.resume {
-  background: #fff7ef;
-  border: 1px solid #f0d6bc;
-  color: #8c4916;
-}
-
-.hub-queue-notice-main {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-  min-width: 0;
-  flex: 1;
-}
-
-.hub-queue-notice-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.hub-queue-notice-actions > button {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: #5b3de0;
-  font-weight: 600;
-  font-size: 11px;
-  padding: 0;
-  background: transparent;
-}
-
 .hub-composer-error {
   padding: 5px 9px;
   border-radius: 8px;
@@ -1267,6 +1174,27 @@
   font-weight: 600;
 }
 
+.hub-composer-worker {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 8px 11px 0;
+  color: #646b7d;
+  font-size: 12px;
+}
+
+.hub-composer-worker select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  padding: 3px 6px;
+  border: 1px solid #dedfea;
+  border-radius: 7px;
+  background: white;
+  color: #443e69;
+  font-size: inherit;
+}
+
 .codex-composer-box textarea {
   width: 100%;
   min-height: 42px;
@@ -1408,16 +1336,6 @@
 
 .hub-worker-summary-pill.notified .dot {
   background: #d9822b;
-}
-
-.hub-worker-summary-pill.resume {
-  color: #a13928;
-  border-color: #eec4bc;
-  background: #fff4f1;
-}
-
-.hub-worker-summary-pill.resume .dot {
-  background: #c84b36;
 }
 
 /* Circular Send / Stop Button */

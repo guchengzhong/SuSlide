@@ -103,7 +103,7 @@ export async function initializeAuth() {
   await pool.query("UPDATE decks SET workspace_id=$1,owner_id='local-editor' WHERE workspace_id IS NULL", [defaultWorkspaceId]);
   await pool.query('UPDATE assets SET workspace_id=$1 WHERE workspace_id IS NULL', [defaultWorkspaceId]);
 }
-async function userById(id: string, db: DB = pool): Promise<User> { const { rows } = await db.query('SELECT * FROM users WHERE id=$1', [id]); if (!rows[0]) throw new DocumentError(401, 'UNAUTHORIZED', '账号不存在'); return userRow(rows[0]); }
+export async function userById(id: string, db: DB = pool): Promise<User> { const { rows } = await db.query('SELECT * FROM users WHERE id=$1', [id]); if (!rows[0]) throw new DocumentError(401, 'UNAUTHORIZED', '账号不存在'); return userRow(rows[0]); }
 const restructureScopeSchema = z.object({
   slideId: idSchema,
   objectIds: z.array(idSchema).min(1).max(100),
@@ -210,7 +210,18 @@ async function verifyAgentExecutionContext(
          AND NOT w.revoked
          AND w.execution_active
          AND w.deck_id = $3
-         AND w.created_by = $4
+         AND (w.created_by = $4 OR (
+           w.session_mode='direct' AND w.session_hash IS NOT NULL
+           AND EXISTS (SELECT 1 FROM agent_tasks t WHERE t.id=l.task_id AND t.created_by=$4 AND (t.worker_id IS NULL OR t.worker_id=w.id))
+           AND EXISTS (
+             SELECT 1 FROM decks d JOIN workspaces ws ON ws.id=d.workspace_id
+             LEFT JOIN workspace_members m ON m.workspace_id=ws.id AND m.user_id=w.created_by
+             LEFT JOIN deck_grants g ON g.deck_id=d.id AND g.user_id=w.created_by
+             WHERE d.id=l.deck_id AND (ws.owner_id=w.created_by OR
+               (m.role IS NOT NULL AND (COALESCE(g.role,m.role) IN ('owner','editor') OR
+                 (d.owner_id=w.created_by AND m.role IN ('owner','editor')))))
+           )
+         ))
        LIMIT 1`,
       [agentRow.task_id, agentRow.id, taskMeta.deck_id, agentRow.created_by],
     )
@@ -893,6 +904,21 @@ export async function proposalAgentAccess(db: DB, actor: Actor): Promise<Access 
   const { rows } = await db.query('SELECT a.*,u.username,u.name AS user_name,u.default_workspace_id FROM agent_credentials a JOIN users u ON u.id=a.created_by WHERE a.id=$1 AND NOT a.revoked', [actor.id]);
   if (!rows[0]) throw new DocumentError(403, 'AGENT_REVOKED', '原 Agent 授权已撤销');
   const a = rows[0];
+  if (a.task_id) {
+    const lender = (await db.query<{ created_by: string; active: boolean }>(
+      `SELECT w.created_by, NOT w.revoked AND w.execution_active AND EXISTS (
+         SELECT 1 FROM user_sessions s WHERE s.user_id=w.created_by AND s.token_hash=w.session_hash AND s.expires_at>now()
+       ) AS active
+       FROM agent_task_leases l JOIN agent_credentials w ON w.id=l.worker_id
+       WHERE l.task_agent_id=$1 AND l.deck_id=$2 AND w.created_by<>$3 LIMIT 1`,
+      [actor.id, a.deck_id, a.created_by],
+    )).rows[0];
+    if (lender) {
+      if (!lender.active) throw new DocumentError(403, 'AGENT_REVOKED', '共享 Agent 连接已撤销');
+      const user = await userById(lender.created_by, db);
+      await assertDeck(db, a.deck_id, { user, actor: { id:user.id, name:user.name, role:'editor' } }, 'edit');
+    }
+  }
   const restructureScope = parseStoredRestructureScope(a.restructure_scope);
   return {
     user: { id: a.created_by, username: a.username, name: a.user_name, defaultWorkspaceId: a.default_workspace_id },
@@ -1087,8 +1113,8 @@ export async function revokeAgent(deckId: string, id: string, access: Access) {
     const lockedDeck = await db.query('SELECT id FROM decks WHERE id=$1 FOR UPDATE', [deckId]);
     if (!lockedDeck.rowCount) throw new DocumentError(404, 'DECK_NOT_FOUND', '找不到这份文稿');
     const p = await assertDeck(db, deckId, access, 'edit', true);
-    const { rows } = await db.query('SELECT created_by FROM agent_credentials WHERE id=$1 AND deck_id=$2 FOR UPDATE', [id, deckId]);
-    if (!rows[0] || (!p.canManage && rows[0].created_by !== access.user.id)) throw new DocumentError(403, 'FORBIDDEN', '只能撤销自己创建的 Agent 或由文稿所有者管理');
+    const { rows } = await db.query('SELECT created_by, session_mode FROM agent_credentials WHERE id=$1 AND deck_id=$2 FOR UPDATE', [id, deckId]);
+    if (!rows[0] || ((!p.canManage || rows[0].session_mode === 'direct') && rows[0].created_by !== access.user.id)) throw new DocumentError(403, 'FORBIDDEN', '只能撤销自己创建的 Agent 或由文稿所有者管理');
     await db.query('UPDATE agent_credentials SET revoked=true, execution_active=false WHERE id=$1', [id]);
     await db.query('UPDATE agent_connect_sessions SET token=NULL WHERE credential_id=$1', [id]);
     if (externalHooks.onAgentRevoked) {

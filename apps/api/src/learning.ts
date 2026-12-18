@@ -107,7 +107,14 @@ export async function createLearningContext(db: DB, deckId: string, prompt: stri
   const scenario = taskScenario(prompt), deck: Deck = (await db.query('SELECT state FROM decks WHERE id=$1', [deckId])).rows[0].state;
   if (slideId) { assertSlide(access, slideId); if (!deck.slides.some(s => s.id === slideId)) throw new DocumentError(404, 'SLIDE_NOT_FOUND', '任务页面不存在'); }
   const profile = taskProfile(deck, prompt, scenario, { slideIds: slideId ? [slideId] : access.agent?.slideIds, objectIds: access.agent?.objectIds });
-  const rows = (await db.query("SELECT record FROM learning_experiences WHERE user_id=$1 AND record->>'status'<>'deleted' AND (record->>'scope'='user' OR deck_id=$2) ORDER BY record->>'updatedAt' DESC LIMIT 1000", [access.user.id, deckId])).rows;
+  // A borrowed CLI may be visible to its operator. Never send personal
+  // memories, matching traces or source examples to a teammate's session.
+  const borrowed = access.agent?.taskId && (await db.query(
+    `SELECT 1 FROM agent_task_leases l JOIN agent_credentials w ON w.id=l.worker_id
+     WHERE l.task_agent_id=$1 AND l.deck_id=$2 AND w.created_by<>$3 LIMIT 1`,
+    [access.actor.id, deckId, access.user.id],
+  )).rowCount;
+  const rows = borrowed ? [] : (await db.query("SELECT record FROM learning_experiences WHERE user_id=$1 AND record->>'status'<>'deleted' AND (record->>'scope'='user' OR deck_id=$2) ORDER BY record->>'updatedAt' DESC LIMIT 1000", [access.user.id, deckId])).rows;
   const eligible: Experience[] = rows.map(r => r.record).filter((e: Experience) => e.scope === 'user' || ((!access.agent?.slideIds || e.source.slideIds.every(id => access.agent!.slideIds!.includes(id))) && (!access.agent?.objectIds || e.source.objectIds.every(id => access.agent!.objectIds!.includes(id)))));
   const retrieved = retrieveExperiences(eligible, profile, prompt, await memorySignals(db, access.user.id));
   const personal = retrieved.uses;

@@ -859,9 +859,9 @@ export async function createTaskGroup(deckId: string, value: unknown, access: Ac
       if (isExternalGroup) {
         await db.query(
           `INSERT INTO agent_credentials(
-            id,name,token_hash,deck_id,created_by,slide_ids,object_ids,restructure_scope,task_id,execution_active,credential_kind
-          ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp')`,
-          [agentId, agentName, retiredTokenHash(), deckId, access.user.id, target.slideIds ? JSON.stringify(target.slideIds) : null, target.objectIds ? JSON.stringify(target.objectIds) : null, target.restructureScope ? JSON.stringify(target.restructureScope) : null, id],
+            id,name,token_hash,deck_id,created_by,slide_ids,object_ids,restructure_scope,task_id,execution_active,credential_kind,session_hash
+          ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp',$10)`,
+          [agentId, agentName, retiredTokenHash(), deckId, access.user.id, target.slideIds ? JSON.stringify(target.slideIds) : null, target.objectIds ? JSON.stringify(target.objectIds) : null, target.restructureScope ? JSON.stringify(target.restructureScope) : null, id, access.sessionHash ?? null],
         );
         const row = (await db.query<TaskRow>(
           `INSERT INTO agent_tasks(id,deck_id,agent_id,created_by,idempotency_key,request_hash,record,thread_id,worker_id,execution)
@@ -1167,9 +1167,9 @@ export async function continueTask(deckId: string, sourceTaskId: string, value: 
       if (isExternalCont) {
         await db.query(
           `INSERT INTO agent_credentials(
-            id,name,token_hash,deck_id,created_by,slide_ids,object_ids,restructure_scope,task_id,execution_active,credential_kind
-          ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp')`,
-          [agentId, agentName, retiredTokenHash(), deckId, access.user.id, target.slideIds ? JSON.stringify(target.slideIds) : null, target.objectIds ? JSON.stringify(target.objectIds) : null, target.restructureScope ? JSON.stringify(target.restructureScope) : null, id],
+            id,name,token_hash,deck_id,created_by,slide_ids,object_ids,restructure_scope,task_id,execution_active,credential_kind,session_hash
+          ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp',$10)`,
+          [agentId, agentName, retiredTokenHash(), deckId, access.user.id, target.slideIds ? JSON.stringify(target.slideIds) : null, target.objectIds ? JSON.stringify(target.objectIds) : null, target.restructureScope ? JSON.stringify(target.restructureScope) : null, id, access.sessionHash ?? null],
         );
         row = (await db.query<TaskRow>(
           `INSERT INTO agent_tasks(id,deck_id,agent_id,created_by,idempotency_key,request_hash,record,thread_id,worker_id,execution)

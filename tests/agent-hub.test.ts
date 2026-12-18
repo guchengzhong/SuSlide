@@ -2195,13 +2195,15 @@ test('6. v0.9 一次性配对票据鉴权与防并发重放、禁止旧 inspect/
   const thread1Id = t1Turn1.threadId!;
   assert.equal(t1Turn1.status, 'queued');
 
-  // Cross-user worker (`editorDirectW`) polling on same deck gets `job: null`
+  // An active personal worker takes priority over a teammate who polls first.
+  await agentLink(directW1.token, { action:'standby', delivery:'waiting', deckId:deck.id, instanceId:'inst_dw1' });
   const crossUserPoll = await agentLink(editorDirectW.token, {
     action: 'poll',
     deckId: deck.id,
     instanceId: 'inst_ed_direct',
   });
   assert.equal(crossUserPoll.job, null);
+  await agentLink(editorDirectW.token, { action:'disconnect', deckId:deck.id, instanceId:'inst_ed_direct' });
 
   // `directW1` claims `t1Turn1` -> fixes `boundThreadId = thread1Id`, `task.workerId = directW1.workerId`, `thread.workerId = directW1.workerId`!
   const claimT1_1 = await agentLink(directW1.token, {
@@ -2246,7 +2248,21 @@ test('6. v0.9 一次性配对票据鉴权与防并发重放、禁止旧 inspect/
   });
   assert.equal(dw1TryOtherThread.job, null, 'Bound direct worker must never claim tasks from another thread');
 
-  // Assigning already-bound `directW1` to a new thread or Thread 2 is rejected `409 WORKER_THREAD_BOUND`!
+  // Even while `t2Turn1` (`seq` earlier!) sits queued waiting for a new connection, `directW1` prioritizes & claims its own bound `thread1Id` Turn 2 without being blocked!
+  // Also connect `directW2` and `legacyW2` to verify NO other agent can steal `thread1Id`'s auto-dispatched (`workerId: null`) Turn 2!
+  const t1Turn2 = (
+    await http(u1SessionA, 'POST', `/api/decks/${deck.id}/tasks`, {
+      idempotencyKey: 'v09_t1_2_' + uid(),
+      execution: 'external',
+      threadId: thread1Id,
+      workerId: null,
+      prompt: '会话1第二轮：自动派发追问不得被其他Agent偷领',
+      scope: { kind: 'pages', slideIds: [s1Id] },
+    })
+  ).data as AgentTask;
+  assert.equal(t1Turn2.workerId, directW1.workerId, 'Auto-dispatched follow-up on bound thread must stay pinned');
+
+  // Reassigning a busy `directW1` to a new thread or Thread 2 is rejected `409 WORKER_THREAD_BOUND`!
   const badNewThread = await http(
     u1SessionA,
     'POST',
@@ -2277,20 +2293,6 @@ test('6. v0.9 一次性配对票据鉴权与防并发重放、禁止旧 inspect/
     409,
   );
   assert.equal(badTaskAssign.data.code, 'WORKER_THREAD_BOUND');
-
-  // Even while `t2Turn1` (`seq` earlier!) sits queued waiting for a new connection, `directW1` prioritizes & claims its own bound `thread1Id` Turn 2 without being blocked!
-  // Also connect `directW2` and `legacyW2` to verify NO other agent can steal `thread1Id`'s auto-dispatched (`workerId: null`) Turn 2!
-  const t1Turn2 = (
-    await http(u1SessionA, 'POST', `/api/decks/${deck.id}/tasks`, {
-      idempotencyKey: 'v09_t1_2_' + uid(),
-      execution: 'external',
-      threadId: thread1Id,
-      workerId: null,
-      prompt: '会话1第二轮：自动派发追问不得被其他Agent偷领',
-      scope: { kind: 'pages', slideIds: [s1Id] },
-    })
-  ).data as AgentTask;
-  assert.equal(t1Turn2.workerId, directW1.workerId, 'Auto-dispatched follow-up on bound thread must stay pinned');
 
   // `directW1` polls while `t2Turn1` has no unbound worker yet -> `directW1` immediately claims its bound `t1Turn2`!
   const claimT1_2 = await agentLink(directW1.token, {
@@ -2354,9 +2356,12 @@ test('6. v0.9 一次性配对票据鉴权与防并发重放、禁止旧 inspect/
   });
 
   // Explicitly reassign `thread1Id` to idle `directW3`:
-  // 1) Trying to reassign `thread1Id` to `directW2` (already bound to `thread2Id`) fails 409;
+  // 1) After all pending work is resolved, an explicit assignment can move an idle direct connection.
   // 2) Reassigning to idle `directW3` succeeds; old `directW1` NEVER claims `thread1Id` again AND NEVER switches to a new Thread 3!
-  await http(u1SessionA, 'PATCH', `/api/decks/${deck.id}/threads/${thread1Id}`, { workerId: directW2.workerId }, 409);
+  const moved = await http(u1SessionA, 'PATCH', `/api/decks/${deck.id}/threads/${thread1Id}`, { workerId: directW2.workerId });
+  assert.equal(moved.data.thread.workerId, directW2.workerId);
+  const afterMove = (await http(u1SessionA, 'GET', `/api/decks/${deck.id}/agent-hub`)).data as { threads: HubThread[] };
+  assert.equal(afterMove.threads.find(t => t.id === thread2Id)?.workerId, null);
   await http(u1SessionA, 'PATCH', `/api/decks/${deck.id}/threads/${thread1Id}`, { workerId: directW3.workerId });
 
   const t1Turn3 = (
@@ -3741,23 +3746,6 @@ test('10. v0.10.1 reuseIdle 唯一空闲直连安全接棒：同页新线程接�
   });
 
   // 5. Strict non-takeover checks: different user, different page, whole-deck expansion, object mismatch, explicit workerId, busy worker, multiple connections
-  // 5a) Different user (`editorB`) on same deck & same Slide 1
-  const otherUserTask = (
-    await http(editorB, 'POST', `/api/decks/${deck.id}/tasks`, {
-      prompt: '协作者在第一页的自动分配任务',
-      scope: { kind: 'pages', slideIds: [s1Id] },
-      execution: 'external',
-      reuseIdle: true,
-      idempotencyKey: 'v101_other_user_' + uid(),
-    })
-  ).data as AgentTask;
-  assert.equal(otherUserTask.workerId, null, 'Must never hand off ownerA direct worker to editorB');
-  assert.equal(
-    (await agentLink(agyW.token, { action: 'poll', deckId: deck.id, instanceId: 'inst_agy_sole' })).job,
-    null,
-  );
-  await http(editorB, 'POST', `/api/decks/${deck.id}/tasks/${otherUserTask.id}/stop`, {});
-
   // 5b) Different scope: Slide 2, whole deck, or Slide 1 object subset
   for (const [label, mismatchScope] of [
     ['different-slide', { kind: 'pages', slideIds: [s2Id] }],
@@ -3781,23 +3769,6 @@ test('10. v0.10.1 reuseIdle 唯一空闲直连安全接棒：同页新线程接�
     await http(ownerA, 'POST', `/api/decks/${deck.id}/tasks/${tMismatch.id}/stop`, {});
   }
 
-  // 5c) Explicit `workerId` on a new thread is NOT auto-assign and must still reject with 409 WORKER_THREAD_BOUND
-  const explicitTry = await http(
-    ownerA,
-    'POST',
-    `/api/decks/${deck.id}/tasks`,
-    {
-      prompt: '显式指定已绑定直连的新线程请求',
-      scope: { kind: 'pages', slideIds: [s1Id] },
-      execution: 'external',
-      workerId: agyW.workerId,
-      reuseIdle: true,
-      idempotencyKey: 'v101_explicit_w_' + uid(),
-    },
-    409,
-  );
-  assert.equal(explicitTry.data.code, 'WORKER_THREAD_BOUND');
-
   // 5d) Busy worker must NOT be taken over
   const followupBusy = (
     await http(ownerA, 'POST', `/api/decks/${deck.id}/tasks`, {
@@ -3814,6 +3785,40 @@ test('10. v0.10.1 reuseIdle 唯一空闲直连安全接棒：同页新线程接�
     instanceId: 'inst_agy_sole',
   });
   assert.equal(claimBusy.job?.taskId, followupBusy.id);
+
+  // 5a) Busy worker, different user (`editorB`) on same deck & same Slide 1
+  const otherUserTask = (
+    await http(editorB, 'POST', `/api/decks/${deck.id}/tasks`, {
+      prompt: '协作者在第一页的自动分配任务',
+      scope: { kind: 'pages', slideIds: [s1Id] },
+      execution: 'external',
+      reuseIdle: true,
+      idempotencyKey: 'v101_other_user_' + uid(),
+    })
+  ).data as AgentTask;
+  assert.equal(otherUserTask.workerId, null, 'An active worker cannot be handed off to another author');
+  assert.equal(
+    (await agentLink(agyW.token, { action: 'poll', deckId: deck.id, instanceId: 'inst_agy_sole' })).job,
+    null,
+  );
+  await http(editorB, 'POST', `/api/decks/${deck.id}/tasks/${otherUserTask.id}/stop`, {});
+
+  // 5c) Explicit `workerId` on a new thread cannot steal an active worker and must reject with 409 WORKER_THREAD_BOUND
+  const explicitTry = await http(
+    ownerA,
+    'POST',
+    `/api/decks/${deck.id}/tasks`,
+    {
+      prompt: '显式指定已绑定直连的新线程请求',
+      scope: { kind: 'pages', slideIds: [s1Id] },
+      execution: 'external',
+      workerId: agyW.workerId,
+      reuseIdle: true,
+      idempotencyKey: 'v101_explicit_w_' + uid(),
+    },
+    409,
+  );
+  assert.equal(explicitTry.data.code, 'WORKER_THREAD_BOUND');
 
   const taskDuringBusy = (
     await http(ownerA, 'POST', `/api/decks/${deck.id}/tasks`, {
@@ -3956,4 +3961,193 @@ test('10. v0.10.1 reuseIdle 唯一空闲直连安全接棒：同页新线程接�
     leaseId: claimRunnerUp.job.leaseId,
     summary: '并发排队任务随后接棒完成',
   });
+});
+
+test('直连失联宽限保留原实例的任务，短租约仍限制 MCP，过期、撤权和停止不可恢复', async () => {
+  await stopTestServer(server, 6000);
+  server = undefined;
+  await startApiServer({ SUSLIDE_TASK_LEASE_TTL_MS: '', SUSLIDE_EXTERNAL_TASK_TIMEOUT_MS: '300000' });
+  const user = await registerUser('直连恢复');
+  const deck = (await http(user, 'POST', '/api/decks', { title: '直连恢复', workspaceId: user.workspaceId })).data as Deck;
+  const worker = await connectDirectTicketWorker(deck.id, user, { cli: 'agy' });
+  const other = await connectWorker(deck.id, user, { cli: 'agy' });
+  const link = { deckId: deck.id, instanceId: 'inst_recover' };
+  const claim = async (target: typeof worker | typeof other, threadId?: string) => {
+    const task = (await http(user, 'POST', `/api/decks/${deck.id}/tasks`, {
+      idempotencyKey: uid(), execution: 'external', workerId: target.workerId, threadId, prompt: '仅分析标题',
+      scope: { kind: 'pages', slideIds: [deck.slides[0].id] },
+    })).data as AgentTask;
+    const { job } = await agentLink(target.token, { ...link, action: 'poll' });
+    assert.equal(job.taskId, task.id);
+    return job;
+  };
+  const lease = async (id: string) => (await db.query(
+    'SELECT heartbeat_at, lease_expires_at, recovery_until, deadline_at FROM agent_task_leases WHERE lease_id=$1', [id],
+  )).rows[0];
+  const hub = async () => (await http(user, 'GET', `/api/decks/${deck.id}/agent-hub`)).data as { agents: HubWorker[]; threads: HubThread[] };
+  const first = await claim(worker);
+  const turn = { ...link, taskId: first.taskId, leaseId: first.leaseId };
+  const heartbeat = { ...turn, action: 'heartbeat' };
+  const acquired = await lease(first.leaseId);
+  assert.equal(acquired.lease_expires_at - acquired.heartbeat_at, 30000);
+  assert.equal(acquired.recovery_until - acquired.heartbeat_at, 120000);
+  assert.equal(first.deadlineAt, acquired.deadline_at.toISOString());
+
+  // Model a keeper killed between commands. The old MCP credential is unusable until the worker returns.
+  await db.query("UPDATE agent_task_leases SET lease_expires_at=now()-interval '1 second' WHERE lease_id=$1", [first.leaseId]);
+  await db.query("UPDATE agent_worker_states SET last_seen_at=now()-interval '31 seconds' WHERE worker_id=$1", [worker.workerId]);
+  const held = await hub();
+  const bound = held.agents.find(a => a.id === worker.workerId)!;
+  assert.equal(bound.online, false);
+  assert.equal(bound.busy, true);
+  assert.equal(bound.activeTaskId, first.taskId);
+  assert.equal(held.threads.find(t => t.id === first.threadId)!.turns[0].status, 'running');
+  const denied = await fetch(base + '/mcp', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${first.token}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+  });
+  assert.equal(denied.status, 401);
+  await agentLink(worker.token, { ...heartbeat, instanceId: 'new_instance' }, 403);
+  await agentLink(other.token, heartbeat, 403);
+  await agentLink(worker.token, { ...link, action: 'poll', instanceId: 'new_instance' }, 409);
+  assert.equal((await agentLink(other.token, { ...link, action: 'poll' })).job, null);
+  assert.equal((await agentLink(worker.token, { ...link, action: 'poll' })).job, null);
+  assert.equal((await lease(first.leaseId)).recovery_until.toISOString(), acquired.recovery_until.toISOString());
+  await agentLink(worker.token, heartbeat);
+  const renewed = await lease(first.leaseId);
+  assert.equal(renewed.lease_expires_at - renewed.heartbeat_at, 30000);
+  assert.equal(renewed.recovery_until - renewed.heartbeat_at, 120000);
+  assert.equal(renewed.deadline_at.toISOString(), first.deadlineAt);
+  await openMcpClient(first.token);
+  await agentLink(worker.token, { ...turn, action: 'complete', summary: '已恢复' });
+
+  const regular = await claim(other);
+  const ordinaryLease = await lease(regular.leaseId);
+  assert.equal(ordinaryLease.recovery_until, null);
+  assert.equal(ordinaryLease.lease_expires_at - ordinaryLease.heartbeat_at, 30000);
+  await agentLink(other.token, { ...link, taskId: regular.taskId, leaseId: regular.leaseId, action: 'complete' });
+
+  const second = await claim(worker, first.threadId);
+  const secondTurn = { ...link, taskId: second.taskId, leaseId: second.leaseId };
+  await db.query(`UPDATE agent_task_leases SET lease_expires_at=now()-interval '91 seconds',
+                   recovery_until=now()-interval '1 second' WHERE lease_id=$1`, [second.leaseId]);
+  const expired = await hub();
+  assert.equal(expired.threads.find(t => t.id === second.threadId)!.turns.at(-1)!.status, 'queued');
+  await agentLink(worker.token, { ...secondTurn, action: 'heartbeat' }, 409);
+  const { job: again } = await agentLink(worker.token, { ...link, action: 'poll' });
+  assert.equal(again.taskId, second.taskId);
+  assert.notEqual(again.leaseId, second.leaseId);
+  assert.equal(again.deadlineAt, second.deadlineAt);
+  await agentLink(worker.token, { ...secondTurn, action: 'complete' }, 409);
+  await db.query("UPDATE agent_task_leases SET lease_expires_at=now()-interval '1 second' WHERE lease_id=$1", [again.leaseId]);
+  await http(user, 'POST', `/api/decks/${deck.id}/tasks/${again.taskId}/stop`, {});
+  await agentLink(worker.token, { ...secondTurn, leaseId: again.leaseId, action: 'heartbeat' }, 409);
+
+  const short = await claim(worker, first.threadId);
+  const shortHeartbeat = { ...link, action: 'heartbeat', taskId: short.taskId, leaseId: short.leaseId };
+  await db.query("UPDATE agent_task_leases SET deadline_at=now()+interval '10 seconds' WHERE lease_id=$1", [short.leaseId]);
+  await agentLink(worker.token, shortHeartbeat);
+  const capped = await lease(short.leaseId);
+  assert.equal(capped.recovery_until.getTime(), capped.deadline_at.getTime());
+  assert.equal(capped.lease_expires_at.getTime(), capped.deadline_at.getTime());
+  await db.query("UPDATE agent_task_leases SET deadline_at=now()-interval '1 second' WHERE lease_id=$1", [short.leaseId]);
+  const timedOut = await hub();
+  assert.equal(timedOut.threads.find(t => t.id === short.threadId)!.turns.at(-1)!.status, 'timed_out');
+  await agentLink(worker.token, shortHeartbeat, 409);
+
+  const last = await claim(worker, first.threadId);
+  await db.query("UPDATE agent_task_leases SET lease_expires_at=now()-interval '1 second' WHERE lease_id=$1", [last.leaseId]);
+  await http(user, 'POST', `/api/decks/${deck.id}/agents/${worker.workerId}/revoke`, {});
+  await agentLink(worker.token, { ...link, taskId: last.taskId, leaseId: last.leaseId, action: 'heartbeat' }, 401);
+});
+
+test('同稿写作者共享直连，优先本人并隔离历史、附件、管理权限和授权会话', async () => {
+  const author = await registerUser('共享编辑者');
+  const inv = (await http(owner, 'POST', `/api/workspaces/${owner.workspaceId}/invites`, { role: 'editor' })).data;
+  await http(author, 'POST', '/api/invites/accept', { token: inv.token });
+  const deck = (await http(owner, 'POST', '/api/decks', { title: '共享直连', workspaceId: owner.workspaceId })).data as Deck;
+  const path = '/api/decks/' + deck.id;
+  const shared = await connectDirectTicketWorker(deck.id, author, { cli: 'agy', agentName:'协作 AGY' });
+  const link = { deckId:deck.id, instanceId:'team' };
+  const idle = () => agentLink(shared.token, { ...link, action:'standby', delivery:'waiting' });
+  const poll = () => agentLink(shared.token, { ...link, action:'poll' });
+  const hub = async (user: User) => (await http(user, 'GET', path+'/agent-hub')).data as {agents: HubWorker[]; threads: HubThread[]};
+  const task = (user: User, prompt: string, extra: Record<string,unknown>={}, status=200) =>
+    http(user, 'POST', path+'/tasks', {
+      execution:'external', scope:{kind:'pages',slideIds:[deck.slides[0].id]}, prompt, idempotencyKey:uid(), ...extra,
+    },status);
+  await idle();
+  const offered = (await hub(owner)).agents.find(a => a.id===shared.workerId)!;
+  assert.equal(offered.shared,true);
+  assert.equal(offered.ownerName,'共享编辑者');
+  assert.equal(offered.canManage,false);
+  assert.equal(offered.availableForTask,true);
+  assert.equal((await hub(viewer)).agents.length,0);
+  await task(viewer,'只读不可派单',{workerId:shared.workerId},403);
+  await http(owner,'PATCH',path+'/agents/'+shared.workerId,{name:'越权改名'},403);
+  await http(owner,'POST',path+'/agents/'+shared.workerId+'/revoke',{},403);
+  const mine=(await task(author,'前一作者私有提示',{workerId:shared.workerId})).data;
+  const a=(await poll()).job;
+  await agentLink(shared.token,{...link,action:'complete',taskId:a.taskId,leaseId:a.leaseId,summary:'前一作者私有结果'});
+  await idle();
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const borrowed=(await task(owner,'共享改稿',{images:[{name:'sample.png',mime:'image/png',data:png}]})).data;
+  assert.equal(borrowed.workerId,shared.workerId);
+  assert.equal((await idle()).waitingTaskId,borrowed.id);
+  const b=(await poll()).job;
+  assert.equal(b.taskId,borrowed.id);
+  assert.doesNotMatch(b.prompt,/前一作者私有/);
+  assert.equal(b.images[0].data,png);
+  assert.notEqual(mine.threadId,b.threadId);
+  const hidden=await hub(author);
+  assert.equal(hidden.threads.length,1);
+  assert.ok(!JSON.stringify(hidden).includes(borrowed.id));
+  assert.ok(!JSON.stringify(hidden).includes(borrowed.threadId));
+  assert.equal(hidden.agents[0].availableForTask,false);
+  await http(author,'GET',path+'/tasks/'+b.taskId,undefined,404);
+  await http(author,'GET',path+'/tasks/'+b.taskId+'/images/0',undefined,404);
+  await task(author,'占用中不可改派',{workerId:shared.workerId},409);
+  const mcp=await openMcpClient(b.token);
+  const img=await callToolJson(mcp,'task_image_import',{deckId:deck.id,number:1});
+  assert.ok(img.assetId);
+  assert.equal((await db.query('SELECT created_by FROM agent_credentials WHERE id=$1',[borrowed.agentId])).rows[0].created_by,owner.id);
+  await http(author, 'POST', path+'/auto-approve', { enabled:true });
+  const draft = await callToolJson(mcp, 'draft_begin', { deckId:deck.id, title:'共享草稿', idempotencyKey:uid() });
+  const ops: Operation[] = [{ type:'setNotes', slideId:deck.slides[0].id, notes:'共享草稿内容' }];
+  const edit = await callToolJson(mcp, 'draft_update', {
+    deckId:deck.id, draftId:draft.draftId, expectedVersion:draft.version, idempotencyKey:uid(),
+    label:'更新备注', ops, readSet:dependenciesFor(deck,ops),
+  });
+  const done = await callToolJson(mcp, 'draft_finish', {
+    deckId:deck.id, draftId:draft.draftId, expectedVersion:edit.version, idempotencyKey:uid(),
+  });
+  await agentLink(shared.token,{...link,action:'complete',taskId:b.taskId,leaseId:b.leaseId,summary:'共享完成'});
+  assert.equal((await hub(author)).agents[0].availableForTask,false);
+  await task(author,'待审批时不可改派',{workerId:shared.workerId},409);
+  const apply = '/api/proposals/'+draft.draftId+'/apply';
+  const review = { expectedVersion:done.version, reviewedRevision:deck.revision };
+  const blocked=await http(author,'POST',apply,{...review,idempotencyKey:uid(),autoApproved:true},409);
+  assert.equal(blocked.data.code,'AUTO_APPROVE_BLOCKED');
+  assert.equal((await http(owner,'GET','/api/proposals/'+draft.draftId)).data.status,'pending');
+  await http(owner,'POST',apply,{...review,idempotencyKey:uid()});
+  assert.equal((await http(owner,'GET',path)).data.slides[0].notes,'共享草稿内容');
+  const explicit=(await task(author,'手动借回',{workerId:shared.workerId})).data;
+  const back=(await poll()).job;
+  assert.equal(back.taskId,explicit.id);
+  assert.doesNotMatch(back.prompt,/共享改稿|共享完成/);
+  await agentLink(shared.token,{...link,action:'complete',taskId:back.taskId,leaseId:back.leaseId,summary:'已完成'});
+  const own=await connectDirectTicketWorker(deck.id, owner);
+  await agentLink(own.token,{...link,action:'standby',delivery:'waiting'});
+  const automatic=(await task(owner,'本人优先')).data;
+  assert.equal((await poll()).job,null);
+  const preferred=(await agentLink(own.token,{...link,action:'poll'})).job;
+  assert.equal(preferred.taskId,automatic.id);
+  await agentLink(own.token,{...link,action:'complete',taskId:automatic.id,leaseId:preferred.leaseId,summary:'完成'});
+  const active=(await task(author,'退出保护',{workerId:own.workerId})).data;
+  const running=(await agentLink(own.token,{...link,action:'poll'})).job;
+  assert.equal(running.taskId,active.id);
+  await http(author,'POST','/api/auth/logout',{});
+  await agentLink(own.token,{...link,action:'heartbeat',taskId:active.id,leaseId:running.leaseId},409);
+  assert.equal((await db.query('SELECT record FROM agent_tasks WHERE id=$1',[active.id])).rows[0].record.status,'cancelled');
+  assert.equal((await hub(owner)).agents.some(a=>a.id===own.workerId),true);
 });

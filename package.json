@@ -8,6 +8,8 @@
     "packages/*"
   ],
   "scripts": {
+    "start": "node scripts/start.mjs --quick",
+    "stop": "node scripts/stop.mjs",
     "dev": "node scripts/dev.mjs",
     "dev:api": "node --env-file-if-exists=.env --import tsx --watch apps/api/src/index.ts",
     "dev:web": "vite --config apps/web/vite.config.ts",

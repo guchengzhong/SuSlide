@@ -21,6 +21,7 @@ import {
   deckAccess,
   registerExternalLifecycleHooks,
   scopedDeck,
+  userById,
   type Access,
   type DB,
   type DeckAccess,
@@ -79,9 +80,17 @@ function workerOnlineTtlMs(): number {
   return Number.isFinite(n) && n >= 200 ? n : 20_000;
 }
 
-function taskLeaseTtlMs(): number {
-  const n = Number(process.env.SUSLIDE_TASK_LEASE_TTL_MS ?? 30_000);
-  return Number.isFinite(n) && n >= 300 ? n : 30_000;
+// A direct chat may lose its keeper process while the model is thinking.
+// Reserve its assignment briefly, but do not extend the MCP token's 30s lease.
+// Only a heartbeat from the same authenticated worker and instance can renew it.
+function leaseTimes(worker: WorkerCredentialRow, now: number, deadline: number) {
+  const ttl = Number(process.env.SUSLIDE_TASK_LEASE_TTL_MS);
+  const explicitTtl = Number.isFinite(ttl) && ttl >= 300;
+  const expires = (ms: number) => new Date(Math.min(deadline, now + ms)).toISOString();
+  return {
+    leaseExpiresAt: expires(explicitTtl ? ttl : 30_000),
+    recoveryUntil: !explicitTtl && worker.session_mode === 'direct' && worker.session_hash ? expires(120_000) : null,
+  };
 }
 
 function standbyNotifyMaxHoldMs(): number {
@@ -117,6 +126,10 @@ export type HubWorker = {
   boundThreadId?: string | null;
   delivery?: WorkerDeliveryState;
   canHandoff?: boolean;
+  shared?: boolean;
+  canManage?: boolean;
+  ownerName?: string;
+  availableForTask?: boolean;
 };
 
 export type HubThread = {
@@ -408,7 +421,45 @@ type OwnedWorkerMeta = {
   boundThreadId: string | null;
 };
 
-async function assertOwnedActiveWorker(
+// Direct workers are lent to other writers on the same deck. Never move
+// the original thread, task records or conversation when lending a connection.
+async function directWorkers(db: DB, deckId: string) {
+  const { rows } = await db.query<{
+    id: string; created_by: string; owner_name: string; slide_ids: string[] | null;
+    thread_id: string | null; author_id: string | null; idle: boolean; online: boolean;
+  }>(
+    `SELECT c.id, c.created_by, u.name AS owner_name, c.slide_ids,
+            th.id AS thread_id, th.created_by AS author_id,
+            COALESCE(s.online AND s.last_seen_at > $2 AND COALESCE(s.delivery,'')<>'resume',false) AS online,
+            (s.active_lease_id IS NULL AND s.notified_task_id IS NULL
+             AND (th.id IS NULL OR (c.bound_thread_id=th.id AND EXISTS (
+               SELECT 1 FROM agent_tasks t WHERE t.thread_id=th.id AND t.record->>'status' NOT IN ('running','queued')
+             )))
+             AND NOT EXISTS (
+               SELECT 1 FROM agent_tasks t WHERE t.deck_id=c.deck_id AND (t.worker_id=c.id OR t.thread_id=th.id)
+                 AND (t.record->>'status' IN ('running','queued') OR EXISTS (
+                   SELECT 1 FROM proposals p WHERE p.deck_id=c.deck_id AND p.actor_id=t.agent_id
+                     AND p.record->>'status' IN ('pending','building','stopped')
+                 ))
+             )) IS TRUE AS idle
+     FROM agent_credentials c JOIN users u ON u.id=c.created_by
+     JOIN decks d ON d.id=c.deck_id JOIN workspaces w ON w.id=d.workspace_id
+     JOIN user_sessions web ON web.token_hash=c.session_hash AND web.user_id=c.created_by AND web.expires_at>now()
+     LEFT JOIN workspace_members m ON m.workspace_id=w.id AND m.user_id=c.created_by
+     LEFT JOIN deck_grants g ON g.deck_id=d.id AND g.user_id=c.created_by
+     LEFT JOIN agent_worker_states s ON s.worker_id=c.id
+     LEFT JOIN agent_threads th ON th.deck_id=c.deck_id AND th.worker_id=c.id AND th.deleted_at IS NULL
+     WHERE c.deck_id=$1 AND c.credential_kind='worker' AND c.session_mode='direct'
+       AND NOT c.revoked AND c.execution_active AND (w.owner_id=c.created_by OR
+         (m.role IS NOT NULL AND (COALESCE(g.role,m.role) IN ('owner','editor') OR
+           (d.owner_id=c.created_by AND m.role IN ('owner','editor')))))
+     ORDER BY c.created_at,c.id`,
+    [deckId, new Date(Date.now() - workerOnlineTtlMs()).toISOString()],
+  );
+  return new Map(rows.map(row => [row.id, row]));
+}
+
+async function assertAvailableWorker(
   db: DB,
   deckId: string,
   userId: string,
@@ -434,8 +485,8 @@ async function assertOwnedActiveWorker(
   if (!row || row.credential_kind !== 'worker') {
     throw new DocumentError(404, 'WORKER_NOT_FOUND', '找不到指定的外部 Agent 连接');
   }
-  if (row.created_by !== userId) {
-    throw new DocumentError(403, 'FORBIDDEN', '不能指派其他用户的外部 Agent');
+  if (row.created_by !== userId && !(await directWorkers(db, deckId)).has(workerId)) {
+    throw new DocumentError(403, 'FORBIDDEN', '该连接不可在当前文稿共享');
   }
   if (row.revoked || !row.execution_active) {
     throw new DocumentError(409, 'WORKER_REVOKED', '指定的外部 Agent 已断开或撤销授权');
@@ -458,7 +509,7 @@ async function assertWorkerAssignableToThreadInTx(
   targetThreadId: string | null,
   scope?: TaskScope,
 ): Promise<OwnedWorkerMeta> {
-  const meta = await assertOwnedActiveWorker(db, deckId, userId, workerId);
+  const meta = await assertAvailableWorker(db, deckId, userId, workerId);
   if (scope && !workerCoversScope(meta.slideIds, scope)) {
     throw new DocumentError(
       403,
@@ -468,11 +519,14 @@ async function assertWorkerAssignableToThreadInTx(
   }
   if (meta.sessionMode === 'direct') {
     if (meta.boundThreadId !== null && meta.boundThreadId !== targetThreadId) {
-      throw new DocumentError(
-        409,
-        'WORKER_THREAD_BOUND',
-        '该直连 Agent 已固定绑定到另一任务会话，请使用新的连接',
-      );
+      const active = (await directWorkers(db, deckId)).get(workerId);
+      if (!active?.idle || active.thread_id !== meta.boundThreadId) {
+        throw new DocumentError(409, 'WORKER_THREAD_BOUND', '该连接已有任务或待审草稿，请稍后再试');
+      }
+      await db.query('UPDATE agent_threads SET worker_id=NULL WHERE id=$1 AND deck_id=$2 AND worker_id=$3',
+        [meta.boundThreadId, deckId, workerId]);
+      await db.query('UPDATE agent_credentials SET bound_thread_id=NULL WHERE id=$1 AND deck_id=$2', [workerId, deckId]);
+      meta.boundThreadId = null;
     }
     const otherThread = (
       await db.query<{ id: string }>(
@@ -544,7 +598,7 @@ async function resolveThreadFollowupWorkerIdInTx(
     }>(
       `SELECT id, revoked, execution_active, session_mode
        FROM agent_credentials
-       WHERE id=$1 AND deck_id=$2 AND created_by=$3 AND credential_kind='worker'`,
+       WHERE id=$1 AND deck_id=$2 AND (created_by=$3 OR session_mode='direct') AND credential_kind='worker'`,
       [existingThreadWorkerId, deckId, userId],
     )
   ).rows[0];
@@ -642,11 +696,12 @@ async function rotateQueuedTurnCredential(db: DB, taskRow: TaskRow): Promise<str
       name: string;
       deck_id: string;
       created_by: string;
+      session_hash: string | null;
       slide_ids: string[] | null;
       object_ids: string[] | null;
       restructure_scope: RestructureScope | null;
     }>(
-      'SELECT name, deck_id, created_by, slide_ids, object_ids, restructure_scope FROM agent_credentials WHERE id=$1',
+      'SELECT name, deck_id, created_by, session_hash, slide_ids, object_ids, restructure_scope FROM agent_credentials WHERE id=$1',
       [taskRow.agent_id],
     )
   ).rows[0];
@@ -654,8 +709,8 @@ async function rotateQueuedTurnCredential(db: DB, taskRow: TaskRow): Promise<str
   const nextAgentId = uid('agent');
   await db.query(
     `INSERT INTO agent_credentials(
-      id, name, token_hash, deck_id, created_by, slide_ids, object_ids, restructure_scope, task_id, execution_active, credential_kind
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp')`,
+      id, name, token_hash, deck_id, created_by, slide_ids, object_ids, restructure_scope, task_id, execution_active, credential_kind, session_hash
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp',$10)`,
     [
       nextAgentId,
       prevCred?.name ?? '外部任务执行令牌',
@@ -666,6 +721,7 @@ async function rotateQueuedTurnCredential(db: DB, taskRow: TaskRow): Promise<str
       prevCred?.object_ids ? JSON.stringify(prevCred.object_ids) : null,
       prevCred?.restructure_scope ? JSON.stringify(prevCred.restructure_scope) : null,
       taskRow.id,
+      prevCred?.session_hash ?? null,
     ],
   );
   return nextAgentId;
@@ -771,11 +827,18 @@ async function revokeUserExternalAccessOnDeckInTx(
     await terminateWorkerAndLeasesInTx(db, deckId, w.id, reasonLabel, 'PERMISSION_CHANGED');
   }
 
-  // Also cancel any remaining queued/running external turns of this user on this deck
+  await cancelAuthorTurns(db, deckId, userId, reasonLabel);
+}
+
+async function cancelAuthorTurns(db: DB, deckId: string, userId: string, reasonLabel: string, sessionHash?: string) {
   const activeExtTasks = (
     await db.query<TaskRow>(
-      "SELECT *, seq::text FROM agent_tasks WHERE deck_id=$1 AND created_by=$2 AND execution='external' AND record->>'status' IN ('queued','running') FOR UPDATE",
-      [deckId, userId],
+      `SELECT t.*, t.seq::text FROM agent_tasks t WHERE t.deck_id=$1 AND t.created_by=$2
+         AND t.execution='external' AND t.record->>'status' IN ('queued','running')
+         AND ($3::text IS NULL OR EXISTS (
+           SELECT 1 FROM agent_credentials c WHERE c.id=t.agent_id AND c.session_hash=$3
+         )) FOR UPDATE`,
+      [deckId, userId, sessionHash ?? null],
     )
   ).rows;
   const now = new Date().toISOString();
@@ -806,6 +869,16 @@ export async function reconcileDeckExternalStateInTx(db: DB, deckId: string) {
   const onlineCutoff = new Date(nowDate.getTime() - workerOnlineTtlMs()).toISOString();
 
   // Terminate any active workers on this deck whose bound web session naturally expired
+  const expiredAuthors = (await db.query<{ created_by: string; session_hash: string }>(
+    `SELECT DISTINCT t.created_by, c.session_hash FROM agent_tasks t JOIN agent_credentials c ON t.agent_id=c.id
+     WHERE t.deck_id=$1 AND t.execution='external' AND t.record->>'status' IN ('queued','running')
+       AND c.session_hash IS NOT NULL AND NOT EXISTS (
+         SELECT 1 FROM user_sessions s WHERE s.user_id=t.created_by AND s.token_hash=c.session_hash AND s.expires_at>now()
+       )`, [deckId],
+  )).rows;
+  for (const author of expiredAuthors) {
+    await cancelAuthorTurns(db, deckId, author.created_by, '任务发起人的会话已过期，本轮执行已停止', author.session_hash);
+  }
   const expiredSessionWorkers = (
     await db.query<{ id: string }>(
       `SELECT a.id
@@ -896,7 +969,7 @@ export async function reconcileDeckExternalStateInTx(db: DB, deckId: string) {
     await db.query<LeaseRow>(
       `SELECT * FROM agent_task_leases
        WHERE deck_id=$1 AND status='active'
-         AND (lease_expires_at <= $2::timestamptz OR deadline_at <= $2::timestamptz)
+         AND (COALESCE(recovery_until, lease_expires_at) <= $2::timestamptz OR deadline_at <= $2::timestamptz)
        ORDER BY acquired_at ASC
        FOR UPDATE`,
       [deckId, nowIso],
@@ -1092,7 +1165,7 @@ export async function getAgentHub(deckId: string, access: Access): Promise<{ age
   const staleCheck = (
     await pool.query<{ has_stale: boolean }>(
       `SELECT EXISTS(
-         SELECT 1 FROM agent_task_leases WHERE deck_id=$1 AND status='active' AND (lease_expires_at <= now() OR deadline_at <= now())
+         SELECT 1 FROM agent_task_leases WHERE deck_id=$1 AND status='active' AND (COALESCE(recovery_until, lease_expires_at) <= now() OR deadline_at <= now())
        ) OR EXISTS(
          SELECT 1 FROM agent_worker_states
          WHERE deck_id=$1
@@ -1123,6 +1196,7 @@ export async function getAgentHub(deckId: string, access: Access): Promise<{ age
 
   const nowMs = Date.now();
   const onlineTtl = workerOnlineTtlMs();
+  const direct = p.canEdit ? await directWorkers(pool, deckId) : new Map<string, never>();
   const workerRows = (
     await pool.query<{
       id: string;
@@ -1136,29 +1210,32 @@ export async function getAgentHub(deckId: string, access: Access): Promise<{ age
       last_seen_at: Date | null;
       notified_task_id: string | null;
       active_task_id: string | null;
-      lease_expires_at: Date | null;
+      reserved_until: Date | null;
       deadline_at: Date | null;
     }>(
       `SELECT c.id, c.name, COALESCE(s.cli, c.cli, 'codex') AS cli, c.slide_ids,
               c.session_mode, c.bound_thread_id,
               s.online, s.delivery, s.last_seen_at, s.notified_task_id,
-              l.task_id AS active_task_id, l.lease_expires_at, l.deadline_at
+              l.task_id AS active_task_id, COALESCE(l.recovery_until, l.lease_expires_at) AS reserved_until, l.deadline_at
        FROM agent_credentials c
        LEFT JOIN agent_worker_states s ON s.worker_id = c.id
        LEFT JOIN agent_task_leases l ON l.worker_id = c.id AND l.status = 'active'
-       WHERE c.deck_id=$1 AND c.created_by=$2 AND c.credential_kind='worker' AND NOT c.revoked AND c.execution_active
+       WHERE c.deck_id=$1 AND (c.created_by=$2 OR c.id=ANY($3::text[])) AND c.credential_kind='worker' AND NOT c.revoked AND c.execution_active
        ORDER BY c.created_at ASC, c.id ASC`,
-      [deckId, access.user.id],
+      [deckId, access.user.id, [...direct.keys()]],
     )
   ).rows;
 
   const agents: HubWorker[] = workerRows.map(r => {
+    const info = direct.get(r.id);
+    const shared = !!info && info.created_by !== access.user.id;
+    const privateBinding = info?.thread_id && info.author_id !== access.user.id;
     const lastSeenMs = r.last_seen_at ? r.last_seen_at.getTime() : 0;
     const leaseValid = Boolean(
       r.active_task_id &&
-        r.lease_expires_at &&
+        r.reserved_until &&
         r.deadline_at &&
-        r.lease_expires_at.getTime() > nowMs &&
+        r.reserved_until.getTime() > nowMs &&
         r.deadline_at.getTime() > nowMs,
     );
     const online = Boolean(
@@ -1178,14 +1255,17 @@ export async function getAgentHub(deckId: string, access: Access): Promise<{ age
       cli: r.cli ?? 'codex',
       online,
       busy: leaseValid,
-      ...(r.last_seen_at ? { lastSeenAt: r.last_seen_at.toISOString() } : {}),
+      shared,
+      canManage: !shared,
+      ...(info ? { ownerName: info.owner_name, availableForTask: info.idle } : {}),
+      ...(!shared && r.last_seen_at ? { lastSeenAt: r.last_seen_at.toISOString() } : {}),
       slideIds: r.slide_ids,
-      ...(leaseValid && r.active_task_id ? { activeTaskId: r.active_task_id } : {}),
+      ...(!privateBinding && (!shared || info?.author_id === access.user.id) && leaseValid && r.active_task_id ? { activeTaskId: r.active_task_id } : {}),
       ...(r.session_mode === 'direct'
         ? {
             sessionMode: 'direct' as const,
-            boundThreadId: r.bound_thread_id ?? null,
-            ...(delivery ? { delivery } : {}),
+            ...(!privateBinding ? { boundThreadId: r.bound_thread_id ?? null } : {}),
+            ...(!shared && delivery ? { delivery } : {}),
           }
         : {}),
     };
@@ -1203,7 +1283,7 @@ export async function getAgentHub(deckId: string, access: Access): Promise<{ age
 
   const threads = await hydrateThreadView(pool, deckId, threadRows, access, p);
 
-  const onlineAgents = agents.filter(a => a.online);
+  const onlineAgents = agents.filter(a => a.online && !a.shared);
   if (onlineAgents.length === 1 && onlineAgents[0].sessionMode === 'direct') {
     const soleAgent = onlineAgents[0];
     const soleRow = workerRows.find(r => r.id === soleAgent.id);
@@ -1638,6 +1718,22 @@ export async function createExternalTask(
       }
     }
 
+    // Prefer the author's own unoccupied connection. If none is available,
+    // reserve an idle shared direct worker under the same deck lock.
+    if (!effectiveWorkerId && access.sessionHash) {
+      const candidates = [...(await directWorkers(db, deckId)).values()]
+        .filter(w => w.online && w.idle && workerCoversScope(w.slide_ids, scope));
+      const freeOwnWorker = candidates.some(w => w.created_by === access.user.id && !w.thread_id);
+      if (!freeOwnWorker) {
+        const shared = candidates.find(w => w.created_by === access.user.id && w.author_id !== access.user.id)
+          ?? candidates.find(w => w.created_by !== access.user.id);
+        if (shared) {
+          effectiveWorkerId = shared.id;
+          workerMeta = await assertWorkerAssignableToThreadInTx(db, deckId, access.user.id, shared.id, threadId, scope);
+        }
+      }
+    }
+
     if (input.threadId) {
       await db.query(
         'UPDATE agent_threads SET worker_id=$2, updated_at=$3::timestamptz WHERE id=$1',
@@ -1722,8 +1818,8 @@ export async function createExternalTask(
     // Per-turn MCP credential starts inactive until a verified worker claims a lease via /api/agent-link poll
     await db.query(
       `INSERT INTO agent_credentials(
-        id, name, token_hash, deck_id, created_by, slide_ids, object_ids, restructure_scope, task_id, execution_active, credential_kind
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp')`,
+        id, name, token_hash, deck_id, created_by, slide_ids, object_ids, restructure_scope, task_id, execution_active, credential_kind, session_hash
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,'mcp',$10)`,
       [
         agentId,
         agentName,
@@ -1734,6 +1830,7 @@ export async function createExternalTask(
         target.objectIds ? JSON.stringify(target.objectIds) : null,
         target.restructureScope ? JSON.stringify(target.restructureScope) : null,
         id,
+        access.sessionHash ?? null,
       ],
     );
 
@@ -1871,6 +1968,7 @@ async function buildExternalThreadContextPrompt(
       `SELECT agent_tasks.*, agent_tasks.seq::text
        FROM agent_tasks
        WHERE agent_tasks.deck_id=$1 AND agent_tasks.thread_id=$2 AND agent_tasks.id <> $3
+         AND created_by=(SELECT created_by FROM agent_tasks WHERE id=$3)
        ORDER BY agent_tasks.seq ASC`,
       [deckId, threadId, currentTaskId],
     )
@@ -2353,12 +2451,11 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
         throw new DocumentError(409, 'LEASE_INACTIVE', '任务已停止、已完成或租约已过期', { stop: true });
       }
 
-      const nextLeaseExp = new Date(
-        Math.min(lease.deadline_at.getTime(), nowDate.getTime() + taskLeaseTtlMs()),
-      ).toISOString();
+      const times = leaseTimes(worker, nowDate.getTime(), lease.deadline_at.getTime());
       await db.query(
-        'UPDATE agent_task_leases SET heartbeat_at=$2::timestamptz, lease_expires_at=$3::timestamptz WHERE lease_id=$1',
-        [lease.lease_id, nowIso, nextLeaseExp],
+        `UPDATE agent_task_leases SET heartbeat_at=$2::timestamptz, lease_expires_at=$3::timestamptz,
+           recovery_until=$4::timestamptz WHERE lease_id=$1`,
+        [lease.lease_id, nowIso, times.leaseExpiresAt, times.recoveryUntil],
       );
       await db.query(
         `UPDATE agent_worker_states
@@ -2408,7 +2505,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
         // Only acknowledge that result. Never clear a newer active lease or emit another event.
         if (
           lease.status === terminalLeaseStatus && lease.end_reason === terminalLeaseStatus &&
-          tRow?.created_by === ownerUser.id && tRow.record.workerId === worker.id &&
+          tRow?.record.workerId === worker.id &&
           tRow.record.status === terminalLeaseStatus && tRow.record.summary === summary &&
           (body.action === 'complete'
             ? body.message === undefined
@@ -2524,12 +2621,12 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
              FROM agent_tasks t
              LEFT JOIN agent_threads th ON th.id = t.thread_id
              WHERE t.deck_id=$1
-               AND t.created_by=$2
+               AND (t.created_by=$2 OR $3::boolean)
                AND t.execution='external'
                AND t.record->>'status'='queued'
                AND (t.thread_id IS NULL OR th.deleted_at IS NULL)
            ) AS exists`,
-          [body.deckId, ownerUser.id],
+          [body.deckId, ownerUser.id, Boolean(worker.session_hash)],
         )
       ).rows[0]?.exists;
       if (!hasOwnQueued) {
@@ -2686,7 +2783,11 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       )
     ).rows;
 
-    if (!queuedCandidates.some(c => c.created_by === ownerUser.id)) {
+    // Approval of a ticket binds a direct worker to a signed-in browser.
+    // Ordinary, legacy workers remain private to the connecting account.
+    const acceptsAuthor = (authorId: string) => authorId === ownerUser.id ||
+      (worker.session_mode === 'direct' && !!worker.session_hash);
+    if (!queuedCandidates.some(c => acceptsAuthor(c.created_by))) {
       if (body.action === 'standby') {
         await db.query(
           `UPDATE agent_worker_states
@@ -2724,7 +2825,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
         scope: TaskScope;
       },
     ): boolean => {
-      if (w.created_by !== c.created_by) return false;
+      if (w.created_by !== c.created_by && w.session_mode !== 'direct') return false;
       if (!workerCoversScope(w.slide_ids, c.scope)) return false;
 
       const effectivePinnedWorkerId = c.worker_id ?? c.thread_worker_id ?? null;
@@ -2928,7 +3029,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
 
     if (body.action === 'standby') {
       const ownCandidateAgentIds = [
-        ...new Set(queuedCandidates.filter(c => c.created_by === ownerUser.id).map(c => c.agent_id)),
+        ...new Set(queuedCandidates.filter(c => acceptsAuthor(c.created_by)).map(c => c.agent_id)),
       ];
       const turnCredRows = ownCandidateAgentIds.length
         ? (
@@ -2973,7 +3074,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
           scope: candidate.record.scope,
         };
 
-        if (candidate.created_by !== ownerUser.id) {
+        if (!acceptsAuthor(candidate.created_by)) {
           if (activeNotifiedOwnerByTask.has(candidate.id) || hasOnlineIdleCoveringWorker(candidateMatchShape)) {
             reservedScopes.push(candidate.record.scope);
           }
@@ -3000,7 +3101,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
           }
           if (candidate.record.quality) {
             const standbyTurnAccess: Access = {
-              user: ownerUser,
+              user: candidate.created_by === ownerUser.id ? ownerUser : await userById(candidate.created_by, db),
               actor: { id: candidate.agent_id, name: worker.name, role: 'agent' },
               agent: {
                 id: candidate.agent_id,
@@ -3059,7 +3160,9 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
               w.notify_cooldown_until.getTime() > nowDate.getTime(),
           );
 
-        const matchedW = matchingWorkers.find(
+        const matchedW = [...matchingWorkers].sort((a, b) =>
+          Number(b.created_by === candidate.created_by) - Number(a.created_by === candidate.created_by),
+        ).find(
           w =>
             !assignedIdleWorkerIds.has(w.id) &&
             !activeNotifiedTaskByWorker.has(w.id) &&
@@ -3139,7 +3242,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
           return onlineIdleWorkers.some(w => w.id !== worker.id && canWorkerClaimCandidate(w, earlierShape));
         });
         if (
-          ownCand.created_by === ownerUser.id &&
+          acceptsAuthor(ownCand.created_by) &&
           isCandidateReadyNow(ownCand) &&
           !activeNotifiedOwnerByTask.has(ownCand.id) &&
           canWorkerClaimCandidate(worker, ownMatchShape) &&
@@ -3165,7 +3268,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
         scope: candidate.record.scope,
       };
 
-      if (candidate.created_by !== ownerUser.id) {
+      if (!acceptsAuthor(candidate.created_by)) {
         // Cross-user queued tasks NEVER block infinitely: only READY tasks backed by an actively online & idle eligible worker participate in FIFO reservation
         if (candidate.first_deadline && candidate.first_deadline.getTime() <= nowDate.getTime()) {
           continue;
@@ -3231,7 +3334,11 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       }
 
       const lockedByOtherNotifiedWorker = activeNotifiedOwnerByTask.has(candidate.id);
-      const canThisWorkerClaim = !lockedByOtherNotifiedWorker && canWorkerClaimCandidate(worker, candidateMatchShape);
+      const ownWorkerAvailable = candidate.created_by !== ownerUser.id &&
+        onlineIdleWorkers.some(w => w.created_by === candidate.created_by && !w.notified_task_id &&
+          canWorkerClaimCandidate(w, candidateMatchShape));
+      const canThisWorkerClaim = !lockedByOtherNotifiedWorker && !ownWorkerAvailable &&
+        canWorkerClaimCandidate(worker, candidateMatchShape);
       const conflictsWithReserved = reservedScopes.some(existing =>
         externalScopesConflict(existing, candidate.record.scope),
       );
@@ -3283,7 +3390,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       }
 
       const turnAccess: Access = {
-        user: ownerUser,
+        user: candidate.created_by === ownerUser.id ? ownerUser : await userById(candidate.created_by, db),
         actor: { id: candidate.agent_id, name: credRow.name ?? worker.name, role: 'agent' },
         agent: {
           id: candidate.agent_id,
@@ -3310,13 +3417,14 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
       const deadlineMs = candidate.first_deadline
         ? candidate.first_deadline.getTime()
         : nowDate.getTime() + externalTaskDeadlineMs(candidate.record.budgetMinutes);
-      const leaseExpMs = Math.min(deadlineMs, nowDate.getTime() + taskLeaseTtlMs());
+      const times = leaseTimes(worker, nowDate.getTime(), deadlineMs);
+      const deadlineAt = new Date(deadlineMs).toISOString();
 
       await db.query(
         `INSERT INTO agent_task_leases(
           lease_id, task_id, thread_id, deck_id, worker_id, instance_id, task_agent_id,
-          status, acquired_at, heartbeat_at, lease_expires_at, deadline_at
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8::timestamptz,$8::timestamptz,$9::timestamptz,$10::timestamptz)`,
+          status, acquired_at, heartbeat_at, lease_expires_at, deadline_at, recovery_until
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,'active',$8::timestamptz,$8::timestamptz,$9::timestamptz,$10::timestamptz,$11::timestamptz)`,
         [
           leaseId,
           candidate.id,
@@ -3326,8 +3434,9 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
           body.instanceId,
           candidate.agent_id,
           nowIso,
-          new Date(leaseExpMs).toISOString(),
-          new Date(deadlineMs).toISOString(),
+          times.leaseExpiresAt,
+          deadlineAt,
+          times.recoveryUntil,
         ],
       );
 
@@ -3394,7 +3503,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
           await db.query(
             `INSERT INTO agent_threads(id, deck_id, created_by, title, worker_id, archived, created_at, updated_at)
              VALUES ($1,$2,$3,$4,$5,false,$6::timestamptz,$6::timestamptz)`,
-            [effectiveThreadId, body.deckId, ownerUser.id, deriveThreadTitle(candidate.record.prompt), worker.id, nowIso],
+            [effectiveThreadId, body.deckId, candidate.created_by, deriveThreadTitle(candidate.record.prompt), worker.id, nowIso],
           );
           await db.query('UPDATE agent_task_leases SET thread_id=$2 WHERE lease_id=$1', [leaseId, effectiveThreadId]);
         }
@@ -3495,6 +3604,7 @@ export async function handleAgentLink(authHeader: string | undefined, rawBody: u
             : ''),
           ...(images.length ? { images } : {}),
           budgetMinutes: runningRecord.budgetMinutes ?? 5,
+          deadlineAt,
           deckId: body.deckId,
         },
       };
@@ -3518,7 +3628,7 @@ async function sweepActiveExternalDecks() {
   try {
     const { rows } = await pool.query<{ deck_id: string }>(
       `SELECT DISTINCT deck_id FROM agent_task_leases
-       WHERE status='active' AND (lease_expires_at <= now() OR deadline_at <= now())
+       WHERE status='active' AND (COALESCE(recovery_until, lease_expires_at) <= now() OR deadline_at <= now())
        UNION
        SELECT DISTINCT deck_id FROM agent_worker_states
        WHERE ((online=true OR delivery IN ('waiting','notified') OR notified_task_id IS NOT NULL)
@@ -3623,6 +3733,7 @@ export async function initializeAgentHub() {
       ended_at timestamptz,
       end_reason text
     );
+    ALTER TABLE agent_task_leases ADD COLUMN IF NOT EXISTS recovery_until timestamptz;
     CREATE UNIQUE INDEX IF NOT EXISTS agent_task_leases_one_active_task ON agent_task_leases(task_id) WHERE status = 'active';
     CREATE UNIQUE INDEX IF NOT EXISTS agent_task_leases_one_active_worker ON agent_task_leases(worker_id) WHERE status = 'active';
     CREATE INDEX IF NOT EXISTS events_deck_agent_activity ON events(deck_id, (actor->>'id'), id DESC)
@@ -3723,9 +3834,17 @@ export async function initializeAgentHub() {
           [userId, sessionHash, !hasRemainingSessions],
         )
       ).rows;
-      const deckIds = [...new Set(affectedWorkers.map(w => w.deck_id))].sort();
+      const authorTurns = (await db.query<{deck_id: string}>(
+        `SELECT DISTINCT t.deck_id FROM agent_tasks t JOIN agent_credentials c ON t.agent_id=c.id
+         WHERE t.created_by=$1 AND t.execution='external' AND t.record->>'status' IN ('queued','running')
+           AND c.session_hash=$2`, [userId, sessionHash],
+      )).rows;
+      const deckIds = [...new Set([...affectedWorkers, ...authorTurns].map(w => w.deck_id))].sort();
       for (const deckId of deckIds) {
         await db.query('SELECT id FROM decks WHERE id=$1 FOR UPDATE', [deckId]);
+      }
+      for (const { deck_id } of authorTurns) {
+        await cancelAuthorTurns(db, deck_id, userId, '任务发起人已退出登录，本轮执行已停止', sessionHash);
       }
       for (const w of affectedWorkers) {
         await terminateWorkerAndLeasesInTx(db, w.deck_id, w.id, '网页已退出登录，外部连接租约已停止，已完成部分保留供审阅', 'PERMISSION_CHANGED');

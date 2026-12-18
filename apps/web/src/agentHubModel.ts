@@ -35,6 +35,10 @@ export type HubWorker = {
   lastSeenAt?: string;
   slideIds: string[] | null;
   activeTaskId?: string;
+  shared?: boolean;
+  canManage?: boolean;
+  ownerName?: string;
+  availableForTask?: boolean;
   sessionMode?: 'direct' | string;
   boundThreadId?: string | null;
   delivery?: WorkerDeliveryState;
@@ -257,11 +261,24 @@ export function isWorkerBoundToOtherThread(
   return worker.boundThreadId !== targetThreadId;
 }
 
+export function canManageWorker(worker: Pick<HubWorker, 'shared' | 'canManage'>): boolean {
+  return !worker.shared && worker.canManage !== false;
+}
+
+export function composerEnterAction(
+  event: Pick<KeyboardEvent, 'key' | 'isComposing' | 'keyCode' | 'repeat' | 'altKey' | 'ctrlKey' | 'shiftKey' | 'metaKey'>,
+): 'native' | 'ignore' | 'newline' | 'send' {
+  if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.altKey) return 'native';
+  if (event.repeat) return 'ignore';
+  return event.ctrlKey || event.metaKey || event.shiftKey ? 'newline' : 'send';
+}
+
 export function isWorkerSelectableForThread(
-  worker: Pick<HubWorker, 'sessionMode' | 'boundThreadId'>,
+  worker: Pick<HubWorker, 'sessionMode' | 'boundThreadId' | 'availableForTask'>,
   targetThreadId: string | null | undefined,
 ): boolean {
-  return !isWorkerBoundToOtherThread(worker, targetThreadId);
+  if (targetThreadId && worker.boundThreadId === targetThreadId) return true;
+  return worker.availableForTask ?? !isWorkerBoundToOtherThread(worker, targetThreadId);
 }
 
 export function filterSelectableWorkersForThread<
@@ -284,6 +301,7 @@ export function isLegacyAgyParkedWorker(
 export function isWorkerEffectivelyOnline(
   worker: Pick<HubWorker, 'online' | 'delivery'> & Partial<Pick<HubWorker, 'cli' | 'busy'>>,
 ): boolean {
+  if (worker.busy) return worker.online;
   if (!worker.online || worker.delivery === 'resume') return false;
   if (isLegacyAgyParkedWorker(worker)) return false;
   return true;
@@ -293,6 +311,7 @@ export function workerNeedsDirectResume(
   worker: Pick<HubWorker, 'online' | 'sessionMode' | 'delivery'> &
     Partial<Pick<HubWorker, 'cli' | 'busy'>>,
 ): boolean {
+  if (worker.busy) return false;
   if (worker.delivery === 'resume') return true;
   if (isLegacyAgyParkedWorker(worker)) return true;
   if (worker.sessionMode === 'direct' && !worker.online) return true;
@@ -320,6 +339,16 @@ export function classifyWorkerVisualStatus(
   worker: Pick<HubWorker, 'online' | 'busy' | 'sessionMode' | 'delivery'> &
     Partial<Pick<HubWorker, 'cli'>>,
 ): WorkerVisualStatus {
+  if (worker.busy) {
+    return {
+      kind: 'busy',
+      dotClass: 'busy',
+      pillClass: 'busy',
+      label: worker.online ? '忙碌' : '等待重连',
+      needsResume: false,
+      effectivelyOnline: worker.online,
+    };
+  }
   if (worker.delivery === 'resume') {
     return {
       kind: 'resume',
@@ -358,16 +387,6 @@ export function classifyWorkerVisualStatus(
       label: '离线',
       needsResume: false,
       effectivelyOnline: false,
-    };
-  }
-  if (worker.busy) {
-    return {
-      kind: 'busy',
-      dotClass: 'busy',
-      pillClass: 'busy',
-      label: '忙碌',
-      needsResume: false,
-      effectivelyOnline: true,
     };
   }
   if (worker.delivery === 'notified') {
@@ -414,7 +433,30 @@ export function formatWorkerStatusText(
   worker: Pick<HubWorker, 'online' | 'busy' | 'sessionMode' | 'delivery'> &
     Partial<Pick<HubWorker, 'cli'>>,
 ): string {
-  return classifyWorkerVisualStatus(worker).label;
+  const status = classifyWorkerVisualStatus(worker);
+  return status.needsResume ? '离线' : status.label;
+}
+
+// The chat shows status only. Recovery commands belong in AgentConnectDialog.
+export function composerConnectionStatus(
+  workers: readonly HubWorker[],
+  turn: Pick<HubTurn, 'id' | 'status' | 'workerId'> | undefined,
+  selectedWorkerId?: string | null,
+): { label: string; tone: 'online' | 'offline' | 'notified'; reconnecting?: boolean } {
+  const assignedId = turn?.workerId ?? selectedWorkerId;
+  if (turn?.status === 'running') {
+    const worker = workers.find(w => w.activeTaskId === turn.id) ?? workers.find(w => w.id === assignedId);
+    if (worker && !worker.online) return { label: '等待重连', tone: 'notified', reconnecting: true };
+    return { label: '执行中', tone: 'online' };
+  }
+  const scoped = assignedId ? workers.filter(w => w.id === assignedId) : workers;
+  const online = scoped.filter(isWorkerEffectivelyOnline);
+  if (!online.length) return { label: workers.length ? '离线' : '接入 Agent', tone: 'offline' };
+  const notified = online.filter(w => !w.busy && w.delivery === 'notified').length;
+  if (notified) return { label: `${notified} 已通知`, tone: 'notified' };
+  if (online.every(w => !w.busy && !w.delivery && isAgyWorker(w))) return { label: '等待收件', tone: 'online' };
+  if (online.every(w => !w.busy && w.delivery === 'waiting')) return { label: `${online.length} 待命`, tone: 'online' };
+  return { label: `${online.length} 在线`, tone: 'online' };
 }
 
 export function scopeSlideIdsOf(scope: TaskScope): string[] | null {

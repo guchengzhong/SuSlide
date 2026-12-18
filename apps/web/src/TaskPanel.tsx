@@ -9,10 +9,8 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Copy,
   Edit3,
   Eye,
-  Link2,
   List,
   MoreHorizontal,
   Paperclip,
@@ -29,7 +27,7 @@ import {
 import type { Deck, ReferenceLayoutProfile } from '@suslide/document';
 import type { ProposalSummary } from '../../api/src/store.ts';
 import type { AgentTask, DesignMode, TaskBudgetMinutes } from '../../api/src/tasks.ts';
-import { api } from './api.ts';
+import { api, submitHubTurn } from './api.ts';
 import { timeLabel } from './ui.tsx';
 import { uid } from './useWorkspace.ts';
 import type { ProposalApprovalGateResult } from './designBlocks.ts';
@@ -52,11 +50,8 @@ import {
   countNonDefaultComposerSettings,
   createEmptyThreadComposerDraft,
   decideThreadScrollAction,
-  describeQueuedTurnRecovery,
-  describeWorkerQueueHint,
   designModeAllowedBudgets,
   designModeLabels,
-  DIRECT_SESSION_RESUME_COMMAND,
   evaluateThreadComposerScope,
   extractLegacyBuiltinTasks,
   filterAndSortThreads,
@@ -65,11 +60,10 @@ import {
   formatComposerSendButtonLabel,
   formatTaskScopeBadge,
   formatWorkerStatusText,
-  isAgyWorker,
+  composerConnectionStatus,
+  composerEnterAction,
   isNearScrollBottom,
   isTurnActive,
-  isWorkerBoundToOtherThread,
-  isWorkerEffectivelyOnline,
   matchProposalsForTurn,
   resolveDefaultConversationThread,
   resolveTurnActivityTimeline,
@@ -77,7 +71,6 @@ import {
   summarizeLeftThreadRowStatus,
   threadHasActiveTurn,
   threadNeedsReview,
-  workerNeedsDirectResume,
   type HubThread,
   type HubTurn,
   type HubWorker,
@@ -570,41 +563,8 @@ export function TaskPanel({
     [workers, targetThreadIdForWorkers],
   );
 
-  // If a previously selected worker in the new-task composer became bound to another thread, clear it automatically
-  useEffect(() => {
-    const newDraftWorkerId = draftsRef.current[NEW_THREAD_KEY]?.workerId;
-    if (!newDraftWorkerId) return;
-    const found = workers.find(w => w.id === newDraftWorkerId);
-    if (found && isWorkerBoundToOtherThread(found, null)) {
-      patchThreadDraft(NEW_THREAD_KEY, { workerId: null }, false);
-    }
-  }, [workers]);
-
-  const effectiveWorkerId = selectedThread
-    ? selectedThread.workerId
-    : currentDraft.workerId &&
-        workers.some(w => w.id === currentDraft.workerId && isWorkerBoundToOtherThread(w, null))
-      ? null
-      : currentDraft.workerId;
-
-  const workerQueueHint = useMemo(
-    () =>
-      describeWorkerQueueHint(workers, effectiveWorkerId, targetThreadIdForWorkers, {
-        threads,
-        tasks,
-        proposals,
-        scope: scopeEvaluation.effectiveScope,
-      }),
-    [
-      workers,
-      effectiveWorkerId,
-      targetThreadIdForWorkers,
-      threads,
-      tasks,
-      proposals,
-      scopeEvaluation.effectiveScope,
-    ],
-  );
+  const effectiveWorkerId = selectedThread ? selectedThread.workerId : currentDraft.workerId;
+  const selectedWorkerUnavailable = Boolean(effectiveWorkerId && !selectableWorkers.some(w => w.id === effectiveWorkerId));
 
   const allowedBudgets = designModeAllowedBudgets[currentDraft.designMode];
   const effectiveBudget = currentDraft.budgetCustom && currentDraft.budgetMinutes &&
@@ -625,27 +585,10 @@ export function TaskPanel({
     () =>
       countNonDefaultComposerSettings({
         draft: currentDraft,
-        effectiveWorkerId,
+        effectiveWorkerId: null,
         activeMethodCount: activeDesignMethods.length,
       }),
-    [currentDraft, effectiveWorkerId, activeDesignMethods.length],
-  );
-
-  const onlineWorkers = useMemo(() => workers.filter(isWorkerEffectivelyOnline), [workers]);
-  const hasResumeWorkers = useMemo(() => workers.some(workerNeedsDirectResume), [workers]);
-  const hasNotifiedWorkers = useMemo(
-    () => onlineWorkers.some(w => w.delivery === 'notified'),
-    [onlineWorkers],
-  );
-  const allAgyWaitingOnline = useMemo(
-    () =>
-      onlineWorkers.length > 0 &&
-      onlineWorkers.every(w => !w.busy && !w.delivery && isAgyWorker(w)),
-    [onlineWorkers],
-  );
-  const allStandbyOnline = useMemo(
-    () => onlineWorkers.length > 0 && onlineWorkers.every(w => !w.busy && w.delivery === 'waiting'),
-    [onlineWorkers],
+    [currentDraft, activeDesignMethods.length],
   );
 
   const chronologicalTurns = useMemo(() => {
@@ -713,15 +656,6 @@ export function TaskPanel({
       stickToBottom: isNearScrollBottom(el),
       signature: threadContentSignature,
     };
-  }
-
-  async function copyDirectResumeCommand() {
-    try {
-      await navigator.clipboard.writeText(DIRECT_SESSION_RESUME_COMMAND);
-      notify(`已复制恢复命令：请在原聊天执行 ${DIRECT_SESSION_RESUME_COMMAND}`);
-    } catch {
-      notify(`请在原聊天中执行：${DIRECT_SESSION_RESUME_COMMAND}`);
-    }
   }
 
   async function syncAll() {
@@ -844,6 +778,27 @@ export function TaskPanel({
     }
   }
 
+  function updateComposerText(val: string) {
+    const shouldBindLive =
+      !currentDraft.boundSelection &&
+      scopeEvaluation.usingSelectionAttachment &&
+      currentSlide &&
+      validLiveSelectedIds.length > 0 &&
+      Boolean(liveSelectionSignature);
+    patchThreadDraft(activeDraftKey, {
+      text: val,
+      ...(shouldBindLive
+        ? {
+            boundSelection: {
+              slideId: currentSlide!.id,
+              objectIds: [...validLiveSelectedIds],
+              signature: liveSelectionSignature,
+            },
+          }
+        : {}),
+    });
+  }
+
   async function handleSendTurn() {
     const key = activeDraftKey;
     const draft = getThreadDraft(key);
@@ -921,6 +876,11 @@ export function TaskPanel({
         methodsDisabled: Boolean(draft.designMethodsDisabled),
       });
 
+      // A lost response can leave a new worker binding on the server. Replay only the original request.
+      if (selectedWorkerUnavailable && draft.pendingSubmission?.payloadHash !== hashSource) {
+        setErrorByKey(prev => ({ ...prev, [key]: '该连接已不可用，请重新选择 Agent 或自动分配。' }));
+        return;
+      }
       const idempotencyKey =
         draft.pendingSubmission?.payloadHash === hashSource
           ? draft.pendingSubmission.idempotencyKey
@@ -950,10 +910,11 @@ export function TaskPanel({
         designMethodsDisabled: draft.designMethodsDisabled,
       });
 
-      const createdTurn = await api<HubTurn>(`/api/decks/${deck.id}/tasks`, {
-        method: 'POST',
-        body: JSON.stringify({ ...payload, threadTitle, ...(sent.length ? { images: sent.map(({ name, mime, data }) => ({ name, mime, data })) } : {}) }),
-      });
+      const createdTurn = await submitHubTurn(deck.id, {
+        ...payload,
+        threadTitle,
+        ...(sent.length ? { images: sent.map(({ name, mime, data }) => ({ name, mime, data })) } : {}),
+      }, userId);
       attachments.clear(sent);
 
       const resolvedThreadId = createdTurn.threadId ?? targetThreadId ?? null;
@@ -1042,17 +1003,10 @@ export function TaskPanel({
   }
 
   const activeTurnInSelectedThread = findActiveTurn(selectedThread);
+  const connection = composerConnectionStatus(workers, activeTurnInSelectedThread, effectiveWorkerId);
   const currentError = errorByKey[activeDraftKey] ?? '';
   const currentPageIndex = deck.slides.findIndex(s => s.id === slideId);
   const currentPageShort = currentPageIndex >= 0 ? `第 ${currentPageIndex + 1} 页` : '当前页';
-
-  // Only surface composer queue banner when actionable / attention-worthy (no noisy permanent "Ready" block)
-  const showActionableQueueNotice =
-    workers.length > 0 &&
-    (workerQueueHint.needsResume ||
-      Boolean(workerQueueHint.resumeCommand) ||
-      workerQueueHint.willQueue ||
-      Boolean(workerQueueHint.canReuseIdleDirect));
 
   const leftTaskListPortalContent = (
     <div ref={leftPortalRef} className="hub-list-shell" data-testid="hub-task-list-portal">
@@ -1546,23 +1500,14 @@ export function TaskPanel({
               const active = isTurnActive(turn);
               const turnProposals = matchProposalsForTurn(turn, proposals, allTurns);
               const timeline = resolveTurnActivityTimeline(turn, turnProposals);
-              const queuedRecovery =
-                turn.status === 'queued'
-                  ? describeQueuedTurnRecovery({
-                      turn,
-                      thread: selectedThread,
-                      workers,
-                      threads,
-                      allTurns,
-                      proposals,
-                    })
-                  : null;
               const isFollowingThis = followTaskId === turn.id;
               const activeStepsExpanded = Boolean(expandedActiveTurnIds[turn.id]);
               const liveStatusHeadline =
                 turn.status === 'queued'
                   ? '排队等待接单'
-                  : turn.progressText ||
+                  : connection.reconnecting && turn.id === activeTurnInSelectedThread?.id
+                    ? '连接暂时中断，等待原会话重连…'
+                    : turn.progressText ||
                     timeline.items[timeline.items.length - 1]?.label ||
                     '正在执行…';
 
@@ -1703,40 +1648,6 @@ export function TaskPanel({
                       )
                     )}
 
-                    {queuedRecovery && canEdit && (
-                      <div
-                        className={`hub-turn-resume-bar ${queuedRecovery.blocked ? 'blocked' : ''}`}
-                        data-testid="turn-resume-prompt"
-                      >
-                        <span className="hub-turn-resume-main">
-                          <span>{queuedRecovery.message}</span>
-                          {queuedRecovery.resumeCommand && <code>{queuedRecovery.resumeCommand}</code>}
-                        </span>
-                        <span className="hub-turn-resume-actions">
-                          {queuedRecovery.resumeCommand && (
-                            <button
-                              type="button"
-                              className="turn-mini-btn"
-                              data-testid="copy-turn-resume-btn"
-                              onClick={() => void copyDirectResumeCommand()}
-                            >
-                              <Copy size={10} /> 复制
-                            </button>
-                          )}
-                          {queuedRecovery.suggestConnect && onOpenConnectDialog && (
-                            <button
-                              type="button"
-                              className="turn-mini-btn"
-                              data-testid="queued-turn-connect-btn"
-                              onClick={onOpenConnectDialog}
-                            >
-                              <Link2 size={10} /> 接入
-                            </button>
-                          )}
-                        </span>
-                      </div>
-                    )}
-
                     {turn.summary && (
                       <div className="hub-turn-summary">
                         <ChatMarkdown text={turn.summary} />
@@ -1848,46 +1759,6 @@ export function TaskPanel({
               void handleSendTurn();
             }}
           >
-            {showActionableQueueNotice && (
-              <div
-                className={`hub-queue-notice ${
-                  workerQueueHint.needsResume
-                    ? 'resume'
-                    : workerQueueHint.willQueue
-                      ? 'queuing'
-                      : 'ready'
-                }`}
-                data-testid="hub-worker-queue-hint"
-              >
-                <span className="hub-queue-notice-main">
-                  <span>{workerQueueHint.message}</span>
-                  {workerQueueHint.resumeCommand && (
-                    <code className="hub-inline-resume-code" data-testid="composer-resume-command">
-                      {workerQueueHint.resumeCommand}
-                    </code>
-                  )}
-                </span>
-                <span className="hub-queue-notice-actions">
-                  {workerQueueHint.resumeCommand && (
-                    <button
-                      type="button"
-                      data-testid="copy-resume-command-btn"
-                      onClick={() => void copyDirectResumeCommand()}
-                    >
-                      <Copy size={10} /> 复制
-                    </button>
-                  )}
-                  {selectableWorkers.length === 0 &&
-                    !workerQueueHint.canReuseIdleDirect &&
-                    onOpenConnectDialog && (
-                      <button type="button" onClick={onOpenConnectDialog}>
-                        接入
-                      </button>
-                    )}
-                </span>
-              </div>
-            )}
-
             {currentError && (
               <div className="hub-composer-error" role="alert">
                 {currentError}
@@ -1895,6 +1766,31 @@ export function TaskPanel({
             )}
 
             <div className="codex-composer-box">
+              <label className="hub-composer-worker">
+                <span>Agent</span>
+                <select
+                  aria-label={selectedThread ? '当前任务绑定 Agent' : '新任务分配 Agent'}
+                  data-testid={selectedThread ? 'thread-worker-select' : 'new-thread-worker-select'}
+                  disabled={Boolean(submittingKey || threadActionBusy || selectedThread?.archived) || !canSwitchThreadWorker(selectedThread, canEdit)}
+                  value={effectiveWorkerId ?? ''}
+                  onChange={e => {
+                    const workerId = e.target.value || null;
+                    if (selectedThread) void handlePatchThread(selectedThread, { workerId });
+                    else patchThreadDraft(NEW_THREAD_KEY, { workerId });
+                  }}
+                >
+                  <option value="">自动分配</option>
+                  {effectiveWorkerId && !workers.some(w => w.id === effectiveWorkerId) && (
+                    <option value={effectiveWorkerId} disabled>原连接已退出</option>
+                  )}
+                  {workers.map(w => {
+                    const unavailable = !selectableWorkers.some(candidate => candidate.id === w.id);
+                    return <option key={w.id} value={w.id} disabled={unavailable}>
+                      {w.name}{w.shared ? `（${w.ownerName || '成员'}共享）` : ''} · {unavailable ? '已占用' : formatWorkerStatusText(w)}
+                    </option>;
+                  })}
+                </select>
+              </label>
               {/* Bound / Live Selection Context Pill */}
               {scopeEvaluation.usingSelectionAttachment && (
                 <div
@@ -2051,35 +1947,23 @@ export function TaskPanel({
                   selectedThread?.archived
                     ? '任务已归档，取消归档后可继续对话'
                     : selectedThread
-                      ? '继续提问或描述修改（Ctrl+Enter 发送）…'
-                      : '输入创作或修改指令（Ctrl+Enter 发送）…'
+                      ? '继续提问（Enter 发送，Ctrl+Enter 换行）'
+                      : '输入指令（Enter 发送，Ctrl+Enter 换行）'
                 }
                 value={currentDraft.text}
-                onChange={e => {
-                  const val = e.target.value;
-                  const shouldBindLive =
-                    !currentDraft.boundSelection &&
-                    scopeEvaluation.usingSelectionAttachment &&
-                    currentSlide &&
-                    validLiveSelectedIds.length > 0 &&
-                    Boolean(liveSelectionSignature);
-                  patchThreadDraft(activeDraftKey, {
-                    text: val,
-                    ...(shouldBindLive
-                      ? {
-                          boundSelection: {
-                            slideId: currentSlide!.id,
-                            objectIds: [...validLiveSelectedIds],
-                            signature: liveSelectionSignature,
-                          },
-                        }
-                      : {}),
-                  });
-                }}
+                onChange={e => updateComposerText(e.target.value)}
                 onKeyDown={e => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void handleSendTurn();
+                  const action = composerEnterAction(e.nativeEvent);
+                  if (action === 'native') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (action === 'send') void handleSendTurn();
+                  if (action === 'newline') {
+                    const input = e.currentTarget;
+                    const { selectionStart, selectionEnd } = input;
+                    if (input.value.length - (selectionEnd - selectionStart) >= input.maxLength) return;
+                    input.setRangeText('\n', selectionStart, selectionEnd, 'end');
+                    updateComposerText(input.value);
                   }
                 }}
               />
@@ -2200,56 +2084,6 @@ export function TaskPanel({
                             <X size={13} />
                           </button>
                         </div>
-
-                        <label className="codex-setting-field">
-                          <span>执行 Agent</span>
-                          {selectedThread ? (
-                            <select
-                              aria-label="当前任务绑定 Agent"
-                              data-testid="thread-worker-select"
-                              disabled={
-                                !canSwitchThreadWorker(selectedThread, canEdit) ||
-                                threadActionBusy === selectedThread.id
-                              }
-                              value={selectedThread.workerId ?? ''}
-                              onChange={e =>
-                                void handlePatchThread(selectedThread, {
-                                  workerId: e.target.value || null,
-                                })
-                              }
-                            >
-                              <option value="">自动分配（可用连接）</option>
-                              {selectedThread.workerId &&
-                                !selectableWorkers.some(w => w.id === selectedThread.workerId) && (
-                                  <option value={selectedThread.workerId} disabled>
-                                    {workers.find(w => w.id === selectedThread.workerId)?.name ?? '原连接'} · 已绑其他任务
-                                  </option>
-                                )}
-                              {selectableWorkers.map(w => (
-                                <option key={w.id} value={w.id}>
-                                  {w.name} · {formatWorkerStatusText(w)}
-                                  {w.boundThreadId === selectedThread.id ? ' · 专属' : ''}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <select
-                              aria-label="新任务分配 Agent"
-                              data-testid="new-thread-worker-select"
-                              value={effectiveWorkerId ?? ''}
-                              onChange={e =>
-                                patchThreadDraft(NEW_THREAD_KEY, { workerId: e.target.value || null })
-                              }
-                            >
-                              <option value="">自动分配（可用连接）</option>
-                              {selectableWorkers.map(w => (
-                                <option key={w.id} value={w.id}>
-                                  {w.name} · {formatWorkerStatusText(w)}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                        </label>
 
                         <label className="codex-setting-field">
                           <span>单轮时间预算</span>
@@ -2375,34 +2209,14 @@ export function TaskPanel({
                   {/* Single Online / Connection Entry (only here in footer, direct connect when offline) */}
                   <button
                     type="button"
-                    className={`hub-worker-summary-pill ${
-                      onlineWorkers.length > 0
-                        ? hasNotifiedWorkers
-                          ? 'notified'
-                          : 'online'
-                        : hasResumeWorkers
-                          ? 'resume'
-                          : 'offline'
-                    }`}
+                    className={`hub-worker-summary-pill ${connection.tone}`}
                     data-testid="hub-worker-summary-btn"
                     disabled={!canEdit}
                     title={canEdit ? '管理或接入 Agent 连接' : '只读权限无法接入 Agent'}
                     onClick={() => onOpenConnectDialog?.()}
                   >
                     <span className="dot" />
-                    <span>
-                      {onlineWorkers.length > 0
-                        ? hasNotifiedWorkers
-                          ? `${onlineWorkers.length} 已通知`
-                          : allAgyWaitingOnline
-                            ? '等待收件'
-                            : allStandbyOnline
-                              ? `${onlineWorkers.length} 待命`
-                              : `${onlineWorkers.length} 在线`
-                        : hasResumeWorkers
-                          ? '恢复会话'
-                          : '接入 Agent'}
-                    </span>
+                    <span>{connection.label}</span>
                   </button>
 
                   {/* Send / Stop Circular Icon Button */}

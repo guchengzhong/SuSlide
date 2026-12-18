@@ -25,38 +25,27 @@ Less effort. Better slides.</p>
 
 ## 快速启动
 
-在 Linux 或 Windows 的 WSL2 中准备好 Git、[Node.js 24+](https://nodejs.org/) 和 npm。启动脚本使用 Bash、`flock` 和 Linux 的 `/proc`。在终端执行以下命令，已克隆仓库的用户可直接进入项目目录执行 `npm ci`。
+准备好 Git 和 [Node.js 24+](https://nodejs.org/)（含 npm）。在 Linux 或 Windows 的 WSL2 中，以普通用户运行以下命令。全新安装无需手动安装 PostgreSQL、Podman 或 Docker。
 
 ```bash
 git clone https://github.com/guchengzhong/SuSlide.git
 cd SuSlide
-npm ci
+npm start
 ```
 
-### 选择一种方式启动数据库和编辑器
+首次运行会安装锁定的依赖，下载适合本机的 PostgreSQL 17 运行文件并初始化本地数据库。看到“SuSlide 已就绪”后会尝试打开浏览器，也可直接访问 **[localhost:5173](http://localhost:5173)**。只有使用 AI 功能时才需要接入 CLI。
 
-SuSlide 用 **PostgreSQL** 保存文稿、版本和协作记录。**Podman 只负责在默认安装方式下启动数据库**。Codex CLI、OpenCode 和 agy 都可以直接在本机运行，手动编辑 PPT 也无需安装任何 AI 客户端。
+使用 `npm stop` 停止网页、API 和由本项目管理的数据库。下次进入同一目录执行 `npm start`，保留原账号和文稿。
 
-**方式 A · 用 Podman 自动启动数据库**
+<details>
+<summary>已有 PostgreSQL、以前用过 Podman，或想了解数据保存在哪里？</summary>
 
-安装 [Podman](https://podman.io/docs/installation)，确认 `podman info` 能正常运行，再执行以下命令。
+- **已有数据库**　首次启动前，在仓库根目录创建权限为 600 的 `.env`，写入 `DATABASE_URL=postgresql://USERNAME:PASSWORD@127.0.0.1:5432/suslide`。使用专用数据库和有建表权限的账户，替换示例值。也可仅在终端设置 `DATABASE_URL`，这种方式每次启动均须提供。执行 `npm start` 后会沿用该库，`npm stop` 不停止外部数据库。
+- **原 Podman 用户**　保留已有的 `.env` 和数据卷。数据库正在运行时可直接 `npm start`。如原容器已停止，使用 `npm ci` 和 `npm run start:local` 启动原来的服务。原库连接失败时不会切换到空数据库。
+- **本机数据**　自动初始化的数据库保存在仓库的 `.local/postgres/`，仅监听本机。删除项目文件夹会一起删除本机数据。迁移或重装前，请先 `npm stop`，再安全备份 `.env` 和 `.local/`，请勿上传登录信息和凭据。
+- **运行环境**　默认启动路径使用 Linux 的 `/proc` 和 `flock`。本地数据库适用于使用 glibc 的 x64、arm64 系统。WSL2 用户建议将仓库放在 Linux 主目录中。服务器或无桌面环境可用 `SUSLIDE_NO_OPEN=1 npm start`。
 
-```bash
-npm run start:local
-```
-
-首次启动会下载 PostgreSQL 17 镜像并生成配置。看到 `SuSlide 已就绪` 后，网页和 API 会在后台运行。使用 `npm run stop:local` 可以停止这两个服务，数据库和文稿会保留。
-
-**方式 B · 连接已有的 PostgreSQL，免装 Podman**
-
-1. 准备一个专用空数据库和有建表权限的账号。已用 PostgreSQL 17 验证。
-2. 在仓库根目录执行 `npm run setup`，生成本地配置和初始登录信息。
-3. 编辑根目录的 `.env`，只替换 `DATABASE_URL`。将下方示例中的用户名、密码、主机、端口和库名换成实际值。密码含特殊字符时需要 URL 编码。
-4. 运行 `npm run dev`，保持终端开启。按 `Ctrl+C` 停止。后续仍用 `npm run dev` 启动，`start:local` 会调用 Podman。
-
-```dotenv
-DATABASE_URL=postgresql://USERNAME:PASSWORD@127.0.0.1:5432/suslide
-```
+</details>
 
 ### 打开第一份 PPT
 
@@ -75,8 +64,8 @@ DATABASE_URL=postgresql://USERNAME:PASSWORD@127.0.0.1:5432/suslide
 <summary>排查启动问题与保护本机配置</summary>
 
 - 默认网页端口为 `5173`，API 端口为 `3001`。访问 [健康检查](http://127.0.0.1:3001/health) 查看 API 和数据库是否连通。
-- 方式 A 使用本机端口 `5433`，日志位于 `.local/dev.log`。方式 B 使用连接串中的数据库端口，日志直接显示在终端。
-- 初始化会创建 `.env`、项目 MCP 配置及本机 Codex 的 `suslide-local` 配置文件。请妥善保管这些文件和 `.local/` 下的登录信息。请勿将开发服务直接暴露到公网。
+- 查看 `.local/dev.log` 和 `.local/postgres.log` 排查启动问题。首次安装需能访问 npm 仓库。
+- 默认启动不会修改全局 Codex 配置。需要旧版 Codex MCP 配置时，可单独执行 `npm run setup`。请勿将本地开发服务直接暴露到公网。
 
 </details>
 
@@ -105,7 +94,7 @@ agy login --status
 
 在仓库根目录执行 `agy`，等待聊天输入框出现。下图使用 agy CLI 1.6.0，账号、文稿 ID 和票据均已隐藏。
 
-**①–② 在网页复制命令。** 打开文稿，点击顶部 **Agent → 接入 Agent → 一键复制**。保留这个弹窗，稍后回到这里确认。
+**①–② 在网页复制命令。** 打开文稿，点击顶部 **Agent → 接入 Agent → 一键复制**。需要更换票据时，使用命令框上方的“刷新命令”。保留这个弹窗，稍后回到这里确认。
 
 ![在 Agent 功能区点击接入 Agent，再点击一次性命令旁的一键复制](docs/images/agy-connect.png)
 
@@ -129,9 +118,15 @@ agy login --status
 
 使用 Codex CLI 或 OpenCode 时，同样把网页生成的命令发到对应的聊天会话。只需接入一个客户端。
 
+### 团队共用 Agent
+
+同一工作空间中，对当前文稿有编辑权限的成员默认可以使用接入这份文稿的直连 Agent。任务可以指定连接，同一连接一次处理一个任务。只有接入者可以管理、恢复或断开自己的连接。需要恢复时，打开 **Agent → 管理 Agent** 查看命令。
+
+接入的 CLI 可能保留之前的对话上下文。团队共享时请使用专门的可信会话，并确认文稿和附件适合交给该 CLI 及其模型服务处理。
+
 ### 发出第一条改稿任务
 
-选中封面，在右侧输入“只把封面主标题改为「骑行改变城市」，保留插画、配色和年份”，按 `Ctrl+Enter` 发送。右侧出现“正在执行”后，可以在画布查看草稿，审阅后选择应用或拒绝。
+在对话栏选择“自动分配”或指定可用的 Agent。选中封面，输入“只把封面主标题改为「骑行改变城市」，保留插画、配色和年份”，按 `Enter` 发送。`Ctrl+Enter` 或 `Shift+Enter` 换行。右侧出现“正在执行”后，可以在画布查看草稿，审阅后选择应用或拒绝。
 
 要同时改两页，打开 **视图 → 幻灯片浏览**，按住 `Ctrl` 依次点击第 2、4 页，点击 **交给 Agent**。确认输入框上方勾选的是这两页，再发送下面的要求。也可以直接粘贴参考图。
 

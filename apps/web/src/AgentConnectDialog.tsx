@@ -6,6 +6,7 @@ import { IconButton, timeLabel } from './ui.tsx';
 import {
   buildJoinTicketCommand,
   classifyWorkerVisualStatus,
+  canManageWorker,
   DIRECT_SESSION_RESUME_COMMAND,
   isLegacyAgyParkedWorker,
   isTicketExpiredAt,
@@ -473,7 +474,7 @@ export function AgentConnectDialog({
   }
 
   async function handleDisconnect(worker: HubWorker) {
-    if (!canEdit || disconnectingId) return;
+    if (!canEdit || !canManageWorker(worker) || disconnectingId) return;
     setDisconnectingId(worker.id);
     setTicketError('');
     try {
@@ -486,7 +487,7 @@ export function AgentConnectDialog({
   }
 
   async function handleSaveWorkerName(worker: HubWorker) {
-    if (!canEdit || !onRenameWorker || renamingWorkerId) return;
+    if (!canEdit || !canManageWorker(worker) || !onRenameWorker || renamingWorkerId) return;
     const cleaned = sanitizeWorkerDisplayName(editingWorkerName);
     if (!cleaned) {
       setTicketError('名称不能为空');
@@ -596,7 +597,16 @@ export function AgentConnectDialog({
             <section className="agent-connect-block" data-testid="ticket-connect-section">
               <div className="agent-connect-block-head">
                 <strong>交给当前聊天中的 Agent 执行</strong>
-                <span className="agent-connect-keepalive-tag">执行后保持会话在线</span>
+                {ticketStatus === 'waiting' ? (
+                  <button
+                    type="button"
+                    className="agent-connect-refresh-btn"
+                    data-testid="refresh-connect-ticket-btn"
+                    onClick={() => void mintTicket({ cancelExisting: true })}
+                  >
+                    <RefreshCw size={11} /> 刷新命令
+                  </button>
+                ) : <span className="agent-connect-keepalive-tag">执行后保持会话在线</span>}
               </div>
 
               {command && ticketStatus !== 'expired' && ticketStatus !== 'cancelled' && ticketStatus !== 'error' && (
@@ -628,14 +638,6 @@ export function AgentConnectDialog({
                   <span>
                     {pollRetrying ? '网络波动自动重试中，等待 Agent 接入…' : '等待 Agent 接入…'}
                   </span>
-                  <button
-                    type="button"
-                    className="agent-connect-refresh-btn"
-                    data-testid="refresh-connect-ticket-btn"
-                    onClick={() => void mintTicket({ cancelExisting: true })}
-                  >
-                    <RefreshCw size={11} /> 刷新命令
-                  </button>
                 </div>
               )}
 
@@ -697,7 +699,7 @@ export function AgentConnectDialog({
               {ticketStatus === 'connected' && (
                 <div className="agent-ticket-connected-row" role="status" data-testid="ticket-status-connected">
                   <Check size={14} />
-                  <span>Agent 已接入成功（同范围任务完成并审核后，唯一空闲连接可接续新任务）</span>
+                  <span>Agent 已接入成功，请保持原会话在线。</span>
                   <button
                     type="button"
                     className="agent-connect-refresh-btn"
@@ -737,7 +739,7 @@ export function AgentConnectDialog({
               )}
 
               <p className="agent-connect-hint">
-                复制命令到当前聊天由 Agent 执行并保持会话在线；同范围任务完成并审核后，唯一空闲连接可自动接新任务（网页历史分开，CLI 保留原聊天）。
+                同一团队中有本稿编辑权限的成员可共用此连接。CLI 可能保留会话上下文，建议使用团队专用会话。
               </p>
             </section>
           )}
@@ -771,8 +773,9 @@ export function AgentConnectDialog({
               <div className="agent-connect-worker-list" data-testid="connect-worker-list">
                 {workers.map(worker => {
                   const visual = classifyWorkerVisualStatus(worker);
-                  const isEditingName = editingWorkerId === worker.id;
-                  const showResumeBar = visual.needsResume || worker.delivery === 'notified';
+                  const manageable = canEdit && canManageWorker(worker);
+                  const isEditingName = manageable && editingWorkerId === worker.id;
+                  const showResumeBar = manageable && (visual.needsResume || (!worker.busy && worker.delivery === 'notified'));
                   return (
                     <div
                       className={`agent-connect-worker-row ${visual.pillClass}`}
@@ -819,13 +822,14 @@ export function AgentConnectDialog({
                         ) : (
                           <div className="worker-title-line">
                             <strong>{worker.name}</strong>
-                            <span className={`worker-status-pill ${visual.pillClass}`}>{visual.label}</span>
+                            {worker.shared && <span className="worker-bound-tag">{worker.ownerName || '成员'}共享</span>}
+                            <span className={`worker-status-pill ${visual.pillClass}`}>{!manageable && visual.needsResume ? '离线' : visual.label}</span>
                             {worker.boundThreadId && (
                               <span className="worker-bound-tag">已绑定任务</span>
                             )}
                           </div>
                         )}
-                        {showResumeBar && canEdit && (
+                        {showResumeBar && (
                           <div className="worker-resume-bar" data-testid="worker-resume-bar">
                             <span>
                               {isLegacyAgyParkedWorker(worker)
@@ -853,7 +857,7 @@ export function AgentConnectDialog({
                           {worker.lastSeenAt ? ` · 最近活跃 ${timeLabel(worker.lastSeenAt)}` : ''}
                         </small>
                       </div>
-                      {canEdit && !isEditingName && (
+                      {manageable && !isEditingName && (
                         <div className="worker-row-actions">
                           {onRenameWorker && (
                             <button
@@ -958,7 +962,7 @@ export function AgentConnectDialog({
         </div>
 
         <footer className="image-crop-footer">
-          <span>仅显示当前账号在本篇文稿的连接</span>
+          <span>可使用共享连接，仅接入者能改名或退出</span>
           <button type="button" disabled={modalBusy} onClick={handleCloseDialog}>
             完成
           </button>

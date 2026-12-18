@@ -297,6 +297,10 @@ async function startFakeSuSlideServer(t) {
       }
 
       if (body.action === 'heartbeat') {
+        if (state.failHeartbeats > 0) {
+          state.failHeartbeats--;
+          return send(503, { message: 'temporary heartbeat failure' });
+        }
         if (
           !state.activeLease ||
           state.activeLease.leaseId !== body.leaseId ||
@@ -1539,4 +1543,38 @@ test('交付遇到 503 时心跳和轮次继续保留，AGY 本轮心跳进程�
   const finishes = state.agentLinkCalls.filter(c => c.body.action === 'complete');
   assert.equal(finishes.length, 7);
   assert.ok(finishes.every(c => c.body.leaseId === 'lease_retry' && c.body.summary === args[3]));
+});
+
+test('直连子进程被回收后先续租再读写，临时故障只重试心跳，停止后不执行操作', async t => {
+  const dir = makeTempDir(t, 'suslide-lost-keeper-');
+  const proc = makeTempDir(t, 'suslide-test-proc-');
+  const env = {
+    SUSLIDE_CONNECT_DIR: dir, SUSLIDE_PROC_ROOT: proc, AGY_SESSION_ID: 'simulated-terminate',
+    SUSLIDE_DIRECT_HEARTBEAT_MS: '15000', SUSLIDE_DIRECT_WAIT_MS: '1200',
+  };
+  const { origin, state } = await startFakeSuSlideServer(t);
+  const deadlineAt = new Date(Date.now() + 90000).toISOString();
+  state.queuedJobs.push({ taskId:'lost_keeper', leaseId:'test_lease', token:'task_only_token', prompt:'查找标题', budgetMinutes:5, deadlineAt });
+  const job = await runNode(CONNECT_SCRIPT, ['--deck','deck_recover','--join','test_keeper_ticket_12345678','--url',origin], {env});
+  assert.equal(job.code, 0, job.stderr);
+  const direct = path.join(dir, 'direct');
+  const file = path.join(direct, fs.readdirSync(direct).find(name => name.endsWith('.turn.json')));
+  const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
+  const turn = read();
+  assert.equal(turn.deadlineAt, deadlineAt);
+  const request = ['tool', '--turn', turn.turnCode, 'presentation_inspect', '{"deckId":"deck_recover"}'];
+  process.kill(turn.keeperPid, 'SIGKILL');
+  await wait(200);
+  state.failHeartbeats = 1;
+  const first = await runNode(DIRECT_SCRIPT, request, {env});
+  assert.equal(first.code, 0, first.stderr);
+  assert.equal(state.agentLinkCalls.filter(x => x.body.action === 'heartbeat').length, 2);
+  assert.equal(state.mcpCalls.length, 1);
+  assert.notEqual(read().keeperPid, turn.keeperPid);
+  state.activeLease.stopRequested = true;
+  const late = await runNode(DIRECT_SCRIPT, request, {env});
+  assert.equal(late.code, 1);
+  assert.match(late.stderr, /停止/);
+  assert.equal(state.mcpCalls.length, 1);
+  assert.equal(fs.existsSync(file), false);
 });

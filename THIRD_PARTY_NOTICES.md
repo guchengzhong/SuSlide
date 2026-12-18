@@ -46,3 +46,7 @@ Noto Sans SC fonts are licensed under OFL-1.1. See apps/web/public/fonts/OFL.txt
 The generated advance-width data in packages/document/src/fontMetrics.json and apps/web/public/fonts/METRICS.json comes from these same bundled fonts. scripts/prepare_fonts.py reproduces both files; no proprietary Arial font data is included.
 
 The server preview renderer @resvg/resvg-js declares MPL-2.0 and is used unmodified. Its license is included in third-party/. Corresponding upstream source for the installed version: https://github.com/yisibl/resvg-js/tree/v2.6.2. Distribution must retain applicable notices and satisfy MPL requirements; these records do not assert that every transitive or bundled native component has been audited.
+
+## Optional local PostgreSQL runtime
+
+On first use, the local launcher downloads the matching Linux binary distribution from [embedded-postgres](https://github.com/leinelissen/embedded-postgres), pinned in [scripts/postgres/package-lock.json](scripts/postgres/package-lock.json). The npm packages declare the MIT license. PostgreSQL is subject to the [PostgreSQL License](https://www.postgresql.org/about/licence/). Binary dependencies are subject to their respective upstream licenses. These binaries are installed on the user's machine and are excluded from this repository.

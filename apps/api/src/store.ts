@@ -937,8 +937,11 @@ export async function decideProposalInTransaction(
     let replayed: ReturnType<typeof applyBatch> | undefined;
     let finalOps: Operation[] = proposal.ops;
     let finalReadSet: Dependency[] = proposal.readSet;
+    const originAccess = await proposalAgentAccess(db, proposal.actor);
+    if (autoApproved && originAccess?.agent?.taskId && originAccess.user.id !== access?.user.id) {
+      throw new DocumentError(409, 'AUTO_APPROVE_BLOCKED', '只有任务发起人可以自动应用该任务的提案');
+    }
     try {
-      const originAccess = await proposalAgentAccess(db, proposal.actor);
       if (originAccess) {
         await assertAgentOps(db, deck.id, originAccess, proposal.ops, deck);
         assertSemanticOpsAuthorized(deck, originAccess, proposal.ops, deck, proposal.ops);

@@ -3,7 +3,7 @@ import { qualityEngineVersion, type QualityIssue, type QualityProfile } from '@s
 import type { QualityComparison, QualityReport, QualityReportSummary } from '../../api/src/quality.ts';
 import type { AgentTask } from '../../api/src/tasks.ts';
 import type { ProposalSummary } from '../../api/src/store.ts';
-import { api } from './api.ts';
+import { api, submitHubTurn } from './api.ts';
 import { uid } from './useWorkspace.ts';
 import {
   buildQualityExternalTaskPayload,
@@ -80,7 +80,7 @@ export function QualityPanel({deckId,revision,canRun,tasks,proposals,onCreated,r
     } finally { setBusy(false); }
   }
   function choose(ids:string[]){setSelected(ids);setRequestKey(uid('quality'))}
-  async function repair(){if(!report)return;setBusy(true);setError('');try{const payload=buildQualityExternalTaskPayload({report,selectedIssueIds:selected,idempotencyKey:requestKey});const task=await api<HubTurn>(`/api/decks/${deckId}/tasks`,{method:'POST',body:JSON.stringify(payload)});onCreated(task);await refreshTasks()}catch(e){setError(e instanceof Error?e.message:'修复任务创建失败')}finally{setBusy(false)}}
+  async function repair(){if(!report)return;setBusy(true);setError('');try{const payload=buildQualityExternalTaskPayload({report,selectedIssueIds:selected,idempotencyKey:requestKey});const task=await submitHubTurn(deckId,payload);onCreated(task);await refreshTasks()}catch(e){setError(e instanceof Error?e.message:'修复任务创建失败')}finally{setBusy(false)}}
   async function compare(proposalId?:string){if(!report)return;setBusy(true);setError('');try{setComparison(await api<QualityComparison>(`/api/decks/${deckId}/quality/${report.id}/compare${proposalId?`?proposalId=${proposalId}`:''}`))}catch(e){setError(e instanceof Error?e.message:'对比失败')}finally{setBusy(false)}}
   function issueRow(issue:QualityIssue){return <article className="quality-issue" data-quality-issue={issue.kind} key={issue.id}>
     <label><input type="checkbox" aria-label={`选择修复：${issue.title}`} disabled={busy||!issue.repairable||stale||selected.length>=12&&!selected.includes(issue.id)} checked={selected.includes(issue.id)} onChange={e=>choose(e.target.checked?[...selected,issue.id]:selected.filter(id=>id!==issue.id))}/><strong>{issue.title}</strong><span>{issue.severity==='error'?'技术问题':'建议确认'}</span></label>
