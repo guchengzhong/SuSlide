@@ -14,7 +14,7 @@ Less effort. Better slides.</p>
 <p align="center">
   <a href="#快速启动">快速启动</a> ·
   <a href="https://github.com/guchengzhong/SuSlide/raw/refs/heads/main/examples/city-cycling.pptx">下载示例 PPTX</a> ·
-  <a href="#接入-agent">接入 Agent</a> ·
+  <a href="#接入-agent">agy 接入图解</a> ·
   <a href="docs/REFERENCE.md">使用手册</a> ·
   <a href="https://github.com/guchengzhong/SuSlide/issues">反馈问题</a>
 </p>
@@ -25,45 +25,119 @@ Less effort. Better slides.</p>
 
 ## 快速启动
 
-在 Linux 或 Windows 的 WSL2 中准备好 Git、[Node.js 24+](https://nodejs.org/)（含 npm）和 [Podman](https://podman.io/)。启动脚本使用 Bash、`flock` 和 Linux 的 `/proc`。手动编辑和导出无需安装 AI 客户端。
+在 Linux 或 Windows 的 WSL2 中准备好 Git、[Node.js 24+](https://nodejs.org/) 和 npm。启动脚本使用 Bash、`flock` 和 Linux 的 `/proc`。在终端执行以下命令，已克隆仓库的用户可直接进入项目目录执行 `npm ci`。
 
 ```bash
 git clone https://github.com/guchengzhong/SuSlide.git
 cd SuSlide
 npm ci
+```
+
+### 选择一种方式启动数据库和编辑器
+
+SuSlide 用 **PostgreSQL** 保存文稿、版本和协作记录。**Podman 只负责在默认安装方式下启动数据库**。Codex CLI、OpenCode 和 agy 都可以直接在本机运行，手动编辑 PPT 也无需安装任何 AI 客户端。
+
+**方式 A · 用 Podman 自动启动数据库**
+
+安装 [Podman](https://podman.io/docs/installation)，确认 `podman info` 能正常运行，再执行以下命令。
+
+```bash
 npm run start:local
 ```
 
-首次启动会下载 PostgreSQL 17 镜像、创建本地数据库并生成登录信息。打开 **[localhost:5173](http://localhost:5173)**，注册账号，或使用 `.local/owner-login.txt` 中的初始账号登录。
+首次启动会下载 PostgreSQL 17 镜像并生成配置。看到 `SuSlide 已就绪` 后，网页和 API 会在后台运行。使用 `npm run stop:local` 可以停止这两个服务，数据库和文稿会保留。
 
-1. 打开 **文件 → 导入 PPT（.pptx）**，选择仓库里的 [城市骑行观察报告](examples/city-cycling.pptx)。这份六页示例使用模拟数据。
-2. 双击封面标题改字。选中左侧缩略图，按 `Enter` 新建空白页，按 `Ctrl+D` 复制，按 `Ctrl+Z` 撤销。按 `?` 查看快捷键。
-3. 打开 **视图 → 幻灯片浏览**，拖动页面调整顺序，双击一页回到画布。
+**方式 B · 连接已有的 PostgreSQL，免装 Podman**
+
+1. 准备一个专用空数据库和有建表权限的账号。已用 PostgreSQL 17 验证。
+2. 在仓库根目录执行 `npm run setup`，生成本地配置和初始登录信息。
+3. 编辑根目录的 `.env`，只替换 `DATABASE_URL`。将下方示例中的用户名、密码、主机、端口和库名换成实际值。密码含特殊字符时需要 URL 编码。
+4. 运行 `npm run dev`，保持终端开启。按 `Ctrl+C` 停止。后续仍用 `npm run dev` 启动，`start:local` 会调用 Podman。
+
+```dotenv
+DATABASE_URL=postgresql://USERNAME:PASSWORD@127.0.0.1:5432/suslide
+```
+
+### 打开第一份 PPT
+
+1. 打开 **[localhost:5173](http://localhost:5173)**，注册账号，或用 `.local/owner-login.txt` 里的 `local-owner` 账号和密码登录。
+2. 选择 **文件 → 导入 PPT（.pptx）**，打开仓库中的 [examples/city-cycling.pptx](examples/city-cycling.pptx)。这份六页示例使用模拟数据。
+3. 双击封面标题改字。选中左侧缩略图，按 `Enter` 新建空白页，按 `Ctrl+D` 复制，按 `Ctrl+Z` 撤销。按 `?` 查看快捷键。
 
 <details>
-<summary>启动、停止和本机配置</summary>
+<summary>排查启动问题与保护本机配置</summary>
 
-- `npm run stop:local` 停止网页和 API，保留数据库和文稿。再次运行 `npm run start:local` 即可继续。
-- 默认使用本机端口 `5173`（网页）、`3001`（API）和 `5433`（PostgreSQL）。启动异常时检查 `podman info` 和 `.local/dev.log`。
-- 初始化会创建 `.env`、项目 MCP 配置及本机 Codex 的 `suslide-local` 配置文件。请妥善保管这些文件和 `.local/` 中的登录信息。
-- 当前启动方式适合本机使用。请勿将开发服务直接暴露到公网。
+- 默认网页端口为 `5173`，API 端口为 `3001`。访问 [健康检查](http://127.0.0.1:3001/health) 查看 API 和数据库是否连通。
+- 方式 A 使用本机端口 `5433`，日志位于 `.local/dev.log`。方式 B 使用连接串中的数据库端口，日志直接显示在终端。
+- 初始化会创建 `.env`、项目 MCP 配置及本机 Codex 的 `suslide-local` 配置文件。请妥善保管这些文件和 `.local/` 下的登录信息。请勿将开发服务直接暴露到公网。
 
 </details>
 
 ## 接入 Agent
 
-以《城市骑行观察报告》为例，**只把第 2、4 页交给 Agent**，让它统一两张数据页的配色。
+### 用 agy CLI 接入当前文稿
 
-1. **接入当前会话。** 在项目目录打开常用的 CLI。在网页点击 **Agent → 接入 Agent**，复制页面生成的整行命令，发给该 CLI 中的助手执行。回到原网页确认连接。
-2. **选定范围。** 在左栏按住 `Ctrl` 依次点击第 2、4 页，点 **交给 Agent**。连续选页用 `Shift`。确认右侧输入框上方显示的是这两页。
-3. **描述修改。** 输入下面的要求，按 `Ctrl+Enter` 发送。也可以在对话中粘贴参考图。
+**先打开 agy。** 在运行 SuSlide 的同一 Linux 或 WSL2 环境中，另开终端，进入刚才克隆的 `SuSlide` 目录。如果你已经在这里和 agy 聊天，可以直接复用该会话。
+
+<details>
+<summary>第一次用 agy？展开查看安装和登录命令</summary>
+
+以下是 Google [Antigravity CLI 官方安装指南](https://antigravity.google/docs/getting-started/?tab=cli) 的 Linux 安装方式。请先核对[安装脚本](https://antigravity.google/cli/install.sh)及来源。
+
+```bash
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+agy --version
+agy login
+agy login --status
+```
+
+按浏览器提示完成登录。如果浏览器没有自动打开，使用 `agy login --no-browser`。每次新开终端都找不到 `agy` 时，请把 `~/.local/bin` 加入 shell 的 PATH。
+
+</details>
+
+在仓库根目录执行 `agy`，等待聊天输入框出现。下图使用 agy CLI 1.6.0，账号、文稿 ID 和票据均已隐藏。
+
+**①–② 在网页复制命令。** 打开文稿，点击顶部 **Agent → 接入 Agent → 一键复制**。保留这个弹窗，稍后回到这里确认。
+
+![在 Agent 功能区点击接入 Agent，再点击一次性命令旁的一键复制](docs/images/agy-connect.png)
+
+**③ 发给当前聊天。** 把刚复制的整行命令粘贴到 **agy 的聊天输入框**，按 Enter 发送。请使用网页实时生成的命令，直接在普通 Shell 里运行无法绑定当前聊天。如果 agy 询问执行权限，核对脚本名和参数后选择本次允许（Yes, run command）。
+
+![agy 聊天输入框中粘贴接入命令的示意，按真实终端内容重排，敏感字段用占位符替代](docs/images/agy-terminal.png)
+
+**④–⑤ 回到原网页确认。** 核对请求中的 Agent 名称和文稿名，点击 **确认接入**。看到“Agent 已接入成功”后关闭弹窗，查看对话框底部的在线状态。保留 agy 终端和原会话，让接入命令继续等待任务。
+
+![确认来自 AGY 的接入请求，连接成功后在对话框底部检查在线状态](docs/images/agy-confirm.png)
+
+<details>
+<summary>没有出现确认按钮，或已接入但收不到回复？</summary>
+
+- **等待接入**　先检查 agy 是否正在等你授权执行命令。若票据过期，点击“刷新命令”并重新复制。
+- **连接目录不可访问**　若出现 `mkdir ~/.config/suslide-connect` 相关错误，可在项目根目录用以下命令启动 agy，再重新配对。此目录位于已被 Git 忽略的 `.local/` 下，含敏感连接信息，请勿分享。
+
+  ```bash
+  SUSLIDE_CONNECT_DIR="$PWD/.local/suslide-connect" agy
+  ```
+
+- **停等 · 请执行 next**　让原来的 agy 聊天执行 `node scripts/direct-session.mjs next`，保持会话开启。
+- **回复失败**　“已接入”只表示配对成功。若看到 `fetch failed`，请检查服务是否仍在运行，以及 agy 是否有权限访问本机 API。在 agy 的执行环境中运行 `curl -fsS http://127.0.0.1:3001/health`，应返回 `"ok":true`。已超时的任务需要重新发起。详见[连接与恢复说明](docs/REFERENCE.md#在网页用本机-agent-改稿)。
+
+</details>
+
+使用 Codex CLI 或 OpenCode 时，同样把网页生成的命令发到对应的聊天会话。只需接入一个客户端。
+
+### 发出第一条改稿任务
+
+选中封面，在右侧输入“只把封面主标题改为「骑行改变城市」，保留插画、配色和年份”，按 `Ctrl+Enter` 发送。右侧出现“正在执行”后，可以在画布查看草稿，审阅后选择应用或拒绝。
+
+要同时改两页，打开 **视图 → 幻灯片浏览**，按住 `Ctrl` 依次点击第 2、4 页，点击 **交给 Agent**。确认输入框上方勾选的是这两页，再发送下面的要求。也可以直接粘贴参考图。
 
 > 统一第 2、4 页的图表配色。用橙色突出早晚高峰和上下班通勤，其余数据用深绿色。保留所有数值、单位和来源。
 
 ![幻灯片浏览视图中，第 2、4 页以紫色边框标出，右侧 Agent 任务范围同步显示这两页。](docs/images/slide-overview.png)
 
-4. **审阅草稿。** 在画布查看修改过程。采用逐块创作时，可以中途停止，或在同一任务里继续调整。审阅提案后选择应用或拒绝。
-5. **检查并导出。** 打开 **审阅 → 兼容性检查**，根据提示定位风险页。导入的 PPTX 默认优先保留原生结构。复杂动画、母版和字体仍需在目标软件中确认，详见 [PPTX 往返说明](docs/PPTX-ROUNDTRIP.md)。
+最后打开 **审阅 → 兼容性检查**，根据提示定位风险页，再导出 PPTX 或 PDF。复杂动画、母版和字体仍需在目标软件中确认，详见 [PPTX 往返说明](docs/PPTX-ROUNDTRIP.md)。
 
 > [!IMPORTANT]
 > 接入命令含一次性票据，请只发给可信会话。选区限制的是 Agent 通过 SuSlide 工具读写文稿的范围。CLI 原有的本机权限仍然有效，模型服务也可能接收任务内容和图片。请按所用服务的数据政策处理敏感材料。
@@ -82,8 +156,6 @@ npm run start:local
 - [使用手册与快捷键](docs/REFERENCE.md) · [Agent 连接与恢复](docs/REFERENCE.md#在网页用本机-agent-改稿) · [选区与权限](docs/AGENT-SEMANTICS.md)
 - [内容块与实时预览](docs/DESIGN-BLOCKS.md) · [整稿质量检查](docs/PRESENTATION-QUALITY.md) · [编辑器内核](docs/EDITOR-KERNEL.md)
 - [第三方依赖与字体许可](THIRD_PARTY_NOTICES.md) · [提交问题或建议](https://github.com/guchengzhong/SuSlide/issues)
-
-完成首次启动后，如需前台开发，先运行 `npm run stop:local`，再运行 `npm run dev`。
 
 ```bash
 npm test          # 运行文档操作和 PPTX 测试

@@ -33,7 +33,7 @@ SuSlide 支持手工编辑、团队协作和 Agent 逐块创作。Su 取中文�
 ## 打开与启动
 
 本机访问：<http://localhost:5173>。
-运行环境为 Node.js 24 或更新版本、npm，以及可用的 Podman。
+默认启动脚本使用 Node.js 24 或更新版本、npm 和 Podman。Podman 用于启动 PostgreSQL，和 AI 客户端无关。已有 PostgreSQL 可按[首页方式 B](../README.md#快速启动) 配置连接，直接运行 `npm run dev`。
 
 ```bash
 git clone https://github.com/guchengzhong/SuSlide.git
